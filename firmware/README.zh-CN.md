@@ -92,6 +92,7 @@ USB 计时诊断默认关闭。构建时用 `-DPROBEX_USB_STOP_TRACE=ON` 开启�
 | **ProbeX OB**（`HPM5100EVKRevB`） | RISC-V JTAG 与 cJTAG（OScan1） | 板载 RISC-V 调试器，配 UART2 串口（不含 Arm 与 WCH）。 | `.uf2`（TinyUF2） |
 | **akaLink Lite** | Arm SWD/JTAG、RISC-V 四线 JTAG 与 cJTAG（OScan1）、Raw JTAG/cJTAG、WCH SDI 与 RVSWD | 20-pin `J103` 目标接口经 SN74LVC1T45 电平转换：A 侧固定 3.3 V，B 侧跟随目标 `VTref`；`PB10` ADC 采样 `VTref`（5.1k/5.1k 分压，`1.7–5.0 V`）并检测掉压；`PA26`/Q104 控制 `nSRST`；状态灯 `PB11`/`PB12`；UART2 CDC（`PA08`/`PA09`）与 TDI/TDO 共用。无可编程目标供电。 | .uf2 (TinyUF2) / `flash_xip` |
 | [**Raspberry Pi Pico 2 (RP2350)**](ports/rp2350/README.md) | Arm SWD / JTAG、RISC-V JTAG / cJTAG、WCH SDI / RVSWD | 固定 3.3 V，nRESET、UART0，USB 全速 | BOOTSEL，独立 UF2 |
+| [**MCU-Link Base PA6 (LPC55S69 双核)**](ports/lpc55s69/README.md) | Arm SWD / JTAG、RISC-V JTAG、Raw JTAG、WCH SDI / RVSWD | VTref 电平转换，nRESET、UART、USB 高速 | J3 ISP，BIN / HEX（仅离线验证） |
 | [**AGM AG32（`AG32VF303` / `VF407` / `VH407`）**](ports/ag32/README.zh-CN.md) | Arm SWD / JTAG、RISC-V JTAG、WCH SDI / RVSWD | 固定 3.3 V，nRESET、UART0、I2C0，USB 全速，8 脚纯 C `PIN_MUX` + 0-LUT GPIO 降级 | 单文件 `.bin`（`L100`/`L48`/`Q32`，内嵌 FPGA 比特流） |
 
 **Pico 2 是 ProbeX 首款 USB 全速探针。** 在 STM32F103ZET6 上用 30 MHz 时钟连续读写 SRAM，每次传 4 KiB，同时保留两个请求。计入 USB 往返后，SWD 读写分别达到 **1.069 和 0.881 MB/s**，JTAG 为 **1.069 和 0.880 MB/s**。

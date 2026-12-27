@@ -51,6 +51,7 @@ ProbeX 把这些能力集成到一台探针上，通过一根 USB 线连接上�
 | **ProbeX OB**（`HPM5100EVKRevB`） | RISC-V JTAG / cJTAG、UART | 板载调试器，TinyUF2 |
 | **akaLink Lite** | 六种调试接口、nRESET、UART | UART 与 TDI/TDO 共用引脚，TinyUF2 |
 | [**Raspberry Pi Pico 2 (RP2350)**](firmware/ports/rp2350/README.md) | Arm SWD / JTAG、RISC-V JTAG / cJTAG、WCH SDI / RVSWD | 固定 3.3 V，nRESET、UART0，USB 全速 · BOOTSEL，独立 UF2 |
+| [**MCU-Link Base PA6 (LPC55S69 双核)**](firmware/ports/lpc55s69/README.md) | Arm SWD / JTAG、RISC-V JTAG、Raw JTAG、WCH SDI / RVSWD | VTref 电平转换，nRESET、UART、USB 高速 · J3 ISP，BIN / HEX（仅离线验证） |
 | [**AGM AG32（`AG32VF303` / `VF407` / `VH407`）**](firmware/ports/ag32/README.zh-CN.md) | Arm SWD / JTAG、RISC-V JTAG、WCH SDI / RVSWD | 固定 3.3 V，nRESET、UART0、I2C0，USB 全速 · 片上 2K-LUT FPGA（支持 0-LUT GPIO 自动降级），`L100`/`L48`/`Q32` 单文件 `.bin` |
 
 ## 用 Pico 2 做调试器
