@@ -120,7 +120,14 @@ def emit(out, mhz, low, high, capture):
     w("    li a5, 1 << PROBEX_OB_TMS_PIN\n")
     w("    bexti t1, a0, 0\n")
     w("    slli t1, t1, PROBEX_OB_TDI_PIN\n")
-    w("    nop\n    nop\n")  # frame starts 32-byte aligned after 8 instructions
+    if mhz == 30:
+        # At 30 MHz foreground branch history can disturb a TDO load
+        # during frame delivery. Replace the two preamble NOPs so the
+        # waveform keeps its address and all 12 slots per clock. Save
+        # only MMISC_CTL.BRPE (CSR 0x7d0, bit 3) in t0 until TCK is low.
+        w("    csrrci t0, 0x7d0, 8\n    andi t0, t0, 8\n")
+    else:
+        w("    nop\n    nop\n")
     for c in range(total):
         w("    %s\n" % occ.get(c, "nop"))
     # Idle clocks: exactly one period each, TMS/TDI low.
@@ -133,6 +140,8 @@ def emit(out, mhz, low, high, capture):
         w("    %s\n" % idle.get(c, "nop"))
     w(".Ldmi_done:\n")
     w("    sw a4, PROBEX_OB_GPIOB_CLEAR(a3)\n")
+    if mhz == 30:
+        w("    csrs 0x7d0, t0\n")
     high_bits = LAST_SAMPLE - FIRST_SAMPLE + 1 - 32
     w("    srli a1, a6, %d\n" % (32 - high_bits))
     w("    mv a0, a7\n")

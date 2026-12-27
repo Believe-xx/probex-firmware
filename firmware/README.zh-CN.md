@@ -161,7 +161,7 @@ cmake --build build/boot-akalink-lite
 akaLink Lite 每 5 ms 轮询一次 VTref。连续三次采样缺失或超出范围时，固件判定参考电压丢失，释放调试引脚和复位信号。上电或参考电压丢失后，需连续两次采样在范围内才允许调试。
 上游 `application_5301` 固件按 HPM5301 配置，akaLink Lite 板实际主控为 `HPM5301IEG1`，与本移植使用的 SDK 配置一致。akaLink Lite BOM 中没有外部 Flash，而上游 `Flash_Memory_Map.md` 描述了外置 Flash。上游 LED 文档把 `VTref` 分压写为 10k/10k，原理图实际为 5.1k/5.1k（`R117`/`R133`），本移植按原理图实现。
 
-**ProbeX OB 的正式性能上限（FGPIO 发布版）为四线 JTAG `30 MHz`、cJTAG OScan1 `25 MHz`。** 30 MHz JTAG 的发布门禁使用 ProbeX OB + HPM5100EVK：单个 4 B 区域、5 µs 周期（`200 kHz`）、每帧 480 样本、两轮各 2,000,000 点，要求零晚帧且所有间隔在 ±5% 内。发布打包脚本还会要求周期采样热路径符号全部驻留 ILM/RAM。
+**ProbeX OB 的正式性能上限（FGPIO 发布版）为四线 JTAG `30 MHz`、cJTAG OScan1 `25 MHz`。** 30 MHz JTAG 的发布门禁使用 ProbeX OB + HPM5100EVK：单个 4 B 区域、5 µs 周期（`200 kHz`）、每帧 480 样本、两轮各 2,000,000 点，要求零晚帧且所有间隔在 ±5% 内。发布打包脚本还会要求周期采样热路径符号全部驻留 ILM/RAM。[只读 XIP 验收步骤](docs/ob-30mhz-xip.zh-CN.md)还要求逐点匹配 `0x80000000` 处的固定字 `0x464C457F`，两轮均不得出现异值。
 
 ProbeX OB 与 Lite 共用 RV32 原生调试命令和 JTAG/cJTAG 连续采样逻辑。OB 的 Control `0x2A` 只声明 RISC-V JTAG 与 cJTAG。四线 JTAG 在 30 MHz 下以 5 µs 周期采集单个 4 字节区域时，若请求至少两个样本且能在协商的一帧内返回，定时器会直接填充该帧。跨帧和无限采集沿用 OB 的连续流路径，默认使用八个缓冲区。
 

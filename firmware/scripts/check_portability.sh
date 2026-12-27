@@ -473,6 +473,7 @@ gcc -std=c11 -Wall -Wextra -Werror tests/akalink_uart_span_test.c -o "${WORK}/ak
 gcc -std=c11 -Wall -Wextra -Werror -I "${FW_DIR}/boards/common/fgpio" \
     tests/fgpio_timing_test.c -o "${WORK}/fgpio_timing_test"
 "${WORK}/fgpio_timing_test"
+python3 -B tests/ob_dmi_schedule_test.py
 gcc -std=c11 -Wall -Wextra -Werror "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" \
     -I "${FW_DIR}/boards/common" boards/common/swd_wire.c tests/swd_wire_sequence_test.c -o "${WORK}/swd_wire_sequence_test"
 "${WORK}/swd_wire_sequence_test"
