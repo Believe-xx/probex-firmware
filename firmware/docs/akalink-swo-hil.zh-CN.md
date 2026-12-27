@@ -10,11 +10,13 @@
 bash scripts/check_portability.sh
 ```
 
-检查脚本依次运行 C 端 DMA 模型、16 项 Python 测试和 13 项 Python/C 联调。联调通过管道模拟 USB 端点，所有请求都进入固件的 `probex_protocol_engine_poll()`。HELLO、GET_FIRMWARE_INFO 和 RESET_SESSION 由 `tunnel_control.c` 处理，帧解析、会话调度、SWO 处理和 USB TX 队列使用仓库源码。
+检查脚本依次运行 C 端 DMA 模型、19 项 Python 测试和 14 项 Python/C 联调。联调通过管道模拟 USB 端点，所有请求都进入固件的 `probex_protocol_engine_poll()`。HELLO、GET_FIRMWARE_INFO 和 RESET_SESSION 由 `tunnel_control.c` 处理，帧解析、会话调度、SWO 处理和 USB TX 队列使用仓库源码。
 
 脚本从 `hpm_cdc_uart.c` 和 `probex_usb.c` 按函数名提取源码，在临时目录编译。联调按固件前台顺序在协议轮询后调用 `cdc_uart_bridge_poll()`，通过 `uart_session_reset()` 释放 SWO 并丢弃旧 RX 数据。DTR 和断连事件通过独立的管道标记注入，进入固件的 USB 回调，不占用协议命令。缺少函数或定义不唯一时构建失败。
 
 离线环境模拟板型、时钟、UART、DMA、端点重启和 CDC 数据传输，使用测试版固件信息。没有 CherryUSB 时，脚本生成仅用于联调的声明和宏。CDC 检查覆盖前台是否恢复调度，实际串口收发和硬件中断时序仍需实板验证。
+
+`rates` 场景先模拟旧主机跳过 RATES 直接 START，再在采集中和 STOP 后分别查询合法与非法参数，核对 STATUS 不变并逐字节检查尾包。详见[协议说明](ProbeX-Protocol.zh-CN.md)。
 
 正常场景在首个 READ 回包传递途中触发 Ctrl+C。模拟 DMA 写入跨越环形缓冲区边界及 32 位计数回绕。STOP 时已读 4096 字节，剩余 4197 字节分两包排空，再验证空读和 RELEASE。测试逐字节核对全部 8293 字节。
 
@@ -47,7 +49,7 @@ bash scripts/check_portability.sh
 
 两项断连检查均经过 USB 隔离、模拟总线复位和重新配置，重新握手前查询必须返回 INVALID_STATE。
 
-若错误未被检出、命令顺序不符、资源未恢复或 C 进程异常退出，整轮检查失败。成功时可见 13 行 `PASS SWO Python/C`。临时程序和采样文件自动清理。
+若错误未被检出、命令顺序不符、资源未恢复或 C 进程异常退出，整轮检查失败。成功时可见 14 行 `PASS SWO Python/C`。临时程序和采样文件自动清理。
 
 如只需运行 Python 模拟测试或查看实板参数，可执行以下命令。
 
@@ -77,7 +79,7 @@ python3 -B tests/akalink_swo_hil.py --serial "$SN"
 
 协议要求先发 HELLO，再发 GET_FIRMWARE_INFO。HELLO 会结束上次调试会话。返回 profile 非 6、格式错误或通信失败时立即退出，不发 CAPS、START、SWD 或 JTAG 命令，不打开 CDC，不尝试其他设备。不得拿已知 profile 1 的设备做反向测试，使用离线用例即可。
 
-预期看到 `profile=6`、`CAPS max_baud=8000000 ring=8192` 和 `PASS`。记下探针序列号、固件版本、构建时间、目标型号、目标时钟和数据源配置。若 CAPS 不可用，结束测试。
+预期看到 `profile=6`、`CAPS max_baud=8000000 ring=8192` 和 `PASS`。记下探针序列号、固件版本、构建时间、目标型号、目标时钟和数据源配置。若 CAPS 不可用，结束测试。支持扩展时还应看到 `RATES NRZ min=10000 max=8000000 continuous_max=8000000 discrete=()`。查询失败立即停止，旧固件未声明扩展时跳过此查询。
 
 ## 4. 多档波特率
 

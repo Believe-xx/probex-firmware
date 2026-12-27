@@ -19,10 +19,47 @@ static unsigned command(unsigned op, unsigned arg)
     assert(!locked && reply.opcode == 0x11 && reply.status == rc);
     if (rc)
         assert(!reply.body_length);
-    else
+    else if (op == SWO_RATES) {
+        static const uint8_t rates[] = {1, 6, 1, 0, 0x10, 0x27, 0, 0, 0, 0x12, 0x7a, 0, 0, 0x12, 0x7a, 0};
+        assert(reply.body_length == sizeof(rates) && !memcmp(out, rates, sizeof(rates)));
+    } else {
+        assert((out[2] & 0x80U) == (op == SWO_CAPS ? 0x80U : 0U));
         assert(out[0] == 1 && out[1] == op && probex_load_le32(out + 20) == 8192);
+    }
     return rc;
 }
+
+/* A pending DMA completion would be retired by the normal command path. */
+static void check_rates(void)
+{
+    swo_capture_t capture;
+    memcpy(&capture, &swo, sizeof(capture));
+    const unsigned polls = polled, rx = produced, consumed = s_uart_rx_consumed_bytes, rate = baud;
+    const bool owned = pin, stopped = halted, reset = s_session_reset_requested, dtr = s_dtr;
+    const bool polling = s_uart_dma_polled;
+    s_uart_dma_polled = tc_pending = true;
+    session.host_max_rx_body = 16;
+    probex_session_t saved;
+    memcpy(&saved, &session, sizeof(saved));
+    assert(!command(SWO_RATES, 0));
+    assert(command(SWO_RATES, 1) == PROBER_STATUS_INVALID_ARGUMENT);
+    assert(command(SWO_RATES, 0x80000000U) == PROBER_STATUS_INVALID_ARGUMENT);
+    assert(!memcmp(&session, &saved, sizeof(session)));
+    memset(out, 0xa5, 16);
+    for (unsigned cap = 0; cap < 16; ++cap) {
+        session.host_max_rx_body = cap;
+        assert(command(SWO_RATES, 0) == PROBER_STATUS_OVERFLOW);
+        for (unsigned i = 0; i < 16; ++i)
+            assert(out[i] == 0xa5);
+    }
+    session.host_max_rx_body = PROBER_MAX_WIRE_PAYLOAD;
+    assert(tc_pending && polled == polls && produced == rx && s_uart_rx_consumed_bytes == consumed);
+    assert(baud == rate && pin == owned && halted == stopped && reset == s_session_reset_requested && dtr == s_dtr);
+    assert(!memcmp(&capture, &swo, sizeof(swo)));
+    tc_pending = false;
+    s_uart_dma_polled = polling;
+}
+
 int main(void)
 {
     assert(PROBER_TUNNEL_ARM == 0x03 && ARM_OP_SWO == 0x11);
@@ -32,13 +69,14 @@ int main(void)
         if (profile == AKALINK_LITE)
             continue;
         board.profile_id = profile;
-        for (unsigned op = 0; op <= SWO_RELEASE; op++)
+        for (unsigned op = 0; op <= SWO_RATES; op++)
             assert(command(op, 2000000) == PROBER_STATUS_UNAVAILABLE);
     }
     assert(!polled && !pin && !baud);
     board.profile_id = AKALINK_LITE;
     s_uart_dma_polled = false;
     jtag = true;
+    check_rates();
     assert(!command(SWO_CAPS, 0));
     assert(command(SWO_START, 2000000) == PROBER_STATUS_RESOURCE_CONFLICT);
     jtag = false;
@@ -54,7 +92,7 @@ int main(void)
     assert(!command(SWO_CAPS, 0) && !pin && probex_load_le32(out + 8) == 8000000);
     assert(command(SWO_START, 0) == PROBER_STATUS_INVALID_ARGUMENT);
     assert(command(SWO_START, 8000001) == PROBER_STATUS_INVALID_ARGUMENT);
-    assert(command(SWO_RELEASE + 1, 0) == PROBER_STATUS_INVALID_ARGUMENT);
+    assert(command(SWO_RATES + 1, 0) == PROBER_STATUS_INVALID_ARGUMENT);
     session.host_max_rx_body = SWO_HEADER;
     assert(command(SWO_START, 2000000) == PROBER_STATUS_OVERFLOW);
     session.host_max_rx_body = PROBER_MAX_WIRE_PAYLOAD;
@@ -70,6 +108,7 @@ int main(void)
     assert(!command(SWO_READ, id) && polled == 1 && !tc_pending);
     assert(probex_swo_owned() && command(SWO_START, 2000000) == PROBER_STATUS_BUSY);
     s_dtr = true; /* DTR asserted during capture is replayed on release. */
+    check_rates();
     unsigned consumed = 0;
     s_uart_dma_polled = true;
     for (unsigned block = 0; block < 2048; block++) {
@@ -83,6 +122,7 @@ int main(void)
         if (block == 2047) {
             assert(!command(SWO_STOP, id) && out[3] == 2);
             produced += 5;
+            check_rates();
         }
         for (unsigned part = 0; part < 2; part++) {
             assert(!command(SWO_READ, id) && reply.body_length == SWO_HEADER + SWO_MAX_CHUNK && !out[2]);
@@ -120,7 +160,9 @@ int main(void)
     ++s_stats.uart_rx_framing_errors;
     s_uart_rx_dma_fault = true;
     assert(!command(SWO_STATUS, swo.id) && out[2] == 7);
+    assert(!command(SWO_CAPS, 0) && out[2] == 0x87 && swo.flags == 7);
     probex_swo_reset();
+    check_rates();
     assert(s_session_reset_requested);
     assert(command(SWO_READ, id) == PROBER_STATUS_INVALID_STATE);
     uart_lock();

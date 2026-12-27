@@ -15,7 +15,9 @@ from typing import NamedTuple
 VID, PID = 0x34B7, 0x8003
 FRAME = struct.Struct("<BBHHBB")
 HEADER = struct.Struct("<BBBBIIIII")
-CAPS, START, READ, STATUS, STOP, RELEASE = range(6)
+CAPS, START, READ, STATUS, STOP, RELEASE, RATES = range(7)
+CAPS_RATES = 0x80
+RATE_HEADER = struct.Struct("<BBBBIII")
 BUSY, CONFLICT = 4, 7
 
 
@@ -185,6 +187,26 @@ class Probe:
             require(r.id == arg, "Capture ID changed")
         return r
 
+    def check_rates(self, caps, baud):
+        if not caps.flags & CAPS_RATES:
+            return
+        raw = self.request(3, 0x11, struct.pack("<BI", RATES, 0))
+        require(len(raw) >= RATE_HEADER.size, "Short RATES descriptor")
+        version, op, encoding, count, low, high, continuous = RATE_HEADER.unpack_from(raw)
+        require((version, op, encoding) == (1, RATES, 1), "Unsupported RATES descriptor")
+        require(count <= 32 and len(raw) == RATE_HEADER.size + 4 * count, "Invalid RATES length")
+        rates = struct.unpack_from(f"<{count}I", raw, RATE_HEADER.size)
+        require(10000 <= low <= high == caps.baud and (not continuous or low <= continuous <= high),
+                "Invalid RATES limits")
+        require(continuous or (rates and rates[0] == low), "Missing RATES minimum")
+        previous = continuous
+        for rate in rates:
+            require(previous < rate <= high and rate >= low, "Invalid RATES ordering")
+            previous = rate
+        require(previous == high, "Missing RATES maximum")
+        print(f"RATES NRZ min={low} max={high} continuous_max={continuous} discrete={rates}")
+        require(baud is None or low <= baud <= continuous or baud in rates, "Baud outside RATES")
+
     def release(self, capture_id):
         if not self.verified:
             return
@@ -277,6 +299,7 @@ def recover(probe, port, args, dpidr, signals):
     signals.check()
     caps = probe.swo(CAPS)
     require(caps.state == 0, "SWO still active after JTAG")
+    probe.check_rates(caps, args.baud)
     signals.check()
     with probe.capture(args.baud, caps.capacity) as restart:
         require(restart.id != caps.id, "Capture ID reused after restart")
@@ -354,6 +377,7 @@ def run(probe, args):
     probe.identify()
     caps = probe.swo(CAPS)
     require(caps.state == 0 and caps.baud > 0, "SWO unavailable or busy")
+    probe.check_rates(caps, args.baud)
     print(f"CAPS max_baud={caps.baud} ring={caps.capacity}")
     if args.baud is None:
         return
@@ -387,7 +411,7 @@ def run(probe, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True, help="exact PXLITE-XXXXXXXX")
-    parser.add_argument("--baud", type=int, help="omit for profile and CAPS only")
+    parser.add_argument("--baud", type=int, help="omit for profile and capability queries only")
     parser.add_argument("--seconds", type=float, help="default: stop manually with Ctrl+C")
     parser.add_argument("--max-idle", type=float, help="fail if traffic pauses longer than this many seconds")
     parser.add_argument("--min-bytes", type=int, default=1, help="minimum bytes including tail")
