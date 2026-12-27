@@ -104,6 +104,59 @@ class TestHil(unittest.TestCase):
     def check_handler(self, sig, saved):
         self.assertEqual(signal.getsignal(sig), saved)
 
+    def test_rates_sets(self):
+        for continuous, rates, accepted, rejected in [
+            (8000000, (), 10000, 9999),
+            (1000000, (2000000, 8000000), 2000000, 1000001),
+            (0, (10000, 8000000), 8000000, 2000000),
+        ]:
+            for baud in (accepted, rejected):
+                dev = Device()
+                dev.swo(hil.CAPS, 0, flags=0x80)
+                raw = struct.pack("<BBBBIII", 1, 6, 1, len(rates), 10000, 8000000, continuous)
+                dev.add(3, 17, struct.pack("<BI", 6, 0), raw + struct.pack(f"<{len(rates)}I", *rates))
+                probe = hil.Probe(dev)
+                probe.identify()
+                caps = probe.swo(hil.CAPS)
+                if baud == accepted:
+                    probe.check_rates(caps, baud)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "outside RATES"):
+                        probe.check_rates(caps, baud)
+                self.assertFalse(dev.steps)
+
+    def test_bad_rates_prevent_start(self):
+        def descriptor(*rates, low=10000, high=8000000, continuous=8000000):
+            return struct.pack(f"<BBBBIII{len(rates)}I", 1, 6, 1, len(rates), low, high, continuous, *rates)
+
+        valid = descriptor()
+        for raw in (valid[:-1], valid + b"x", bytes([2]) + valid[1:], valid[:1] + b"x" + valid[2:],
+                    valid[:2] + b"x" + valid[3:], descriptor(low=9999), descriptor(high=8000001),
+                    descriptor(continuous=1), descriptor(continuous=8000001), descriptor(continuous=0),
+                    descriptor(8000000, continuous=0), descriptor(10000, continuous=0),
+                    descriptor(20000, 20000, 8000000, continuous=10000),
+                    descriptor(10000, 8000000, continuous=10000),
+                    descriptor(*range(10000, 10032), 8000000, continuous=0)):
+            with self.subTest(raw=raw):
+                dev = Device()
+                dev.swo(hil.CAPS, 0, flags=0x80)
+                dev.add(3, 17, struct.pack("<BI", 6, 0), raw)
+                with self.assertRaisesRegex(RuntimeError, "RATES"):
+                    hil.run(hil.Probe(dev), self.args)
+                self.assertFalse(dev.steps)
+
+    def test_rates_failure_no_fallback(self):
+        def timeout():
+            raise TimeoutError("RATES timeout")
+
+        for status, stop in [(hil.BUSY, False), (2, False), (0, timeout)]:
+            dev = Device()
+            dev.swo(hil.CAPS, 0, flags=0x80)
+            dev.add(3, 17, struct.pack("<BI", 6, 0), status=status, stop=stop)
+            with self.assertRaisesRegex(RuntimeError, "status=|RATES timeout"):
+                hil.run(hil.Probe(dev), self.args)
+            self.assertFalse(dev.steps)
+
     def test_fail_closed(self):
         self.args.recover = True
         with patch.object(hil, "open_cdc") as cdc:

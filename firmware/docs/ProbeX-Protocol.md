@@ -719,6 +719,19 @@ WCH hosts check the interface bits for native transactions and stop capture (bit
 | `0x0E` | `NATIVE_DEBUG` | `action=0` (1 B) or 16 B header + payload | Cortex-M native run-control, FPB breakpoints & DWT watchpoints (Section 7.4) |
 | `0x0F` | `STRICT_DUMP` | 13 B header + `1–16` × `[addr:u32, bytes:u16]` | Strict-deadline paced streaming capture (Section 7.5) |
 | `0x10` | `SAMPLE_STREAM` | ≥ 14 B: `clock_hz:u32, ap:u8, address:u32, count:u32, encoding:u8` + encoding args | Dual-core high-rate Arm sample stream (`PROBEX_ARM_WORKER` builds on Pico 1 and Pico 2); emits `STREAM` blocks + terminal counters (12 B body for encodings 0–2, 28 B for encodings ≥ 3) (see [ports/rp2350/README.md](../ports/rp2350/README.md)) |
+| `0x11` | `SWO` | `op:u8, arg:u32` | akaLink Lite profile 6 only. Capture header or independent RATES descriptor. |
+
+#### SWO rate discovery (Arm `0x03/0x11`)
+
+Use little-endian integers. CAPS (0), START (1), READ (2), STATUS (3), STOP (4) and RELEASE (5) retain the v1 header of 24 bytes. The four initial bytes are version, op, flags and state, followed by five u32 fields for ID, baud, byte offset, unread count and ring capacity. CAPS reports the maximum requestable baud. Only CAPS sets flags bit 7 (`0x80`) to advertise RATES. This bit never enters sticky capture errors.
+
+Send CAPS with argument zero. If bit 7 is clear, keep the v1 flow without another query. If set, send `06 00 00 00 00` before START. RATES is read-only, including during active and frozen capture. A nonzero argument returns INVALID_ARGUMENT and insufficient response space returns OVERFLOW. Success returns exactly `16 + 4*N` bytes with no capture header.
+
+- Bytes 0–3 are `version=1, op=6, encoding=1 (NRZ), N=0..32`.
+- Offsets 4, 8 and 12 contain u32 values `min_baud`, `max_baud` and `continuous_max_baud`. The minimum is at least 10000 and the maximum equals CAPS. A nonzero continuous limit lies within these bounds and includes every integer from the minimum through that limit.
+- Offset 16 starts N strictly increasing u32 rates within the bounds and above the continuous limit. A zero limit requires a discrete list starting at the minimum. A nonempty list ends at the maximum. An empty list requires the continuous limit to equal the maximum.
+
+This is the complete request set. On busy, timeout, query failure, invalid descriptor or unknown version or encoding, abort before START without fallback. For an accepted rate issue START once and check the returned actual baud. Profile 6 currently returns `01 06 01 00 10 27 00 00 00 12 7a 00 00 12 7a 00` (10000–8000000 inclusive). UART accuracy and sustained throughput depend on hardware and traffic.
 
 ### 7.2 Cortex-M Core Register Batch (`0x09`)
 

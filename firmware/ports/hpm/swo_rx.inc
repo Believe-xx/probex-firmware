@@ -59,7 +59,7 @@ static bool swo_position(uint32_t *pos)
 
 static probex_status_t swo_start(uint32_t baud)
 {
-    if (baud < 10000U || baud > SWO_MAX_BAUD)
+    if (baud < SWO_MIN_BAUD || baud > SWO_MAX_BAUD)
         return PROBER_STATUS_INVALID_ARGUMENT;
     if (swo.state || s_dtr || s_session_reset_requested || s_uart_tx_dma_active || s_uart_rx_loan_length ||
         s_uart_rx_dma_fault)
@@ -92,6 +92,23 @@ probex_status_t probex_swo_command(uint8_t op, uint32_t arg, uint8_t *out, uint3
 {
     if (probex_board_info()->profile_id != AKALINK_LITE)
         return PROBER_STATUS_UNAVAILABLE;
+    /* Static capability query, even while frozen. Do not service DMA or
+     * inspect the capture. The v1 descriptor has no discrete entries. */
+    if (op == SWO_RATES) {
+        if (arg != 0U)
+            return PROBER_STATUS_INVALID_ARGUMENT;
+        if (cap < SWO_RATES_HEADER)
+            return PROBER_STATUS_OVERFLOW;
+        out[0] = 1;
+        out[1] = SWO_RATES;
+        out[2] = SWO_ENCODING_NRZ;
+        out[3] = 0;
+        probex_store_le32(out + 4, SWO_MIN_BAUD);
+        probex_store_le32(out + 8, SWO_MAX_BAUD);
+        probex_store_le32(out + 12, SWO_MAX_BAUD);
+        *len = SWO_RATES_HEADER;
+        return PROBER_STATUS_OK;
+    }
     if (cap < SWO_HEADER || ((op == SWO_START || op == SWO_READ) && cap == SWO_HEADER))
         return PROBER_STATUS_OVERFLOW;
     if (op > SWO_RELEASE)
@@ -158,7 +175,7 @@ done:
 header:
     out[0] = 1;
     out[1] = op;
-    out[2] = swo.flags;
+    out[2] = swo.flags | (op == SWO_CAPS ? SWO_CAPS_RATES : 0U);
     out[3] = swo.state;
     probex_store_le32(out + 4, swo.id);
     probex_store_le32(out + 8, op == SWO_CAPS ? SWO_MAX_BAUD : swo.baud);

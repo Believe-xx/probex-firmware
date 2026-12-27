@@ -15,7 +15,7 @@ import akalink_swo_hil as hil
 
 HELLO, INFO, RESET = "HELLO", "GET_FIRMWARE_INFO", "RESET_SESSION"
 CONTROL = {1: HELLO, 0x0B: INFO, 9: RESET}
-FIRST = [HELLO, INFO, hil.CAPS, hil.START, hil.STATUS, hil.READ]
+FIRST = [HELLO, INFO, hil.CAPS, hil.RATES, hil.START, hil.STATUS, hil.READ]
 FROZEN = FIRST + [hil.STOP, hil.STATUS, hil.READ]
 DRAINED = FROZEN + [hil.READ, hil.READ, hil.RELEASE]
 DMA_ERROR = "SWO flags=0x4 at byte 0"
@@ -95,12 +95,15 @@ class Bridge:
                     raise AssertionError("Expected firmware info from the portability build")
             elif opcode == 9 and body:
                 raise AssertionError("Unexpected RESET_SESSION payload")
+        elif not status and self.commands[-1] == hil.RATES:
+            if body != struct.pack("<BBBBIII", 1, 6, 1, 0, 10000, 8000000, 8000000):
+                raise AssertionError(f"Unexpected RATES descriptor: {body.hex()}")
         elif not status:
             reply = hil.Reply(*hil.HEADER.unpack_from(body), body[hil.HEADER.size:])
             if reply.op == hil.START:
                 self.ids.append(reply.id)
             tail = 4196 if self.mode == "short-tail" else 4197
-            boundary = (0, 101) if self.mode in CDC_CASES and len(self.ids) == 1 else (4096, tail)
+            boundary = (0, 101) if self.mode in ("rates", *CDC_CASES) and len(self.ids) == 1 else (4096, tail)
             if reply.op == hil.STOP and (reply.offset, reply.remaining) != boundary:
                 raise AssertionError(f"Unexpected STOP boundary: {reply}")
             if reply.op == hil.READ and reply.state == 1 and not reply.flags:
@@ -215,6 +218,27 @@ def exercise_cdc(probe, mode):
     dev.event(b"-")
 
 
+def check_rates(probe):
+    probe.identify()
+    caps = probe.swo(hil.CAPS)
+    if caps.flags != 0x80 or caps.baud != 8000000:
+        raise AssertionError("Unexpected CAPS")
+    # A v1 client ignores the new bit and can START immediately.
+    with probe.capture(2000000, caps.capacity) as start:
+        for state in (1, 2):
+            if state == 2:
+                probe.swo(hil.STOP, start.id)
+            before = probe.swo(hil.STATUS, start.id)
+            probe.check_rates(caps, 8000000)
+            probe.request(3, 0x11, struct.pack("<BI", 6, 1), expected=2)
+            if before.state != state or before.flags or before != probe.swo(hil.STATUS, start.id):
+                raise AssertionError("RATES changed capture state")
+        if probe.swo(hil.READ, start.id).data != bytes(range(101)):
+            raise AssertionError("RATES disturbed the frozen tail")
+    if len(probe.dev.ids) != 1 or len(probe.dev.nonces) != 1:
+        raise AssertionError("Unexpected restart")
+
+
 def run_case(executable, mode):
     with TemporaryDirectory() as work:
         output = Path(work) / "swo.bin"
@@ -222,6 +246,11 @@ def run_case(executable, mode):
             check_profiles(executable, output)
             return
         with engine(executable, mode) as probe:
+            if mode == "rates":
+                with redirect_stdout(StringIO()):
+                    check_rates(probe)
+                print("PASS SWO Python/C rates: legacy START, active and frozen queries, intact tail")
+                return
             if mode in CDC_CASES:
                 with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
                     exercise_cdc(probe, mode)
@@ -248,7 +277,7 @@ def run_case(executable, mode):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", help="host-built C bridge")
-    scenarios = [*CASES, "profiles", "hello-active", *CDC_CASES]
+    scenarios = [*CASES, "rates", "profiles", "hello-active", *CDC_CASES]
     parser.add_argument("--case", choices=["all", *scenarios], default="normal")
     options = parser.parse_args()
     print("Offline SWO integration (simulated USB endpoints and DMA)", flush=True)
