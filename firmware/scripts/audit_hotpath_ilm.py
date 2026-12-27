@@ -20,6 +20,19 @@ HOT_ANY = (
 
 HOT = (
     "paced_timer_event",
+    "usbd_get_ep_mps",
+    "usbd_event_ep0_setup_complete_handler",
+    "usbd_setup_request_handler",
+    "device_descriptor_callback",
+    "config_descriptor_callback",
+    "usbd_get_port_speed",
+    "__wrap_usbd_event_ep0_setup_complete_handler",
+    "probex_usb_on_ep0_setup_precheck",
+    "usbd_event_ep0_in_complete_handler",
+    "usbd_event_ep0_out_complete_handler",
+    "probex_usb_descriptor",
+    "s_config_descriptor_fs",
+    "s_config_descriptor_hs",
     "jtag_paced_stop",
     "probex_ob_dmi_30",
     "probex_board_cjtag_d25_dmi_25mhz",
@@ -97,7 +110,7 @@ def symbols(nm: str, elf: Path) -> dict[str, int]:
             continue
         # Keep definitions and weak definitions; absolute symbols are useful
         # for the linker-generated ILM end marker.
-        if parts[1].lower() in {"a", "t", "w", "?"}:
+        if parts[1].lower() in {"a", "t", "w", "r", "?"}:
             table[parts[2]] = address
     return table
 

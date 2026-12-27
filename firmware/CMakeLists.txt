@@ -132,6 +132,18 @@ if(PROBEX_BOARD STREQUAL "akalink_lite")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS boards/akalink_lite/gcc_sections.ld)
     endif()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS boards/akalink_lite/hot_sections.ld)
+elseif(PROBEX_BOARD STREQUAL "probex_ob")
+    # A cold flash fetch during GET_DESCRIPTOR can delay the 5 us timer ISR.
+    set(PROBEX_HOT_SECTIONS [=[
+        *(.text.usbd_get_ep_mps .text.usbd_event_ep_*_complete_handler)
+        *(.text.service_setup* .text.__wrap_usbd_event_ep0_setup_complete_handler)
+        *(.text.probex_usb_on_ep0_setup_precheck .text.usbd_event_ep0_*_complete_handler)
+        *(.text.usbd_setup_request_handler* .text.usbd_get_descriptor*)
+        *(.text.device_descriptor_callback .text.config_descriptor_callback)
+        *(.text.usbd_get_port_speed)
+        *usbd_core.c.obj(.text.usb_memcpy* .rodata.usbd_setup_request_handler*)
+        *(.rodata.probex_usb_descriptor .rodata.s_config_descriptor_*)
+    ]=])
 endif()
 configure_file(boards/common/flash_xip.ld "${CUSTOM_GCC_LINKER_FILE}" @ONLY)
 set(EXCLUDED_IDES "iar;ses")
@@ -268,6 +280,8 @@ if(PROBEX_BOARD STREQUAL "probex_ob")
     list(REMOVE_ITEM probex_sdk_sources "${probex_sdk_usb_device}")
     # The SDK archiver retains removed members in existing archives.
     set_property(TARGET ${HPM_SDK_LIB} PROPERTY OUTPUT_NAME hpm_sdk_ob_usb)
+    set_property(SOURCE "$ENV{HPM_SDK_BASE}/middleware/cherryusb/core/usbd_core.c"
+                 TARGET_DIRECTORY ${HPM_SDK_LIB} APPEND PROPERTY COMPILE_OPTIONS "-Os")
     set_property(SOURCE ports/hpm/hpm_usb_dcd.c APPEND PROPERTY COMPILE_DEFINITIONS
                  "PROBEX_HPM_SDK_USB_DEVICE=\"${probex_sdk_usb_device}\"")
 endif()
@@ -472,6 +486,7 @@ elseif(PROBEX_BOARD STREQUAL "probex_ob")
     )
     target_compile_definitions(app PRIVATE
         PROBEX_OB_FGPIO_PACED=1
+        PROBEX_PROGBUF_ENTRY_XIP=1
         PROBEX_LIMIT_DEBUG_ILM=1
         PROBEX_JTAG_SBA_READ_GUARD_30MHZ=2U
         PROBEX_USB_POLL_RAMFUNC=1
