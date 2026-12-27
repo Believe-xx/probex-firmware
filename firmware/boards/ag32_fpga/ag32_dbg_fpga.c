@@ -127,6 +127,13 @@ bool ag32_dbg_fpga_probe(ag32_dbg_fpga_t *ctx)
     }
     ctx->tx_depth_w = (uint16_t)(((ctx->caps >> 4) & 0xFFU) + 1U);
     ctx->rx_depth_w = (uint16_t)((ctx->caps >> 12) & 0xFFFU);
+#if defined(AG32_TCX) || defined(PROBEX_AG32_HOST_TEST)
+    const uint8_t np = (uint8_t)((ctx->regs->PIN_MUX_EXT1 >> 24) & 0xFFU);
+    ctx->num_pads   = (np >= 8U && np <= 31U) ? np : 8U;
+#else
+    /* Original eight-pad images have no extension registers. */
+    ctx->num_pads   = 8U;
+#endif
     ctx->present    = true;
     return true;
 }
@@ -159,6 +166,35 @@ uint32_t ag32_dbg_fpga_get_pin_mux(const ag32_dbg_fpga_t *ctx)
         return 0U;
     }
     return ctx->regs->PIN_MUX & 0x001FFFFFUL;
+}
+
+bool ag32_dbg_fpga_set_pin_mux_ext(ag32_dbg_fpga_t *ctx,
+                                   uint8_t swclk_pad, uint8_t swdio_pad,
+                                   uint8_t tdi_pad,   uint8_t tdo_pad,
+                                   uint8_t nrst_pad,  uint8_t ntrst_pad,
+                                   uint8_t dir_pad)
+{
+    if (ctx == NULL || !ctx->present) {
+        return false;
+    }
+    const bool all_legacy =
+        (swclk_pad < 8U) && (swdio_pad < 8U) && (tdi_pad < 8U) && (tdo_pad < 8U) &&
+        (nrst_pad < 8U) && (ntrst_pad < 8U) && (dir_pad < 8U);
+    if (ctx->num_pads <= 8U) {
+        return all_legacy && ag32_dbg_fpga_set_pin_mux(ctx,
+            agpx_pin_mux(swclk_pad, swdio_pad, tdi_pad, tdo_pad, nrst_pad, ntrst_pad, dir_pad));
+    }
+    ctx->regs->PIN_MUX_EXT0 = agpx_pin_mux_ext0(swclk_pad, swdio_pad, tdi_pad, tdo_pad);
+    ctx->regs->PIN_MUX_EXT1 = agpx_pin_mux_ext1(nrst_pad, ntrst_pad, dir_pad);
+    return true;
+}
+
+uint8_t ag32_dbg_fpga_num_pads(const ag32_dbg_fpga_t *ctx)
+{
+    if (ctx == NULL || !ctx->present) {
+        return 0U;
+    }
+    return ctx->num_pads;
 }
 
 void ag32_dbg_fpga_release(ag32_dbg_fpga_t *ctx)
