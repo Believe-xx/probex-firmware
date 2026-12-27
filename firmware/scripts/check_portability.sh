@@ -402,7 +402,7 @@ if [[ -d "${CHERRYUSB_DIR}" ]]; then
         src/core/probex_memory.c src/usb/probex_vendor_tx_slots.c tests/probex_vendor_tx_slots_test.c -o "${WORK}/probex_vendor_tx_slots_test"
     "${WORK}/probex_vendor_tx_slots_test"
     gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
-        -DPROBEX_ENABLE_ARM=0 -DPROBEX_ENABLE_CJTAG=0 -DPROBEX_ENABLE_WCH=0 -DPROBEX_ENABLE_GPIO_TUNNEL=1 \
+        -DPROBEX_ENABLE_ARM=0 -DPROBEX_ENABLE_CJTAG=0 -DPROBEX_ENABLE_WCH=0 -DPROBEX_ENABLE_GPIO_TUNNEL=1 -DPROBEX_ENABLE_ARM_SWO=1 \
         -DPROBEX_JTAG_SBA_WRITE_CONTINUATION=1 -DPROBEX_JTAG_SBA_READ_CONTINUATION=1 \
         -DPROBEX_USB_PORT_CONFIG_HEADER=\"probex_usb_port_config.h\" \
         "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" -I "${WORK}" "${USB_INCS[@]}" \
@@ -476,8 +476,60 @@ gcc -std=c11 -Wall -Wextra -Werror -I "${FW_DIR}/boards/common/fgpio" \
 gcc -std=c11 -Wall -Wextra -Werror "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" \
     -I "${FW_DIR}/boards/common" boards/common/swd_wire.c tests/swd_wire_sequence_test.c -o "${WORK}/swd_wire_sequence_test"
 "${WORK}/swd_wire_sequence_test"
-gcc -std=c11 -O2 -Wall -Wextra -Werror "${CORE_INCS[@]}" tests/swo_rx_test.c -o "${WORK}/swo_rx_test"
+swo_flags=(-std=c11 -O2 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections
+    -DPROBEX_ENABLE_ARM=1 -DPROBEX_ENABLE_ARM_SWO=1 "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template")
+gcc "${swo_flags[@]}" tests/swo_rx_test.c -o "${WORK}/swo_rx_test"
 "${WORK}/swo_rx_test"
+python3 -B tests/akalink_swo_hil_test.py -v
+
+# The host build needs only CherryUSB declarations and macros. Isolate
+# fallback headers from all other compilation units.
+if [[ -d "${CHERRYUSB_DIR}" ]]; then
+    swo_flags+=("${USB_INCS[@]}")
+else
+    mkdir "${WORK}/swo_usb"
+    cat > "${WORK}/swo_usb/usbd_core.h" <<'EOF'
+#include "probex_usb_port_config.h"
+#define USB_MEM_ALIGNX __attribute__((aligned(CONFIG_USB_ALIGN_SIZE)))
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+enum { USBD_EVENT_RESET, USBD_EVENT_DISCONNECTED, USBD_EVENT_CONFIGURED };
+EOF
+    echo "struct cdc_line_coding;" > "${WORK}/swo_usb/usbd_cdc_acm.h"
+    swo_flags+=(-I "${WORK}/swo_usb")
+fi
+# Build the actual foreground and link-event functions without pulling HPM
+# register headers or the USB controller into the host executable. Require
+# exactly one complete definition per name and retain source diagnostics.
+swo_host_functions() {
+    local source=$1 name
+    shift
+    for name in "$@"; do
+        awk -v name="$name" '
+            $0 ~ "^(static )?(void|bool) " name "[(].*[)]$" {
+                print "#line " NR " \"" FILENAME "\""
+                emit = 1
+            }
+            emit { print }
+            emit && /^}$/ { emit = 0; count++ }
+            END { if (emit || count != 1) {
+                print "Cannot isolate " name " in " FILENAME > "/dev/stderr"
+                exit 1
+            } }
+        ' "$source"
+    done
+}
+swo_host_functions ports/hpm/hpm_cdc_uart.c cdc_uart_bridge_reset cdc_uart_bridge_set_dtr \
+    cdc_uart_bridge_is_open uart_discard_rx uart_session_reset uart_cdc_port_not_ready \
+    cdc_uart_bridge_poll > "${WORK}/swo_cdc_foreground.inc"
+swo_host_functions src/usb/probex_usb.c usbd_cdc_acm_set_dtr invalidate_usb_session \
+    probex_usb_on_hw_bus_reset usb_event_handler probex_usb_is_configured \
+    probex_usb_protocol_reset_pending probex_usb_take_protocol_reset_request > "${WORK}/swo_usb_events.inc"
+gcc "${swo_flags[@]}" -DPROBEX_USB_PORT_CONFIG_HEADER=\"probex_usb_port_config.h\" \
+    -DPROBEX_ENABLE_RISCV=0 -DPROBEX_ENABLE_CJTAG=0 -DPROBEX_ENABLE_WCH=0 -DPROBEX_USE_SCAN_OVERLAY=0 \
+    -I "${WORK}" tests/akalink_swo_bridge.c tests/akalink_swo_platform.c src/protocol/tunnel_control.c \
+    src/protocol/tunnel_frame.c src/core/probex_memory.c src/core/probex_stream.c \
+    src/usb/probex_vendor_tx_slots.c -o "${WORK}/akalink_swo_bridge"
+timeout -k 5s 20s python3 -B tests/akalink_swo_bridge_test.py "${WORK}/akalink_swo_bridge" --case all
 gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -DPROBEX_ARM_MEM_PIPELINE=1 "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" tests/arm_dfp_batch_test.c src/target/arm_dap.c \
     src/jtag/jtag_tap.c -o "${WORK}/arm_dfp_batch_test"

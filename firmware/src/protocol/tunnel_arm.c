@@ -1284,6 +1284,25 @@ close_batch:
     return status;
 }
 
+#ifdef PROBEX_ENABLE_ARM_SWO
+static probex_status_t handle_swo(const probex_session_t *session, const tunnel_frame_t *request,
+                                  tunnel_reply_t *reply)
+{
+    if (request->body_length != 5U)
+        return reply_status(reply, ARM_OP_SWO, PROBER_STATUS_LENGTH_MISMATCH);
+    const uint8_t op = request->body[0];
+    /* Only START acquires pins. Always allow cleanup with a matching ID. */
+    if (op == SWO_START && (arm_jtag_selected() || probex_pin_require(PROBEX_PIN_SWD) != PROBER_STATUS_OK))
+        return reply_status(reply, ARM_OP_SWO, PROBER_STATUS_RESOURCE_CONFLICT);
+
+    reply_status(reply, ARM_OP_SWO, PROBER_STATUS_OK);
+    const probex_status_t status = probex_swo_command(op, probex_load_le32(request->body + 1U),
+        reply->body, tunnel_response_limit(session), &reply->body_length);
+    reply->status = (uint8_t)status;
+    return status;
+}
+#endif
+
 probex_status_t tunnel_arm_handle(probex_session_t *session, const tunnel_frame_t *request, tunnel_reply_t *reply)
 {
     const uint8_t opcode = request->opcode;
@@ -1312,18 +1331,8 @@ probex_status_t tunnel_arm_handle(probex_session_t *session, const tunnel_frame_
         return tunnel_arm_native_handle(session, request, reply);
 #endif
 #ifdef PROBEX_ENABLE_ARM_SWO
-    case ARM_OP_SWO: {
-        if (request->body_length!=5U)
-            return reply_status(reply,opcode,PROBER_STATUS_LENGTH_MISMATCH);
-        const uint8_t op=request->body[0];
-        if (op!=SWO_CAPS && (arm_jtag_selected() || probex_pin_require(PROBEX_PIN_SWD)!=PROBER_STATUS_OK))
-            return reply_status(reply,opcode,PROBER_STATUS_RESOURCE_CONFLICT);
-        reply_status(reply,opcode,PROBER_STATUS_OK);
-        probex_status_t rc=probex_swo_command(op,probex_load_le32(request->body+1),reply->body,
-                                               tunnel_response_limit(session),&reply->body_length);
-        reply->status=(uint8_t)rc;
-        return rc;
-    }
+    case ARM_OP_SWO:
+        return handle_swo(session, request, reply);
 #endif
     case ARM_OP_PROBE_SWD:
     case ARM_OP_TRANSFER_SWD:

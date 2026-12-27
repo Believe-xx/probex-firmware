@@ -117,6 +117,9 @@ After cJTAG, the first four-wire JTAG configuration that requests a TAP reset al
 **HSLink Pro external SPI** uses SPI2 as logical instance 0 on the debug connector. Connect TCK (PB11) to SCLK, TDI (PB13) to MOSI, TDO (PB12) to MISO and TMS (PA29) to active-low CS. Connect ground and VTref. Release the debug session before opening SPI. The default firmware supports single-lane SPI modes 0–3, DMA, full and half duplex, held CS and phased transfers. Dual/quad I/O and FPGA configuration GPIO are unavailable.
 
 **ProbeX Lite (akaLink Lite)** shares the HSLink Pro FGPIO scan engines. Four-wire JTAG supports 100 and 500 kHz and 1, 2, 3, 4, 5, 8, 10, 12, 15, 18, 20 and 30 MHz. Arm SWD uses 100 and 500 kHz and 1, 2, 3, 4, 8, 10, 12, 15, 18, 20 and 30 MHz. Arm SWD, Arm JTAG, RISC-V JTAG and cJTAG OScan1 span 100 kHz to 30 MHz. WCH SDI reference clocks span 100 kHz to 9 MHz and short-frame RVSWD spans 100 kHz to 20 MHz. Raw JTAG and cJTAG are also available. Use J103.7 for SWIO and J103.9 for SWCLK. The default akaLink Lite build targets TinyUF2.
+
+**Arm SWO on akaLink Lite (profile 6 only)** uses the existing TDO wire on J103.13 (PA09, UART2 RX DMA). Configure the target for NRZ, leave CDC DTR low and use SWD. Query CAPS on Arm `0x03/0x11` before START. Keep issuing READ even when the line is quiet. Capture has no time limit. STOP freezes the unread tail and keeps the UART reserved. Drain it with READ, then RELEASE to restore CDC and allow JTAG. A session reset or new HELLO discards the capture. The shared Pro image reports SWO unavailable.
+
 ```sh
 cmake -S . -B build/akalink-lite-uf2 -G Ninja -DCMAKE_BUILD_TYPE=Release -DTOOLCHAIN=nds-gcc \
       -DPROBEX_BOARD=akalink_lite -DBOARD=hpm5301evklite -DHPM_BUILD_TYPE=flash_uf2

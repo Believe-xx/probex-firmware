@@ -117,6 +117,9 @@ v1.3.1 的 `ADC_TVCC`（`PB09`）采样的是 `P_EN`（`PY00`）开关之后的 
 **HSLink Pro 外部 SPI** 使用调试口上的 SPI2，对应逻辑实例 0。TCK（PB11）接 SCLK，TDI（PB13）接 MOSI，TDO（PB12）接 MISO，TMS（PA29）接低有效片选，同时连接地线与 VTref。使用前先释放调试会话。默认固件支持单线 SPI 模式 0–3、DMA、全双工、半双工、跨帧保持片选和分阶段传输。不支持双线、四线或 FPGA 配置 GPIO。
 
 **ProbeX Lite（akaLink Lite）** 与 HSLink Pro 共用 FGPIO 扫描引擎。四线 JTAG 支持 100、500 kHz 以及 1、2、3、4、5、8、10、12、15、18、20、30 MHz；Arm SWD 支持 100、500 kHz 以及 1、2、3、4、8、10、12、15、18、20、30 MHz。Arm SWD、Arm JTAG、RISC-V JTAG 和 cJTAG OScan1 的频率范围为 100 kHz 至 30 MHz，WCH SDI 参考时钟为 100 kHz 至 9 MHz，短帧 RVSWD 为 100 kHz 至 20 MHz。另支持 Raw JTAG 和 cJTAG。SWIO 接 J103.7，SWCLK 接 J103.9。akaLink Lite 默认构建 TinyUF2 应用。
+
+**Arm SWO 仅支持 akaLink Lite（profile 6）**。沿用 J103.13 的 TDO 线（PA09，UART2 RX DMA）。目标端配置为 NRZ，使用 SWD 并保持 CDC DTR 为低。启动前通过 Arm `0x03/0x11` 查询 CAPS。START 后持续发送 READ，空闲时也要轮询，采集没有时长上限。STOP 冻结未读尾包并保留 UART，读完后发送 RELEASE 恢复 CDC 并允许 JTAG。会话复位或新的 HELLO 会丢弃本次采集。共用镜像的 Pro 返回 SWO 不可用。
+
 ```sh
 cmake -S . -B build/akalink-lite-uf2 -G Ninja -DCMAKE_BUILD_TYPE=Release -DTOOLCHAIN=nds-gcc \
       -DPROBEX_BOARD=akalink_lite -DBOARD=hpm5301evklite -DHPM_BUILD_TYPE=flash_uf2

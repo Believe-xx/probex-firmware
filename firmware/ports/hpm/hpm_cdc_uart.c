@@ -953,6 +953,13 @@ void probex_hpm_cdc_dma_set_polled(bool polled)
 }
 
 #ifdef PROBEX_ENABLE_ARM_SWO
+static void swo_halt_rx_dma(void)
+{
+    dma_disable_channel(TARGET_UART_DMA, TARGET_UART_RX_DMA_CHANNEL);
+    dma_clear_transfer_status(TARGET_UART_DMA, TARGET_UART_RX_DMA_CHANNEL);
+    s_uart_rx_dma_length = 0U;
+}
+
 #include "swo_rx.inc"
 #endif
 

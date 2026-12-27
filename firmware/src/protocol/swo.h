@@ -22,4 +22,5 @@ static inline uint32_t swo_copy(const uint8_t *ring, uint32_t size, uint32_t fro
     return n;
 }
 probex_status_t probex_swo_command(uint8_t op, uint32_t arg, uint8_t *out, uint32_t cap, uint16_t *len);
+bool probex_swo_owned(void);
 void probex_swo_reset(void);

@@ -70,7 +70,29 @@ probex_status_t tunnel_reset_handle(const tunnel_frame_t *r, tunnel_reply_t *out
     { (void)s; (void)r; (void)out; abort(); }
 UNUSED_HANDLER(tunnel_riscv_debug_handle)
 UNUSED_HANDLER(tunnel_jtag_handle)
-UNUSED_HANDLER(tunnel_control_handle)
+static unsigned swo_resets;
+void probex_swo_reset(void) { ++swo_resets; }
+probex_status_t tunnel_control_handle(probex_session_t *session, const tunnel_frame_t *r, tunnel_reply_t *out)
+{
+    (void)session;
+    assert(r->opcode == CONTROL_OP_HELLO);
+    return make_status_reply(r, out, r->body_length == 5 ? PROBER_STATUS_OK : PROBER_STATUS_LENGTH_MISMATCH);
+}
+
+static void test_swo_session_reset(void)
+{
+    tunnel_frame_t hello = {.tag = 1, .tunnel_id = PROBER_TUNNEL_CONTROL, .opcode = CONTROL_OP_HELLO};
+    tunnel_reply_t reply;
+    const unsigned before = swo_resets;
+    assert(tunnel_dispatch_request(&s_session, &hello, &reply) == PROBER_STATUS_LENGTH_MISMATCH);
+    assert(swo_resets == before);
+    hello.body_length = 5;
+    assert(tunnel_dispatch_request(&s_session, &hello, &reply) == PROBER_STATUS_OK);
+    assert(swo_resets == before + 1U);
+    probex_protocol_engine_reset();
+    assert(swo_resets == before + 2U);
+}
+
 static unsigned gpio_calls;
 probex_status_t tunnel_gpio_handle(probex_session_t *session, const tunnel_frame_t *request, tunnel_reply_t *reply)
 {
@@ -138,6 +160,7 @@ int main(void)
     probex_protocol_engine_reset();
     write_open = true;
     probex_protocol_engine_reset();
+    test_swo_session_reset();
     test_gpio_admission();
     test_fault(false, true);
     test_fault(true, true);
