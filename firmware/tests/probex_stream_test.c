@@ -5,6 +5,7 @@
 #include <assert.h>
 
 #include "probex_paced_engine.h"
+#include "hpm_usb_completion.h"
 #include "probex_stream.h"
 #include "tunnel_dispatch.h"
 
@@ -53,6 +54,19 @@ static bool allows_request(const tunnel_frame_t *request)
 
 int main(void)
 {
+    /* Continuous IN must not hide an OUT cancellation or vice versa. */
+    const uint32_t in_mask = 1U << 17, out_mask = 1U << 2, cdc = 1U << 3;
+    bool last_out = false;
+    for (unsigned i = 0; i < 100U; ++i) {
+        const uint32_t done = in_mask | out_mask | cdc;
+        const uint32_t chosen = hpm_paced_vendor_completion(done, in_mask, out_mask, last_out);
+        assert(chosen == (i % 2U ? in_mask : out_mask));
+        last_out = chosen == out_mask;
+        assert(hpm_paced_vendor_completion(cdc, in_mask, out_mask, last_out) == 0U);
+        assert(hpm_paced_vendor_completion(in_mask | cdc, in_mask, out_mask, last_out) == in_mask);
+        assert(hpm_paced_vendor_completion(out_mask | cdc, in_mask, out_mask, last_out) == out_mask);
+    }
+
     assert(probex_paced_timer_tick(20000000U, 5U, 1U, true, false, 360000000U, 1128U) == 0U);
     assert(probex_paced_timer_tick(20000000U, 6U, 1U, true, false, 360000000U, 1128U) == 6U);
     assert(probex_paced_timer_tick(30000000U, 5U, 1U, true, false, 360000000U, 852U) == 5U);

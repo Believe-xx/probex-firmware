@@ -2551,7 +2551,15 @@ probex_status_t rd_try_wch_sdi_aligned_memory(uint64_t address, uint8_t access_s
     return PROBER_STATUS_OK;
 }
 
-PROBER_DEBUG_RAMFUNC
+/* On small ILM targets reserve space for USB control during paced SBA.
+ * Keep the inner DMI scan loops in RAM. */
+#ifdef PROBEX_PROGBUF_ENTRY_XIP
+#define PROGBUF_ENTRY_RAMFUNC
+#else
+#define PROGBUF_ENTRY_RAMFUNC PROBER_DEBUG_RAMFUNC
+#endif
+
+PROGBUF_ENTRY_RAMFUNC
 probex_status_t riscv_debug_read_memory_progbuf(uint64_t address, uint8_t access_size, uint8_t *data, size_t length)
 {
     wch_scratch_t scratch;
@@ -2709,7 +2717,7 @@ probex_status_t riscv_debug_read_memory_progbuf(uint64_t address, uint8_t access
     return status;
 }
 
-PROBER_DEBUG_RAMFUNC
+PROGBUF_ENTRY_RAMFUNC
 probex_status_t riscv_debug_write_memory_progbuf(uint64_t address, uint8_t access_size, const uint8_t *data, size_t length)
 {
     wch_scratch_t scratch;

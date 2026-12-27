@@ -607,6 +607,11 @@ static bool jtag_paced_start(const debug_transport_dmi_stream_t *stream, dmi_ker
      * At 360 MHz, 1.6 us leaves 1224 cycles after the 5 us deadline. */
     if (ob25 && s_jtag_paced.preempt)
         s_jtag_paced.lead = (PROBER_BOARD_CPU_CLOCK_HZ / 10000000U) * 16U;
+    /* Reserve 1.65 us for timer entry during USB control traffic. At
+     * 360 MHz this leaves 1206 cycles for the scan and foreground I/O. */
+    else if (s_jtag_paced.preempt && transport.type == DEBUG_TRANSPORT_JTAG_GPIO &&
+             transport.clock_hz == 30000000U)
+        s_jtag_paced.lead = (PROBER_BOARD_CPU_CLOCK_HZ / 20000000U) * 33U;
     /* A set can use the timer lead as its USB guard. Reserving both delays
      * the consumer by a full period on almost every foreground step. */
     s_jtag_paced.service_guard = ob25 && capture != NULL ? jtag_paced_ob_service_guard :

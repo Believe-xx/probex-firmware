@@ -5,6 +5,7 @@
 #include "probex_pal.h"
 #include "probex_usb.h"
 #include "hpm_board_hw.h"
+#include "hpm_usb_completion.h"
 #include "probex_stream.h"
 #include "usbd_core.h"
 
@@ -307,10 +308,29 @@ bool probex_pal_usb_poll(void)
     }
     if (completed != 0U) {
         const uint32_t sample_in = UINT32_C(1) << (16U + (PROBER_USB_VENDOR_IN_EP & 15U));
+#ifdef PROBEX_OB_FGPIO_PACED
+        static bool last_vendor_out;
+        const uint32_t command_out = UINT32_C(1) << (PROBER_USB_VENDOR_OUT_EP & 15U);
+        const uint32_t vendor = hpm_paced_vendor_completion(completed, sample_in, command_out, last_vendor_out);
+        if (vendor && probex_stream_profile() == PROBEX_STREAM_PROFILE_TIMER_PREEMPT) {
+            last_vendor_out = vendor == command_out;
+            read_completion(bus, (uint8_t)__builtin_ctz(vendor));
+            /* Release the TX slot this turn so a 60-point frame does not
+             * cost two full scheduler passes. Leave OUT cache handling and
+             * link changes to the normal deferred path. */
+            if (vendor == sample_in && s_completion.pending &&
+                !(handle->regs->USBSTS & (intr_reset | intr_port_change))) {
+                s_completion.pending = false;
+                usbd_event_ep_in_complete_handler(bus, s_completion.address, s_completion.length);
+            }
+            return true;
+        }
+#else
         if ((completed & sample_in) != 0U && probex_stream_profile() == PROBEX_STREAM_PROFILE_TIMER_PREEMPT) {
             read_completion(bus, (uint8_t)__builtin_ctz(sample_in));
             return true;
         }
+#endif
         const uint32_t after_cursor = completed & (UINT32_MAX << s_next_endpoint);
         const uint8_t bit = (uint8_t)__builtin_ctz(after_cursor != 0U ? after_cursor : completed);
         s_next_endpoint = (bit + 1U) & 31U;
