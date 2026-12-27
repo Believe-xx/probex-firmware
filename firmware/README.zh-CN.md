@@ -60,6 +60,8 @@ ProbeX 的 [USB 协议](docs/ProbeX-Protocol.zh-CN.md)定义主机和调试探�
 
 ### Arm Cortex-M 原语
 
+参见 [Cortex-M 调试原语的实现与验证清单](docs/Cortex-M-Debug-Primitives-Enhancement-Plan.md)。
+
 | 原语能力 | 固件本地完成的工作 |
 |---|---|
 | **运行控制与停机快照** | 支持停核、等待停机以及带 `stop_id` 前置校验的恢复/单步（防止对过期停机现场误放行），单次应答直接带回 `CPUID`、`DHCSR`、`DFSR`、`PC` 与 `stop_id`。 |
