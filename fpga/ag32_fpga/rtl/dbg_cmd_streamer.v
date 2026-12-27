@@ -396,7 +396,7 @@ module dbg_cmd_streamer #(
             tdi_o    <= 1'b0;
         end else if (!is_clk_state) begin
             swdio_oe <= (pin_mode == 2'd2) ? 1'b1 : 1'b0;
-            swdio_o  <= 1'b0;
+            swdio_o  <= (pin_mode == 2'd3) ? 1'b1 : 1'b0;
             tdi_o    <= 1'b0;
         end else if (!clk_hi) begin
             swdio_oe <= next_oe;

@@ -65,6 +65,7 @@ SECTIONS
     *ag32_pal.c.o*(.text.probex_pal_timer_ticks* .text.probex_pal_cycles_hz* .text.probex_pal_cycles_now*)
     *probex_usb.c.o*(.text.probex_usb_protocol_reset_pending*)
     *ag32_arm_stream.c.o*(.text.drain_fpga* .text.stream_crc* .text.encode_*)
+    *ag32_cjtag.c.o*(.text*)
     *ag32_usb_dcd.c.o*(.text*)
     *usb_dc_chipidea.c.o*(.text*)
     . = ALIGN(4);
@@ -74,6 +75,7 @@ SECTIONS
   __sram_text_size = __sram_text_lma == __sram_text_vma ? 0 : SIZEOF(.text.sram);
 
   .flash : ALIGN(4) {
+    KEEP(*(.flash.pincfg))
     *(.flash)
     *(.flash.*)
     . = ALIGN(4);

@@ -1,10 +1,10 @@
 # ProbeX on AGM AG32 (`ports/ag32` + `boards/ag32_fpga`)
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [**Zero-SDK Quickstart (48/32-Pin Boards, Pin Remap & DAP Flash)**](QUICKSTART.md)
 
-Open-source standalone **AG32 (`AG32VF303` / `AG32VF407` / `AG32VH407`, `AGRV2K` die) + On-Chip 2K-LUT FPGA Hardware-Accelerated ProbeX V2.0 Debugger**, with automatic **0-LUT 200 MHz ITIM GPIO bit-bang fallback** and pure-C pin remapping — **no AGM Supra installation required**.
+Open-source standalone **AG32 (focused on `AG32VF303` / `AG32VF407` 48-pin & 32-pin official dev boards, `AGRV2K` die) + On-Chip 2K-LUT FPGA Hardware-Accelerated ProbeX V2.0 Debugger**, with a **16-pin full-header hardware crossbar** for LQFP48/QFN32, **zero-compiler / zero-Supra binary pin remapping & flashing (`ag32_pinmap.py`)**, CMake `-DAG32_PIN_*` overrides, and automatic **0-LUT 200 MHz ITIM GPIO fallback**.
 
-A single USB 2.0 Full-Speed cable provides **Arm SWD / JTAG**, **RISC-V 4-wire JTAG**, **WCH single-wire SDI & 2-wire RVSWD**, **Cortex-M native debug primitives**, **`ARM_OP_SAMPLE_STREAM (0x10)` zero-jitter 200–300 kS/s hardware-paced sampling**, and a **CDC-ACM UART** bridge.
+A single USB 2.0 Full-Speed cable provides **Arm SWD / JTAG**, **RISC-V 4-wire JTAG**, **2-wire cJTAG (OScan1, 0-LUT bit-bang up to 4 MHz on `SWCLK`/`SWDIO`)**, **WCH single-wire SDI & 2-wire RVSWD**, **Cortex-M native debug primitives**, **`ARM_OP_SAMPLE_STREAM (0x10)` zero-jitter 200–300 kS/s hardware-paced sampling**, and a **CDC-ACM UART** bridge.
 
 ---
 
@@ -12,13 +12,13 @@ A single USB 2.0 Full-Speed cable provides **Arm SWD / JTAG**, **RISC-V 4-wire J
 
 All three mainstream AG32 packages share the same `AGRV2K` die (RV32IMAFC + 128 KiB SRAM + 16 KiB shared I-Cache/ITIM + ChipIdea USB 2.0 FS + 2,112-LUT / 4-M9K FPGA) and run the **exact same MCU firmware**, embedding the matching prebuilt FPGA bitstream from [`fpga/ag32_fpga/prebuilt/`](../../../fpga/ag32_fpga/prebuilt/):
 
-| Package (`-DAG32_PACKAGE=`) | Representative Part Numbers | Flash / SRAM | Form Factor | Prebuilt FPGA Streamer | Prebuilt 0-LUT All-GPIO |
-| :--- | :--- | :---: | :--- | :--- | :--- |
-| **`l100`** (`AGRV2KL100`) | `AG32VF407VET6`, `AG32VH407` | 1 MiB / 128 KiB | LQFP100 dev boards / onboard probe | `ag32_fpga_probex_l100.bin` | `ag32_gpio_allpins_l100.bin` |
-| **`l48`** (`AGRV2KL48`) | `AG32VF303CCT6`, `AG32VF407CCT6` | 256 KiB / 1 MiB | LQFP48 (BluePill footprint) | `ag32_fpga_probex_l48.bin` | `ag32_gpio_allpins_l48.bin` |
-| **`q32`** (`AGRV2KQ32`) | `AG32VF303K8U6`, `AG32VF407K` | 256 KiB / 1 MiB | QFN32 compact USB-C stick probe | `ag32_fpga_probex_q32.bin` | `ag32_gpio_allpins_q32.bin` |
+| Package (`-DAG32_PACKAGE=`) | Target Dev Boards / Part Numbers | Flash / SRAM | Hardware Crossbar | Prebuilt FPGA Streamer | Prebuilt 0-LUT All-GPIO |
+| :--- | :--- | :---: | :---: | :--- | :--- |
+| **`l48`** (`AGRV2KL48`, Primary) | **Official 48-pin dev board** (`AG32VF303CCT6` / `AG32VF407CCT6`) | 256 KiB / 1 MiB | **16-pad (100% of `U4` non-LED header IOs)** | `ag32_fpga_probex_l48.bin` | `ag32_gpio_allpins_l48.bin` |
+| **`q32`** (`AGRV2KQ32`, Primary) | **Official 32-pin dev board** (`AG32VF303KCU6`) | 256 KiB / 1 MiB | **16-pad (100% of `H6/H5` & all usable chip IOs)** | `ag32_fpga_probex_q32.bin` | `ag32_gpio_allpins_q32.bin` |
+| **`l100`** (`AGRV2KL100`, Legacy) | `AG32VF407VET6`, `AG32VH407` | 1 MiB / 128 KiB | 8-pad (legacy) | `ag32_fpga_probex_l100.bin` | `ag32_gpio_allpins_l100.bin` |
 
-> **256 KiB Flash Floor**: `ag32_flash.ld` enforces `FLASH_SIZE = 256K` so every build (including the embedded `32.5 KB` FPGA bitstream) is guaranteed to fit inside the smallest `AG32VF303` with >45 KiB to spare.
+> **256 KiB Flash Floor**: `ag32_flash.ld` enforces `FLASH_SIZE = 256K` so every build (including the embedded `~35 KB` 16-pad FPGA bitstream) is guaranteed to fit inside the smallest `AG32VF303` with >40 KiB to spare.
 
 ---
 
@@ -26,17 +26,33 @@ All three mainstream AG32 packages share the same `AGRV2K` die (RV32IMAFC + 128 
 
 The build produces a single self-contained image (`probex` ELF and `probex.bin` @ `0x8000_0000`). On cold boot, `board_profile.c` calls `FCB_AutoDecompress()` directly from Flash to configure the on-chip FPGA (zero SRAM buffer cost) and enumerates as **ProbeX AG32 FPGA** (`VID:PID = 34b7:8003`, serial `PXAG-<8-hex-chip-id>`).
 
-### Flash with `probe-rs` (Recommended)
+### Option 1 — Any CMSIS-DAP + Stock OpenOCD (Recommended, **Zero AGM SDK**)
+[`ag32_dap_flash.cfg`](ag32_dap_flash.cfg) programs AG32's on-chip Flash controller (`0x40001000`) directly in pure OpenOCD Tcl — **no AGM SDK or patched OpenOCD required**. It automatically uses fast `load_image` on `riscv -dap` builds (ProbeX / riscv / AgRV OpenOCD) and seamlessly falls back to standard ARM `mem_ap` + RISC-V DM SBA on **stock upstream OpenOCD 0.12.0** (`apt` / `brew` / xPack):
 ```bash
-# Example using a CMSIS-DAP / akaLink probe attached to AG32's self-debug SWD port
+# Direct flash with any CMSIS-DAP attached to AG32 self-SWD (2000 kHz)
+openocd -f firmware/ports/ag32/ag32_dap_flash.cfg \
+  -c "ag32_flash_write ProbeX-AG32-l48-fpga.bin" -c "shutdown"
+
+# Or remap pins + flash in one command (zero compiler, zero AGM SDK!)
+python3 firmware/ports/ag32/ag32_pinmap.py \
+  --in ProbeX-AG32-l48-fpga.bin --out my_l48.bin \
+  --swclk U4-15 --swdio U4-16 --nrst PIN_35 --ntrst none --dir none \
+  --flash dap
+```
+> Other adapters work out of the box too (e.g., `--adapter jlink` or `-c "set ADAPTER jlink"`).
+
+### Option 2 — USB-TTL via AG32 ROM UART0 ISP (No Debugger Required, **Zero AGM SDK**)
+Set the board jumper to **`BOOT0 = 1, BOOT1 = 0`**, reset, connect a 3.3 V USB-TTL to `J1`/`J2` `UART0_TX / UART0_RX`, and run (`pip install pyserial`):
+```bash
+python3 firmware/ports/ag32/ag32_pinmap.py \
+  --in ProbeX-AG32-l48-fpga.bin --out my_l48.bin --flash uart --port COM5
+```
+Restore `BOOT0 = 0` and reset after verification passes.
+
+### Option 3 — `probe-rs` (with AG32 target definition)
+```bash
 probe-rs download --chip AG32VF407 --protocol swd --speed 2000 --verify build/ag32-gcc/probex
 probe-rs reset    --chip AG32VF407 --protocol swd --speed 2000
-```
-
-### Flash with OpenOCD (AgRV SDK)
-```bash
-openocd -f interface/cmsis-dap.cfg -c "transport select swd; adapter speed 2000" \
-  -f target/agrv2k.cfg -c "program build/ag32-gcc/probex.bin 0x80000000 verify reset exit"
 ```
 
 ### Verify USB Enumeration (Windows & Linux)
@@ -54,51 +70,96 @@ openocd -f interface/cmsis-dap.cfg -c "transport select swd; adapter speed 2000"
 
 ---
 
-## 3. Wiring & Default Pinout Tables
+## 3. Official 48-Pin & 32-Pin Dev-Board Header Pinouts
 
 > **3.3 V Logic Only**: Connect only to **3.3 V** targets with a shared GND and independent target power. There is no onboard VTref sensing, level translator, or over-voltage protection unless added externally.
 
-| Signal / Pool | Default `PIN_MUX` Pad | `AGRV2KL100` (LQFP100) | `AGRV2KL48` (LQFP48) | `AGRV2KQ32` (QFN32) | Target Signal |
-| :--- | :---: | :--- | :--- | :--- | :--- |
-| `dbg_pad[0]` | `0` | `PIN_4` | `PIN_15` (`PA5`) | `PIN_12` (`PA5`) | `SWCLK` / `JTAG TCK` / `RVSWD SWCLK` |
-| `dbg_pad[1]` | `1` | `PIN_3` | `PIN_17` (`PA7`) | `PIN_14` (`PA7`) | `SWDIO` / `JTAG TMS` / `WCH SWIO` |
-| `dbg_pad[2]` | `2` | `PIN_2` | `PIN_16` (`PA6`) | `PIN_13` (`PA6`) | `JTAG TDI` |
-| `dbg_pad[3]` | `3` | `PIN_7` | `PIN_14` (`PA4`) | `PIN_11` (`PA4`) | `JTAG TDO` |
-| `dbg_pad[4]` | `4` | `PIN_15` | `PIN_18` (`PB0`) | `PIN_15` | `nRESET` (open-drain, target pull-up) |
-| `dbg_pad[5]` | `5` | `PIN_1` | `PIN_19` (`PB1`) | `PIN_10` (`PA3`) | `nTRST` |
-| `dbg_pad[6]` | `6` | `PIN_5` | `PIN_13` (`PA3`) | `PIN_9` (`PA2`) | `DIR` (optional external buffer direction) |
-| `dbg_pad[7]` | `7` | `PIN_16` | `PIN_12` (`PA2`) | `PIN_8` (`PA1`) | Spare / software-remappable |
-| `UART0_UARTTXD` | Fixed | `PIN_45` | `PIN_30` (`PA9`) | `PIN_28` | Target `RX` (CDC-ACM, 115200 8N1 default) |
-| `UART0_UARTRXD` | Fixed | `PIN_46` | `PIN_31` (`PA10`) | `PIN_29` | Target `TX` |
-| `I2C0_SCL` / `SDA` | Fixed | `PIN_35` / `PIN_36` | `PIN_42` / `PIN_43` | *(use `allpins`)* | Hard-IP I2C0 |
-| `GPIO8_0..3` | Fixed | `PIN_44/41/38/98` | `PIN_25/26/27/28` | `PIN_7/18/19/20` | 0-LUT fallback / status LED |
+### Official 48-Pin Dev Board (`AG32VF303CCT6` / `AG32VF407CCT6`, `AGRV2KL48`)
+- **USB (Plug & Play)**: Onboard `USB1` (16P Type-C) connects directly to `PIN_32 (USBDM)` / `PIN_33 (USBDP)`.
+- **Self-Debug & ROM ISP**: Download header `J1` exposes `PIN_34 (JTMS)`, `PIN_37 (JTCK)`, and ROM ISP `UART0` (`PIN_30/31` when `BOOT0=1`).
+- **Runtime CDC-ACM UART (`300 bps–3 Mbps`, DTR not required)**: Routed directly onto main header **`U4-11` (`PIN_16 TX`) / `U4-12` (`PIN_17 RX`)**, immediately beside the 6 default debug pins (`U4-5..10`), backed by `1 KiB` TX + `1 KiB` IRQ RX rings (works out of the box with SSCOM / XCOM / VOFA+ / PuTTY, live-verified at `1 Mbps` full-duplex concurrently with 20 MHz SWD & ARM-JTAG).
+- **2×20 Expansion Header `U4`** (`U4-1/3 = GND`, `U4-4 = +3.3V`): the remaining **16 IOs on `U4-5..10, 13..18, 21..24`** are wired into the 16-pad hardware crossbar, keeping onboard `W25Q16` (`PIN_40..46`) and 50 MHz osc (`PIN_2`) untouched:
 
-Reserved on every package: **USB0 D−/D+** (`L100: PIN_70/71`, `L48: PIN_32/33`, `Q32: PIN_21/22`) and **AG32 self-debug JTAG/SWD** (`L100: PIN_72/76/77/89/90`, `L48: PIN_34/37..40`, `Q32: PIN_23..27`).
+| Signal | Default Chip Pin | `U4` Header | Target Signal | Full 16-Pad Remappable Pool |
+| :--- | :---: | :---: | :--- | :--- |
+| **`SWCLK / TCK`** | `PIN_10` | **`U4-5`** (`IO10`) | `SWCLK` / `JTAG TCK` / `cJTAG TCKC` / `RVSWD SWCLK` | `U4-5..10, 13..16`: `PIN_10, 11, 12, 13, 14, 15, 18, 19, 21, 22` |
+| **`SWDIO / TMS`** | `PIN_11` | **`U4-6`** (`IO11`) | `SWDIO` / `JTAG TMS` / `cJTAG TMSC` / `WCH SWIO` | `U4-22..24`: `PIN_35, 38(JTDI), 39(JTDO)` |
+| **`TDI`** | `PIN_12` | **`U4-7`** (`IO12`) | `JTAG TDI` | `U4-21`: `PIN_29` (`SW2`), `U4-17..18`: `PIN_25, 26` (`LED5/4`) |
+| **`TDO`** | `PIN_13` | **`U4-8`** (`IO13`) | `JTAG TDO` | *CDC-ACM UART0 fixed on **`U4-11` (`PIN_16 TX`) / `U4-12` (`PIN_17 RX`)*** |
+| **`nRESET`** | `PIN_14` | **`U4-9`** (`IO14`) | `nRESET` (open-drain) | *`0-LUT gpio-allpins` uses the exact same default header & UART0 pins* |
+| **`nTRST`** | `PIN_15` | **`U4-10`** (`IO15`) | `nTRST` (or `none` to disable) | |
+| **`DIR`** | Disabled | — | Optional external buffer direction | |
+
+### Official 32-Pin TCX Dev Board (`AG32VF303KCU6`, `AGRV2KQ32`)
+- **USB (Plug & Play)**: The current TCX 32-pin board shares the 48-pin form factor with onboard **`USB1` (16P Type-C)** wired straight to `PIN_22 (USBDM)` / `PIN_23 (USBDP)` (legacy dual-system boards without `USB1` break out USB on `H5-9/H5-8`).
+- **Self-Debug & ROM ISP**: Yellow 2×5 header `J1` exposes `PIN_24 (JTMS)`, `PIN_25 (JTCK)`, and ROM ISP `UART0` (`PIN_20/21` when `BOOT0=1`).
+- **Runtime CDC-ACM UART (`300 bps–3 Mbps`, DTR not required)**: Routed directly onto main header **`U4-19` (`PIN_29 TX`) / `U4-20` (`PIN_31 RX`)** (two clean non-LED/non-key IOs at the end of `U4`).
+- **Bottom 2×20 Expansion Header `U4`** (`U4-1/3 = GND`, `U4-4 = +3.3V`): the remaining **14 `U4` IOs (`U4-5..18`) + `J1-7/6` (`PIN_20/21`)** are wired into the 16-pad hardware crossbar:
+
+| Signal | Default Chip Pin | `U4` Header (Legacy) | Target Signal | Full 16-Pad Remappable Pool |
+| :--- | :---: | :---: | :--- | :--- |
+| **`SWCLK / TCK`** | `PIN_8` | **`U4-7`** (`IO08` / `H6-4`) | `SWCLK` / `JTAG TCK` / `cJTAG TCKC` / `RVSWD SWCLK` | Clean pins `U4-5, 7..11, 16..18`: `PIN_5, 8, 9, 10, 11, 12, 26, 27, 28` |
+| **`SWDIO / TMS`** | `PIN_9` | **`U4-8`** (`IO09` / `H6-5`) | `SWDIO` / `JTAG TMS` / `cJTAG TMSC` / `WCH SWIO` | Shared with onboard key/LEDs (clean on custom PCB): |
+| **`TDI`** | `PIN_10` | **`U4-9`** (`IO10` / `H6-6`) | `JTAG TDI` | `U4-6(PIN_7 SW2), U4-12..15(PIN_13/14/18/19 LED2..5), J1(PIN_20/21)` |
+| **`TDO`** | `PIN_11` | **`U4-10`** (`IO11` / `H6-7`) | `JTAG TDO` | *CDC-ACM UART0 fixed on **`U4-19` (`PIN_29 TX`) / `U4-20` (`PIN_31 RX`)*** |
+| **`nRESET`** | `PIN_12` | **`U4-11`** (`IO12` / `H6-8`) | `nRESET` (open-drain) | *`0-LUT gpio-allpins` uses the exact same default header & UART0 pins* |
+| **`nTRST`** | `PIN_5` | **`U4-5`** (`IO05` / `H5-4`) | `nTRST` (or `none` to disable) | |
+| **`DIR`** | Disabled | — | Optional external buffer direction | |
 
 ### Connecting to a 20-Pin Cortex-M Header (STM32)
-- **SWD (3 wires)**: `GND` → pin 4, `dbg_pad[1]` (`SWDIO`) → pin 7, `dbg_pad[0]` (`SWCLK`) → pin 9.
-- **Arm JTAG (add 2 wires)**: `dbg_pad[2]` (`TDI`) → pin 5, `dbg_pad[3]` (`TDO`) → pin 13.
-- **Optional Reset**: `dbg_pad[4]` (`nRESET`) → pin 15.
+- **SWD (3 wires)**: `GND` → pin 4, `SWDIO` (48-pin `U4-6` / 32-pin `U4-8`) → pin 7, `SWCLK` (48-pin `U4-5` / 32-pin `U4-7`) → pin 9.
+- **Arm JTAG (add 2 wires)**: `TDI` (`U4-7` / `U4-9`) → pin 5, `TDO` (`U4-8` / `U4-10`) → pin 13.
+- **Optional Reset**: `nRESET` (`U4-9` / `U4-11`) → pin 15.
 - Start at `1 MHz` to verify `DPIDR = 0x1BA01477` (SWD) or `IDCODE = 0x3BA00477` (STM32F1 JTAG), then raise up to `20 MHz`.
 
 ---
 
-## 4. Changing Pins in Pure C (No AGM Supra Required!)
+## 4. Remap Pins & Flash Directly (Zero Supra, Zero Compiler!)
 
+Every built `probex.bin` embeds a 32-byte `AG32PINS` configuration block protected by IEEE CRC32. On boot, firmware resolves the physical chip pin numbers to the 16-pad hardware crossbar (`PIN_MUX_EXT0/1` @ `0x34/0x38`) or 0-LUT `GPIOx` bank.
+
+### Option A — Zero-Compiler Binary Patch & Flash (Recommended)
+Using only Python 3 standard library, [`ag32_pinmap.py`](ag32_pinmap.py) patches any downloaded `probex.bin` by **chip pin (`PIN_21`)** or **official header label (`U4-15` / `H6-4` / `H5-5`)**, validates against reserved USB/crystal/Flash/duplicate pins, and optionally flashes immediately via `probe-rs` or `openocd`:
+
+```bash
+# 1. Print official 48-pin / 32-pin header tables
+python3 firmware/ports/ag32/ag32_pinmap.py --show l48
+python3 firmware/ports/ag32/ag32_pinmap.py --show q32
+
+# 2. Inspect active pin mapping inside any .bin
+python3 firmware/ports/ag32/ag32_pinmap.py --inspect ProbeX-AG32-l48-fpga.bin
+
+# 3. Remap pins & flash via CMSIS-DAP + stock OpenOCD in one command (zero compiler, zero AGM SDK!)
+python3 firmware/ports/ag32/ag32_pinmap.py \
+  --in ProbeX-AG32-l48-fpga.bin --out my_l48.bin \
+  --swclk U4-15 --swdio U4-16 --nrst PIN_35 --ntrst none --dir none \
+  --flash dap
+
+# 4. Interactive wizard
+python3 firmware/ports/ag32/ag32_pinmap.py --in ProbeX-AG32-q32-fpga.bin --interactive --flash dap
+```
+
+### Option B — Source / CMake Override (Zero Supra)
 1. **FPGA-Accelerated Mode (`-DAG32_BITSTREAM_MODE=fpga`, default)**:
-   Override any of `AG32_FPGA_PAD_SWCLK`, `SWDIO`, `TDI`, `TDO`, `NRST`, `NTRST`, `DIR` (`0..7`) in [`boards/ag32_fpga/board_pins.h`](../../boards/ag32_fpga/board_pins.h) (or via CMake `-DAG32_FPGA_PAD_SWCLK=7`). On boot, firmware configures the hardware 8-pin Crossbar (`PIN_MUX @ 0x30`) in pure C.
+   Pass chip pin numbers directly to CMake (`0` = disabled / Hi-Z):
+   ```bash
+   cmake -S firmware -B firmware/build/ag32-l48 -G Ninja ... \
+     -DAG32_PACKAGE=l48 -DAG32_BITSTREAM_MODE=fpga \
+     -DAG32_PIN_SWCLK=21 -DAG32_PIN_SWDIO=22 -DAG32_PIN_NRST=35 -DAG32_PIN_NTRST=0
+   ```
 2. **0-LUT All-GPIO + Hard-AF Mode (`-DAG32_BITSTREAM_MODE=gpio-allpins`)**:
-   Embeds `ag32_gpio_allpins_{l100,l48,q32}.inc` (`0 LUT / 0 M9K`, running at **`200 MHz SYSCLK / 100 MHz BUSCLK`**). Because `MAGIC != 0x50584147`, `board_profile.c` automatically engages the **200 MHz ITIM PL061 GPIO bit-bang backend**, allowing you to assign **any** free `GPIO0..GPIO9` pin in `board_pins.h` or enable AG32 hard peripherals (`UART0..4`, `SPI0/1`, `I2C0/1`, `GPTIMER0..4`, `CAN0`) via `GPIO_AF_ENABLE(...)` in pure C.
+   Embeds `ag32_gpio_allpins_{l48,q32,l100}.inc` (`0 LUT / 0 M9K`, **`200 MHz SYSCLK / 100 MHz BUSCLK`**) with default pins aligned identically to FPGA mode.
 
-Full per-package pin maps and peripheral PinMux status (implemented vs TBD) are documented in [`fpga/ag32_fpga/README.md`](../../../fpga/ag32_fpga/README.md).
+Full per-package pin maps and peripheral PinMux status are documented in [`fpga/ag32_fpga/README.md`](../../../fpga/ag32_fpga/README.md).
 
 ---
 
 ## 5. Live-Silicon Verified Performance
 
 Measured on real **`AG32VF407`** silicon over USB 2.0 Full-Speed (`PROBER_MAX_WIRE_PAYLOAD=4080`, `0` USB retries/watchdogs, verified on both Windows 11 xHCI and Linux WSL `libusb-1.0` + `cdc_acm`):
-- **FPGA mode**: `160 MHz SYSCLK / 80 MHz FAB_CLK / 60 MHz USB` (`PLLVCO = 480 MHz`, `1,576/2,112 LUT (74%)`, `3/4 M9K`, positive setup & hold slack on all 3 packages).
+- **FPGA mode**: `160 MHz SYSCLK / 80 MHz FAB_CLK / 60 MHz USB` (`PLLVCO = 480 MHz`, `1,759/2,112 LUT (83%)` for 16-pad `L48/Q32`, `1,576/2,112 LUT (74%)` for 8-pad `L100`, `3/4 M9K`, positive setup & hold slack on all 3 packages).
 - **0-LUT `gpio-allpins` mode**: `200 MHz SYSCLK / 100 MHz BUSCLK / 60 MHz USB` (`PLLVCO = 600 MHz`, `0 LUT / 0 M9K`).
+- **Latest upstream `v0.5.6` (`022a6da`) live verification (`AG32VF407` → `STM32F103ZET6`)**: verified SWD APv2 block-read capability (`DFP_CAPS swd=0xFBDB`), PR #19 ARM-JTAG MEM-AP bus-fault same-session recovery, 2-in-flight pipelined SRAM throughput (**SWD 20 MHz: `1.017 MB/s` Read / `0.927 MB/s` Write**; **ARM-JTAG 20 MHz 2-TAP: `1.022 MB/s` Read / `0.922 MB/s` Write**, 508 KiB bit-exact verified), **`1,000,000 bps` full-duplex CDC-ACM UART0 (`dtr=False` ordinary serial terminal compatible, `123/123` physical-wire frames `0` err) running concurrently with 20 MHz SWD & ARM-JTAG (`256 KiB` SRAM reads, `0` USB retries/watchdogs)**, and `ag32_dap_flash.cfg` zero-SDK flash/verify/auto-reboot.
 
 ### Bulk Memory Throughput (`probex-cli ram-speed`, Verified & Restored)
 
@@ -182,7 +243,7 @@ cmake -S firmware -B firmware/build/ag32-gcc -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE=ports/ag32/gcc-ag32.cmake \
   -DAG32_SDK_DIR="$PWD/firmware/build/deps/agrv_sdk" \
   -DPROBEX_CHERRYUSB_DIR="$PWD/firmware/build/deps/CherryUSB" \
-  -DAG32_PACKAGE=l100 \
+  -DAG32_PACKAGE=l48 \
   -DAG32_BITSTREAM_MODE=fpga
 cmake --build firmware/build/ag32-gcc
 ```
@@ -194,18 +255,21 @@ cmake -S firmware -B firmware/build/ag32-clang -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE=ports/ag32/clang-ag32.cmake \
   -DRISCV_CLANG_ROOT=/path/to/riscv-clang \
   -DAG32_SDK_DIR="$PWD/firmware/build/deps/agrv_sdk" \
-  -DPROBEX_CHERRYUSB_DIR="$PWD/firmware/build/deps/CherryUSB"
+  -DPROBEX_CHERRYUSB_DIR="$PWD/firmware/build/deps/CherryUSB" \
+  -DAG32_PACKAGE=l48 \
+  -DAG32_BITSTREAM_MODE=fpga
 cmake --build firmware/build/ag32-clang
 ```
 
-### Verified Footprint (`l100/fpga`, full protocols + `0x10` 32 KiB ring + embedded `32.5 KB` bitstream)
+### Verified Footprint (`v0.5.6`, full protocols + `0x10` 32 KiB ring + `AG32PINS` + embedded bitstream)
 
-| Toolchain & OS | `probex.bin` / Flash (`<= 256 KiB`) | `.text.itim` (`<= 12 KiB`) | `.text.sram` | Total SRAM (`<= 128 KiB`) |
+| Toolchain & Config | `probex.bin` / Flash (`<= 256 KiB`) | `.text.itim` (`<= 12 KiB`) | `.text.sram` | Total SRAM (`<= 128 KiB`) |
 | :--- | :---: | :---: | :---: | :---: |
-| **Linux GCC 14.2.0 + picolibc 1.8.10** | `205.4 KiB` (`210,376 B`) | `9,944 B` | `11,572 B` | `101.2 KiB` |
-| **Windows GCC 11.1.0** | `204.5 KiB` (`209,432 B`) | `9,596 B` | `11,448 B` | `101.1 KiB` |
-| **Windows Clang 23.1.7 + LLD** | `219.0 KiB` (`224,268 B`) | `11,216 B` | `11,724 B` | `102.8 KiB` |
-| **Linux GCC 14.2.0 (`gpio-allpins` 0-LUT)** | `179.3 KiB` (`183,564 B`) | `9,944 B` | `11,572 B` | `101.2 KiB` |
+| **Linux GCC 14.2.0 (`l48/fpga` 16-pad)** | `210.6 KiB` (`215,644 B`) | `9,944 B` | `11,572 B` | `101.2 KiB` |
+| **Linux GCC 14.2.0 (`q32/fpga` 16-pad)** | `211.1 KiB` (`216,204 B`) | `9,944 B` | `11,572 B` | `101.2 KiB` |
+| **Linux GCC 14.2.0 (`l100/fpga` 8-pad)** | `208.3 KiB` (`213,288 B`) | `9,944 B` | `11,572 B` | `101.2 KiB` |
+| **Linux GCC 14.2.0 (`l48/gpio-allpins` 0-LUT)** | `180.4 KiB` (`184,684 B`) | `9,944 B` | `11,572 B` | `101.2 KiB` |
+| **Linux GCC 14.2.0 (`q32/gpio-allpins` 0-LUT)** | `179.9 KiB` (`184,260 B`) | `9,944 B` | `11,572 B` | `101.2 KiB` |
 
 ---
 
@@ -226,4 +290,4 @@ cmake --build firmware/build/ag32-clang
    ```bash
    python3 firmware/tests/ag32_0x10_stream_test.py --serial PXAG-XXXXXXXX --target-mhz 64
    ```
-4. **FPGA RTL Simulation & Custom Supra Rebuild**: See [`fpga/ag32_fpga/README.md`](../../../fpga/ag32_fpga/README.md) (Vivado `xsim` + `build_ag32_fpga.py`).
+4. **FPGA RTL Simulation & Custom Supra Rebuild**: See [`fpga/ag32_fpga/README.md`](../../../fpga/ag32_fpga/README.md) (open-source `iverilog` + `build_ag32_fpga.py`).

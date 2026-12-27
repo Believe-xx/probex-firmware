@@ -307,13 +307,17 @@ jobs:
 
       - name: Run AG32 host unit test and Python syntax checks
         run: |
-          gcc -std=c11 -Wall -Wextra -Werror -DPROBEX_AG32_HOST_TEST=1 \
-            -Ifirmware/boards/ag32_fpga -Ifirmware/src \
+          gcc -std=c11 -Wall -Wextra -Werror -DPROBEX_AG32_HOST_TEST=1 -DPROBEX_ENABLE_CJTAG=1 \
+            -Ifirmware/boards/ag32_fpga -Ifirmware/boards -Ifirmware/ports/ag32 \
+            -Ifirmware/src -Ifirmware/src/core -Ifirmware/src/jtag -Ifirmware/src/pal \
+            -Ifirmware/src/protocol -Ifirmware/src/target -Ifirmware/src/usb \
             firmware/tests/ag32_fpga_stream_test.c firmware/boards/ag32_fpga/ag32_dbg_fpga.c \
+            firmware/boards/ag32_fpga/ag32_cjtag.c \
             -o "${RUNNER_TEMP}/ag32_fpga_stream_test"
           "${RUNNER_TEMP}/ag32_fpga_stream_test"
           py="$(command -v python3 || command -v python)"
-          "$py" -m py_compile fpga/ag32_fpga/build_ag32_fpga.py firmware/tests/ag32_0x10_stream_test.py
+          "$py" -m py_compile fpga/ag32_fpga/build_ag32_fpga.py firmware/ports/ag32/ag32_pinmap.py firmware/tests/ag32_0x10_stream_test.py
+          "$py" firmware/ports/ag32/ag32_pinmap.py --show all >/dev/null
 
       - name: Build and verify AG32 firmware images (L100 / L48 / Q32 / 0-LUT)
         run: |
@@ -325,7 +329,8 @@ jobs:
             args+=("-DPROBEX_VERSION=${GITHUB_REF_NAME#v}")
           fi
           mkdir -p dist
-          for cfg in "l100:fpga" "l48:fpga" "q32:fpga" "l100:gpio-allpins"; do
+          py="$(command -v python3 || command -v python)"
+          for cfg in "l48:fpga" "q32:fpga" "l48:gpio-allpins" "q32:gpio-allpins" "l100:fpga"; do
             pkg="${cfg%%:*}"
             mode="${cfg##*:}"
             b="build/ag32-${pkg}-${mode}"
@@ -346,7 +351,15 @@ jobs:
             test "$itim_sz" -le 12288
             test "$sram_sz" -gt 0
             cp "$b/probex.bin" "dist/ProbeX-AG32-${pkg}-${mode}.bin"
+            "$py" firmware/ports/ag32/ag32_pinmap.py --inspect "dist/ProbeX-AG32-${pkg}-${mode}.bin"
           done
+          # Verify zero-compiler binary pin patching roundtrip on both official 48-pin and 32-pin images
+          "$py" firmware/ports/ag32/ag32_pinmap.py --in dist/ProbeX-AG32-l48-fpga.bin --out "${RUNNER_TEMP}/l48_patched.bin" \
+            --swclk U4-15 --swdio U4-16 --nrst PIN_35 --ntrst none --dir none
+          "$py" firmware/ports/ag32/ag32_pinmap.py --inspect "${RUNNER_TEMP}/l48_patched.bin"
+          "$py" firmware/ports/ag32/ag32_pinmap.py --in dist/ProbeX-AG32-q32-fpga.bin --out "${RUNNER_TEMP}/q32_patched.bin" \
+            --swclk U4-15 --swdio U4-16 --nrst H5-7 --ntrst none --dir none
+          "$py" firmware/ports/ag32/ag32_pinmap.py --inspect "${RUNNER_TEMP}/q32_patched.bin"
           (cd dist && sha256sum ProbeX-AG32-*.bin | tee SHA256SUMS >> "$GITHUB_STEP_SUMMARY")
 
       - name: Upload AG32 images and SHA-256
@@ -356,6 +369,10 @@ jobs:
           path: |
             dist/ProbeX-AG32-*.bin
             dist/SHA256SUMS
+            firmware/ports/ag32/ag32_pinmap.py
+            firmware/ports/ag32/ag32_dap_flash.cfg
+            firmware/ports/ag32/QUICKSTART.zh-CN.md
+            firmware/ports/ag32/QUICKSTART.md
           if-no-files-found: error
           retention-days: 30
 

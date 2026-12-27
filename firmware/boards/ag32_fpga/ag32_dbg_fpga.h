@@ -22,6 +22,7 @@ typedef struct {
     uint32_t     caps;
     uint16_t     tx_depth_w;
     uint16_t     rx_depth_w;
+    uint8_t      num_pads;
     uint32_t     clk_div;
     uint8_t      active_mode;
     bool         orun_en;
@@ -38,9 +39,15 @@ void     ag32_dbg_fpga_release(ag32_dbg_fpga_t *ctx);
 uint32_t ag32_dbg_fpga_configure(ag32_dbg_fpga_t *ctx, uint8_t mode, uint32_t hz,
                                  bool orun_en, uint8_t retry_cnt);
 
-/* Runtime 8-pin hardware crossbar remap (`PIN_MUX` @ 0x30) - zero Supra needed */
+/* Runtime hardware crossbar remap (`PIN_MUX` @ 0x30 / `PIN_MUX_EXT0..1` @ 0x34..0x38) */
 bool     ag32_dbg_fpga_set_pin_mux(ag32_dbg_fpga_t *ctx, uint32_t pin_mux);
 uint32_t ag32_dbg_fpga_get_pin_mux(const ag32_dbg_fpga_t *ctx);
+bool     ag32_dbg_fpga_set_pin_mux_ext(ag32_dbg_fpga_t *ctx,
+                                       uint8_t swclk_pad, uint8_t swdio_pad,
+                                       uint8_t tdi_pad,   uint8_t tdo_pad,
+                                       uint8_t nrst_pad,  uint8_t ntrst_pad,
+                                       uint8_t dir_pad);
+uint8_t  ag32_dbg_fpga_num_pads(const ag32_dbg_fpga_t *ctx);
 
 /* Direct nSRST & SWJ_PINS control */
 bool     ag32_dbg_fpga_set_nrst(ag32_dbg_fpga_t *ctx, bool assert_low);

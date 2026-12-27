@@ -7,7 +7,7 @@ The [ProbeX USB protocol](docs/ProbeX-Protocol.md) defines how hosts communicate
 Using a Raspberry Pi Pico 2? Start with the [installation and wiring guide](ports/rp2350/README.md).  
 Using a Raspberry Pi Pico 1 (RP2040)? Start with the [Pico 1 port guide](ports/rp2040/README.md) ([简体中文](ports/rp2040/README.zh-CN.md)).
 
-Using an AGM AG32 (`AG32VF303` / `AG32VF407` / `AG32VH407`)? Start with the [AG32 FPGA-accelerated port guide](ports/ag32/README.md) ([简体中文](ports/ag32/README.zh-CN.md)).
+Using an AGM AG32 (`AG32VF303` / `AG32VF407` 48-pin / 32-pin official boards)? Start with the [**AG32 Zero-SDK Quickstart (Pin Remap + CMSIS-DAP Flash)**](ports/ag32/QUICKSTART.md) ([简体中文](ports/ag32/QUICKSTART.zh-CN.md)), or see the [full AG32 port guide](ports/ag32/README.md).
 
 This guide covers wiring, features and installation for the HPM53xx reference port. Available tunnels vary by board. Discover them at connection time.
 
@@ -96,7 +96,7 @@ For USB timing diagnostics, build with `-DPROBEX_USB_STOP_TRACE=ON` (off by defa
 | **akaLink Pro A.0** | Lite scan engine plus nTRST on J103.3 | PB10 measures VEE. Shared UART2 plus UART3 RX on J103.17. The app enables 5 V on J103.19 | Same TinyUF2 and application |
 | [**Raspberry Pi Pico 2 (RP2350)**](ports/rp2350/README.md) | Arm SWD / JTAG, RISC-V JTAG / cJTAG, WCH SDI / RVSWD | Fixed 3.3 V, nRESET, UART0, USB Full Speed | BOOTSEL, standalone UF2 |
 | [**Raspberry Pi Pico 1 (RP2040)**](ports/rp2040/README.md) | Arm SWD / JTAG, RISC-V JTAG / cJTAG, WCH SDI (10 MHz) / RVSWD (25 MHz) | Fixed 3.3 V, nRESET, UART0, USB Full Speed | BOOTSEL, standalone UF2 |
-| [**AGM AG32 (`AG32VF303` / `VF407` / `VH407`)**](ports/ag32/README.md) | Arm SWD / JTAG, RISC-V JTAG, WCH SDI / RVSWD | Fixed 3.3 V, nRESET, UART0, I2C0, USB Full Speed, 8-pin C `PIN_MUX` + 0-LUT GPIO fallback | Single-file `.bin` (`L100` / `L48` / `Q32`, embedded FPGA bitstream) |
+| [**AGM AG32 (`AG32VF303` / `VF407` 48/32-pin)**](ports/ag32/QUICKSTART.md) | Arm SWD / JTAG, RISC-V JTAG, WCH SDI / RVSWD | Fixed 3.3 V, nRESET, UART0, USB Full Speed, **16-pad header crossbar + zero-SDK remap & DAP flash** + 0-LUT fallback | Single-file `.bin` (`L48` / `Q32` / `L100`, embedded FPGA bitstream) |
 
 **Pico 2 is the first ProbeX board with USB Full Speed.** At 30 MHz, two queued 4 KiB transfers to STM32F103ZET6 SRAM reached **1.069 MB/s read and 0.881 MB/s write** over SWD, including USB. JTAG reached **1.069 MB/s read and 0.880 MB/s write**.
 

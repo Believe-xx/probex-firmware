@@ -56,23 +56,73 @@ static __attribute__((section(".flash"), aligned(4))) const uint8_t k_ag32_fpga_
 };
 #endif
 
+#ifndef PROBEX_AG32_HOST_TEST
+/* Binary-patchable pin configuration block in `.flash.pincfg` (patched by ag32_pinmap.py). */
+static __attribute__((section(".flash.pincfg"), used, aligned(4)))
+const ag32_pin_config_t k_ag32_pin_config = {
+    .magic0         = AG32_PINCFG_MAGIC0,
+    .magic1         = AG32_PINCFG_MAGIC1,
+    .version        = AG32_PINCFG_VERSION,
+    .package_id     = AG32_PACKAGE_ID,
+    .bitstream_id   = AG32_BITSTREAM_MODE_ID,
+    .num_pads       = AG32_PACKAGE_NUM_PADS,
+    .pin_swclk      = AG32_PIN_SWCLK,
+    .pin_swdio      = AG32_PIN_SWDIO,
+    .pin_tdi        = AG32_PIN_TDI,
+    .pin_tdo        = AG32_PIN_TDO,
+    .pin_nrst       = AG32_PIN_NRST,
+    .pin_ntrst      = AG32_PIN_NTRST,
+    .pin_dir        = AG32_PIN_DIR,
+    .gpio_bank      = AG32_DBG_GPIO_BANK,
+    .gpio_swdio_bit = 0U,
+    .gpio_swclk_bit = 1U,
+    .gpio_nrst_bit  = 2U,
+    .gpio_tdi_bit   = 3U,
+    .gpio_tdo_bit   = 4U,
+    .reserved       = { 0U, 0U, 0U },
+    .crc32          = 0UL,
+};
+
+static const uint8_t k_ag32_pad_to_pin[AG32_PACKAGE_NUM_PADS] = AG32_PAD_PIN_TABLE_INIT;
+
+static void ag32_resolve_gpio_bank(uint8_t bank, uintptr_t *base, uint32_t *apb_mask)
+{
+    switch (bank) {
+    case 0U: *base = (uintptr_t)GPIO0; *apb_mask = APB_MASK_GPIO0; break;
+    case 1U: *base = (uintptr_t)GPIO1; *apb_mask = APB_MASK_GPIO1; break;
+    case 2U: *base = (uintptr_t)GPIO2; *apb_mask = APB_MASK_GPIO2; break;
+    case 3U: *base = (uintptr_t)GPIO3; *apb_mask = APB_MASK_GPIO3; break;
+    case 4U: *base = (uintptr_t)GPIO4; *apb_mask = APB_MASK_GPIO4; break;
+    case 5U: *base = (uintptr_t)GPIO5; *apb_mask = APB_MASK_GPIO5; break;
+    case 6U: *base = (uintptr_t)GPIO6; *apb_mask = APB_MASK_GPIO6; break;
+    case 7U: *base = (uintptr_t)GPIO7; *apb_mask = APB_MASK_GPIO7; break;
+    case 9U: *base = (uintptr_t)GPIO9; *apb_mask = APB_MASK_GPIO9; break;
+    default: *base = AG32_DBG_GPIO_BASE; *apb_mask = AG32_DBG_GPIO_APB_MASK; break;
+    }
+}
+#endif
+
 static const probex_board_info_t s_board_info = {
     .cpu_clock_hz                 = AG32_BOARD_CPU_HZ,
     .jtag_max_clock_hz            = AG32_BOARD_FPGA_JTAG_MAX,
     .arm_jtag_max_clock_hz        = AG32_BOARD_FPGA_JTAG_MAX,
     .swd_max_clock_hz             = AG32_BOARD_FPGA_SWD_MAX,
-    .cjtag_max_clock_hz           = 0U,
+    .cjtag_max_clock_hz           = AG32_BOARD_CJTAG_MAX,
     .swd_clock_bitmap_word0       = AG32_SCAN_MHZ_BITMAP,
     .swd_clock_bitmap_word3       = AG32_SUB_MHZ_BITMAP,
     .arm_jtag_clock_bitmap_word0  = AG32_SCAN_MHZ_BITMAP,
     .arm_jtag_clock_bitmap_word3  = AG32_SUB_MHZ_BITMAP,
-    .cjtag_supported              = false,
+    .cjtag_supported              = true,
     .wch_transports_supported     = true,
     .target_reset_supported       = true,
     .arm_core_banked_reads        = true,
     .arm_mem_burst_all_rates      = true,
     .swd_burst_irq_safe           = true,
 };
+
+#if PROBEX_ENABLE_CJTAG
+extern void ag32_cjtag_disconnect(void);
+#endif
 
 /* Refresh backend capability dynamically (handles FPGA hot-switches cleanly). */
 static bool refresh_fpga_backend(void)
@@ -84,6 +134,11 @@ static bool refresh_fpga_backend(void)
 ag32_dbg_fpga_t *ag32_board_fpga_ctx(void)
 {
     return s_board.use_fpga ? &s_board.fpga : NULL;
+}
+
+ag32_dbg_gpio_t *ag32_board_gpio_ctx(void)
+{
+    return &s_board.gpio;
 }
 
 static inline uint8_t build_swd_req_byte(uint8_t request)
@@ -153,24 +208,58 @@ void probex_board_init(void)
     GPIO_AF_ENABLE(UART0_UARTRXD);
     GPIO_AF_ENABLE(UART0_UARTTXD);
 
-    SYS_EnableAPBClock(AG32_DBG_GPIO_APB_MASK);
-    GPIO_SetSoftwareMode((GPIO_TypeDef *)AG32_DBG_GPIO_BASE,
-                         AG32_DBG_PIN_SWDIO_BIT | AG32_DBG_PIN_SWCLK_BIT |
-                         AG32_DBG_PIN_NRST_BIT  | AG32_DBG_PIN_TDI_BIT |
-                         AG32_DBG_PIN_TDO_BIT);
-    ag32_dbg_gpio_init(&s_board.gpio, AG32_DBG_GPIO_BASE, probex_pal_cycles_hz(),
-                       AG32_DBG_PIN_SWDIO_BIT, AG32_DBG_PIN_SWCLK_BIT,
-                       AG32_DBG_PIN_NRST_BIT, AG32_DBG_PIN_TDI_BIT,
-                       AG32_DBG_PIN_TDO_BIT);
+    /* Read binary-patchable Flash pin config via volatile pointer to prevent constant folding. */
+    ag32_pin_config_t pincfg;
+    const volatile uint8_t *cfg_src = (const volatile uint8_t *)&k_ag32_pin_config;
+    uint8_t *cfg_dst = (uint8_t *)&pincfg;
+    for (size_t i = 0U; i < sizeof(pincfg); ++i) {
+        cfg_dst[i] = cfg_src[i];
+    }
+    const bool cfg_ok = ag32_pincfg_valid(&pincfg);
+
+    uintptr_t gpio_base     = AG32_DBG_GPIO_BASE;
+    uint32_t  gpio_apb_mask = AG32_DBG_GPIO_APB_MASK;
+    uint8_t   swdio_mask    = AG32_DBG_PIN_SWDIO_BIT;
+    uint8_t   swclk_mask    = AG32_DBG_PIN_SWCLK_BIT;
+    uint8_t   nrst_mask     = AG32_DBG_PIN_NRST_BIT;
+    uint8_t   tdi_mask      = AG32_DBG_PIN_TDI_BIT;
+    uint8_t   tdo_mask      = AG32_DBG_PIN_TDO_BIT;
+    if (cfg_ok) {
+        ag32_resolve_gpio_bank(pincfg.gpio_bank, &gpio_base, &gpio_apb_mask);
+        swdio_mask = (pincfg.gpio_swdio_bit < 8U) ? (uint8_t)(1U << pincfg.gpio_swdio_bit) : 0U;
+        swclk_mask = (pincfg.gpio_swclk_bit < 8U) ? (uint8_t)(1U << pincfg.gpio_swclk_bit) : 0U;
+        nrst_mask  = (pincfg.gpio_nrst_bit  < 8U) ? (uint8_t)(1U << pincfg.gpio_nrst_bit)  : 0U;
+        tdi_mask   = (pincfg.gpio_tdi_bit   < 8U) ? (uint8_t)(1U << pincfg.gpio_tdi_bit)   : 0U;
+        tdo_mask   = (pincfg.gpio_tdo_bit   < 8U) ? (uint8_t)(1U << pincfg.gpio_tdo_bit)   : 0U;
+    }
+
+    SYS_EnableAPBClock(gpio_apb_mask);
+    GPIO_SetSoftwareMode((GPIO_TypeDef *)gpio_base,
+                         (uint8_t)(swdio_mask | swclk_mask | nrst_mask | tdi_mask | tdo_mask));
+    ag32_dbg_gpio_init(&s_board.gpio, gpio_base, probex_pal_cycles_hz(),
+                       swdio_mask, swclk_mask, nrst_mask, tdi_mask, tdo_mask);
     ag32_dbg_fpga_init(&s_board.fpga, AGPX_MMIO_BASE);
     if (s_board.fpga.present) {
         ag32_dbg_fpga_soft_reset(&s_board.fpga);
-        (void)ag32_dbg_fpga_set_pin_mux(
-            &s_board.fpga,
-            agpx_pin_mux(AG32_FPGA_PAD_SWCLK, AG32_FPGA_PAD_SWDIO,
-                         AG32_FPGA_PAD_TDI,   AG32_FPGA_PAD_TDO,
-                         AG32_FPGA_PAD_NRST,  AG32_FPGA_PAD_NTRST,
-                         AG32_FPGA_PAD_DIR));
+        uint8_t p_swclk = AG32_FPGA_PAD_SWCLK;
+        uint8_t p_swdio = AG32_FPGA_PAD_SWDIO;
+        uint8_t p_tdi   = AG32_FPGA_PAD_TDI;
+        uint8_t p_tdo   = AG32_FPGA_PAD_TDO;
+        uint8_t p_nrst  = AG32_FPGA_PAD_NRST;
+        uint8_t p_ntrst = AG32_FPGA_PAD_NTRST;
+        uint8_t p_dir   = AG32_FPGA_PAD_DIR;
+        if (cfg_ok) {
+            p_swclk = ag32_pin_to_pad(k_ag32_pad_to_pin, AG32_PACKAGE_NUM_PADS, pincfg.pin_swclk, p_swclk);
+            p_swdio = ag32_pin_to_pad(k_ag32_pad_to_pin, AG32_PACKAGE_NUM_PADS, pincfg.pin_swdio, p_swdio);
+            p_tdi   = ag32_pin_to_pad(k_ag32_pad_to_pin, AG32_PACKAGE_NUM_PADS, pincfg.pin_tdi,   p_tdi);
+            p_tdo   = ag32_pin_to_pad(k_ag32_pad_to_pin, AG32_PACKAGE_NUM_PADS, pincfg.pin_tdo,   p_tdo);
+            p_nrst  = ag32_pin_to_pad(k_ag32_pad_to_pin, AG32_PACKAGE_NUM_PADS, pincfg.pin_nrst,  p_nrst);
+            p_ntrst = ag32_pin_to_pad(k_ag32_pad_to_pin, AG32_PACKAGE_NUM_PADS, pincfg.pin_ntrst, p_ntrst);
+            p_dir   = ag32_pin_to_pad(k_ag32_pad_to_pin, AG32_PACKAGE_NUM_PADS, pincfg.pin_dir,   p_dir);
+        }
+        (void)ag32_dbg_fpga_set_pin_mux_ext(&s_board.fpga,
+                                            p_swclk, p_swdio, p_tdi, p_tdo,
+                                            p_nrst,  p_ntrst, p_dir);
     }
     s_board.use_fpga = s_board.fpga.present;
 #endif
@@ -246,6 +335,9 @@ bool probex_board_swj_pins(bool jtag, uint8_t output, uint8_t select, uint8_t *s
 
 void probex_board_debug_pins_release(void)
 {
+#if PROBEX_ENABLE_CJTAG
+    ag32_cjtag_disconnect();
+#endif
     if (refresh_fpga_backend()) {
         ag32_dbg_fpga_release(&s_board.fpga);
     }
