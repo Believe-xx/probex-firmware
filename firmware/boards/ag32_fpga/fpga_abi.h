@@ -35,11 +35,15 @@
 #define AGPX_REG_CMD_PUSH    0x20U /* WO: push 32-bit micro-instruction or TX payload word */
 #define AGPX_REG_RSP_POP     0x24U /* RO: pop 32-bit response / RX data word */
 #define AGPX_REG_LOOP_COUNT  0x28U /* RW: 8-bit hardware loop runs (0 = continuous, 1..255 finite) */
-#define AGPX_REG_FAB_HZ      0x2CU /* RO: FPGA fabric clock in Hz (80000000) */
-#define AGPX_REG_PIN_MUX     0x30U /* RW: 8-pin debug crossbar [20:0] (3b pad index x 7 signals) */
+#define AGPX_REG_FAB_HZ       0x2CU /* RO: FPGA fabric clock in Hz (80000000) */
+#define AGPX_REG_PIN_MUX      0x30U /* RW: legacy 8-pin crossbar [20:0] (3b pad index x 7 signals) */
+#define AGPX_REG_PIN_MUX_EXT0 0x34U /* RW: 5b pad index [4:0]SWCLK [12:8]SWDIO [20:16]TDI [28:24]TDO */
+#define AGPX_REG_PIN_MUX_EXT1 0x38U /* RW: 5b pad index [4:0]nRST [12:8]nTRST [20:16]DIR; [31:24]RO NUM_PADS */
+
+#define AGPX_PAD_DISABLED     31U   /* 5-bit pad index sentinel meaning unmapped / Hi-Z */
 
 /* Default PIN_MUX: pad0=SWCLK, 1=SWDIO, 2=TDI, 3=TDO, 4=nRST, 5=nTRST, 6=DIR */
-#define AGPX_PIN_MUX_DEFAULT 006543210UL
+#define AGPX_PIN_MUX_DEFAULT  006543210UL
 
 static inline uint32_t agpx_pin_mux(uint8_t swclk_pad, uint8_t swdio_pad,
                                     uint8_t tdi_pad,   uint8_t tdo_pad,
@@ -53,6 +57,23 @@ static inline uint32_t agpx_pin_mux(uint8_t swclk_pad, uint8_t swdio_pad,
            (((uint32_t)nrst_pad  & 7UL) << 12) |
            (((uint32_t)ntrst_pad & 7UL) << 15) |
            (((uint32_t)dir_pad   & 7UL) << 18);
+}
+
+static inline uint32_t agpx_pin_mux_ext0(uint8_t swclk_pad, uint8_t swdio_pad,
+                                         uint8_t tdi_pad,   uint8_t tdo_pad)
+{
+    return (((uint32_t)swclk_pad & 0x1FUL) << 0)  |
+           (((uint32_t)swdio_pad & 0x1FUL) << 8)  |
+           (((uint32_t)tdi_pad   & 0x1FUL) << 16) |
+           (((uint32_t)tdo_pad   & 0x1FUL) << 24);
+}
+
+static inline uint32_t agpx_pin_mux_ext1(uint8_t nrst_pad, uint8_t ntrst_pad,
+                                         uint8_t dir_pad)
+{
+    return (((uint32_t)nrst_pad  & 0x1FUL) << 0)  |
+           (((uint32_t)ntrst_pad & 0x1FUL) << 8)  |
+           (((uint32_t)dir_pad   & 0x1FUL) << 16);
 }
 
 /* CAPS feature bits */
@@ -254,6 +275,8 @@ typedef struct {
     volatile uint32_t LOOP_COUNT;
     volatile uint32_t FAB_HZ;
     volatile uint32_t PIN_MUX;
+    volatile uint32_t PIN_MUX_EXT0;
+    volatile uint32_t PIN_MUX_EXT1;
 } agpx_regs_t;
 
 #define AGPX_REGS ((agpx_regs_t *)AGPX_MMIO_BASE)

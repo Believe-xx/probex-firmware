@@ -7,7 +7,7 @@ ProbeX 的 [USB 协议](docs/ProbeX-Protocol.zh-CN.md)定义主机和调试探�
 使用 Raspberry Pi Pico 2？直接看 [刷写和接线步骤](ports/rp2350/README.md)。  
 使用 Raspberry Pi Pico 1（RP2040）？直接看 [Pico 1 移植指南](ports/rp2040/README.zh-CN.md)（[English](ports/rp2040/README.md)）。
 
-使用 AGM AG32（`AG32VF303` / `AG32VF407` / `AG32VH407`）？直接看 [AG32 片上 FPGA 移植指南](ports/ag32/README.zh-CN.md)（[English](ports/ag32/README.md)）。
+使用 AGM AG32（`AG32VF303` / `AG32VF407` / `AG32VH407` L100, TCX 48-pin / 32-pin 官方板）？直接看 [**AG32 零基础黑箱上手手册（免 SDK 改脚 + CMSIS-DAP 烧录）**](ports/ag32/QUICKSTART.zh-CN.md)（[English](ports/ag32/QUICKSTART.md)），完整架构与编译见 [AG32 移植指南](ports/ag32/README.zh-CN.md)。
 
 下文介绍当前 HPM53xx 参考移植的接线、调试能力和固件安装。各板型支持的通道不同，主机应在连接时查询。
 
@@ -96,7 +96,7 @@ USB 计时诊断默认关闭。构建时用 `-DPROBEX_USB_STOP_TRACE=ON` 开启�
 | **akaLink Pro A.0** | 与 Lite 共用扫描引擎，增加 J103.3 nTRST | PB10 测量跟随电源 VEE。保留 UART2，新增 J103.17 UART3 RX。应用开启 J103.19 的 5 V | 同一份 TinyUF2 和应用 |
 | [**Raspberry Pi Pico 2 (RP2350)**](ports/rp2350/README.md) | Arm SWD / JTAG、RISC-V JTAG / cJTAG、WCH SDI / RVSWD | 固定 3.3 V，nRESET、UART0，USB 全速 | BOOTSEL，独立 UF2 |
 | [**Raspberry Pi Pico 1 (RP2040)**](ports/rp2040/README.zh-CN.md) | Arm SWD / JTAG、RISC-V JTAG / cJTAG、WCH SDI（10 MHz）/ RVSWD（25 MHz） | 固定 3.3 V，nRESET、UART0，USB 全速 | BOOTSEL，独立 UF2 |
-| [**AGM AG32（`AG32VF303` / `VF407` / `VH407`）**](ports/ag32/README.zh-CN.md) | Arm SWD / JTAG、RISC-V JTAG、WCH SDI / RVSWD | 固定 3.3 V，nRESET、UART0、I2C0，USB 全速，8 脚纯 C `PIN_MUX` + 0-LUT GPIO 降级 | 单文件 `.bin`（`L100`/`L48`/`Q32`，内嵌 FPGA 比特流） |
+| [**AGM AG32（`AG32VF303` / `VF407` / `VH407` L100, TCX 48/32-pin）**](ports/ag32/QUICKSTART.zh-CN.md) | Arm SWD / JTAG、RISC-V JTAG、WCH SDI / RVSWD | 固定 3.3 V，nRESET、UART0，USB 全速，旧版 8 脚 / **16 脚排针交叉开关 + 免 SDK 改脚与 DAP 烧录** + 0-LUT 降级 | 单文件 `.bin`（`L48`/`Q32`/`L100`，内嵌 FPGA 比特流） |
 
 **Pico 2 是 ProbeX 首款 USB 全速探针。** 在 STM32F103ZET6 上用 30 MHz 时钟连续读写 SRAM，每次传 4 KiB，同时保留两个请求。计入 USB 往返后，SWD 读写分别达到 **1.069 和 0.881 MB/s**，JTAG 为 **1.069 和 0.880 MB/s**。
 

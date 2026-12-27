@@ -16,10 +16,11 @@ module ag32_ahb_probex_top #(
     parameter integer TX_ADDR_W    = 8,         // 256x32 = 1 M9K
     parameter integer RX_ADDR_W    = 8,         // 256x32 = 1 M9K (total 2/4 M9K = 50%!)
     parameter integer FAB_CLK_HZ   = 60000000,
-    parameter integer ENABLE_PACED = 0          // 0 = lean (~1100 LUT); 1 = add 32b ts + 24b pace loop
+    parameter integer ENABLE_PACED = 0,         // 0 = lean (~1100 LUT); 1 = add 32b ts + 24b pace loop
+    parameter integer NUM_PADS     = 8          // 8 (L100) or 16 (L48 / Q32 full official header pool)
 ) (
-    input  wire        sys_clock,    // 240 MHz AG32 AHB clock
-    input  wire        fab_clk,      // 120 MHz FPGA fabric clock
+    input  wire        sys_clock,    // 160/240 MHz AG32 AHB clock
+    input  wire        fab_clk,      // 80/120 MHz FPGA fabric clock
     input  wire        resetn,
 
     // AG32 Master AHB-Lite slave interface (sys_clock domain)
@@ -33,10 +34,8 @@ module ag32_ahb_probex_top #(
 
     output wire        irq_o,
 
-    // 8-pin software-routable debug pad pool (default mapping matches standard header):
-    //   pad[0]=SWCLK(P4), pad[1]=SWDIO(P3), pad[2]=TDI(P2), pad[3]=TDO(P7),
-    //   pad[4]=nRST(P15), pad[5]=nTRST(P1), pad[6]=DIR(P5), pad[7]=AUX/GPIO
-    inout  wire [7:0]  dbg_pad
+    // Software-routable debug pad pool (up to 31 pads; pad index 31 = unmapped/Hi-Z)
+    inout  wire [NUM_PADS-1:0] dbg_pad
 );
     localparam [31:0] MAGIC_VAL = 32'h5058_4147; // "AGPX"
     localparam [7:0]  ABI_VER   = 8'h01;
@@ -124,10 +123,17 @@ module ag32_ahb_probex_top #(
     reg [15:0] pace_period_r;
     reg [7:0]  loop_count_r;
     reg [15:0] pins_ctrl_r;
-    // PIN_MUX (0x30): 3-bit pad index per signal (0..7)
-    // Default: [2:0]=0(SWCLK), [5:3]=1(SWDIO), [8:6]=2(TDI), [11:9]=3(TDO),
-    //          [14:12]=4(nRST), [17:15]=5(nTRST), [20:18]=6(DIR)
-    reg [20:0] pin_mux_r;
+    // Extended PIN_MUX (5-bit pad index 0..30 per signal; 5'd31 = unmapped / Hi-Z):
+    //   0x30 (PIN_MUX)      : Legacy 3-bit x 7 [20:0] (backward-compatible for pads 0..7)
+    //   0x34 (PIN_MUX_EXT0) : [4:0]=SWCLK, [12:8]=SWDIO, [20:16]=TDI, [28:24]=TDO
+    //   0x38 (PIN_MUX_EXT1) : [4:0]=nRST, [12:8]=nTRST, [20:16]=DIR, [31:24]=NUM_PADS (RO)
+    reg [4:0]  sel_swclk_r;
+    reg [4:0]  sel_swdio_r;
+    reg [4:0]  sel_tdi_r;
+    reg [4:0]  sel_tdo_r;
+    reg [4:0]  sel_nrst_r;
+    reg [4:0]  sel_ntrst_r;
+    reg [4:0]  sel_dir_r;
 
     wire core_rstn = resetn && !ctrl_soft_rst;
 
@@ -197,16 +203,10 @@ module ag32_ahb_probex_top #(
     wire [1:0]  st_pin_mode;
     wire        st_nrst_lo, st_swclk_o, st_swdio_o, st_swdio_oe, st_tdi_o;
 
-    wire [2:0] sel_swclk = pin_mux_r[2:0];
-    wire [2:0] sel_swdio = pin_mux_r[5:3];
-    wire [2:0] sel_tdi   = pin_mux_r[8:6];
-    wire [2:0] sel_tdo   = pin_mux_r[11:9];
-    wire [2:0] sel_nrst  = pin_mux_r[14:12];
-    wire [2:0] sel_ntrst = pin_mux_r[17:15];
-    wire [2:0] sel_dir   = pin_mux_r[20:18];
-
-    wire swdio_in_mux = dbg_pad[sel_swdio];
-    wire tdo_in_mux   = dbg_pad[sel_tdo];
+    wire [31:0] dbg_pad_ext  = {{(32-NUM_PADS){1'b1}}, dbg_pad};
+    wire        swdio_in_mux = dbg_pad_ext[sel_swdio_r];
+    wire        tdo_in_mux   = dbg_pad_ext[sel_tdo_r];
+    wire        nrst_in_mux  = dbg_pad_ext[sel_nrst_r];
 
     reg        rx_ovf_r;
     wire       streamer_run_en = ctrl_run_en && !(ctrl_loop_en && (st_err || rx_ovf_r));
@@ -251,16 +251,16 @@ module ag32_ahb_probex_top #(
     wire nrst_drv   = raw_pin_en ? pins_ctrl_r[3]  : (st_nrst_lo || pins_ctrl_r[3]);
     wire ntrst_drv  = pins_ctrl_r[4];
 
-    // 8-pin output crossbar (software remappable via PIN_MUX @ 0x30!)
+    // Parameterized N-pin output crossbar (software remappable via PIN_MUX / PIN_MUX_EXT0..1!)
     genvar pi;
     generate
-        for (pi = 0; pi < 8; pi = pi + 1) begin : g_xbar
-            wire is_swclk = (sel_swclk == pi[2:0]);
-            wire is_swdio = (sel_swdio == pi[2:0]);
-            wire is_tdi   = (sel_tdi   == pi[2:0]);
-            wire is_nrst  = (sel_nrst  == pi[2:0]);
-            wire is_ntrst = (sel_ntrst == pi[2:0]);
-            wire is_dir   = (sel_dir   == pi[2:0]);
+        for (pi = 0; pi < NUM_PADS; pi = pi + 1) begin : g_xbar
+            wire is_swclk = (sel_swclk_r == pi[4:0]);
+            wire is_swdio = (sel_swdio_r == pi[4:0]);
+            wire is_tdi   = (sel_tdi_r   == pi[4:0]);
+            wire is_nrst  = (sel_nrst_r  == pi[4:0]);
+            wire is_ntrst = (sel_ntrst_r == pi[4:0]);
+            wire is_dir   = (sel_dir_r   == pi[4:0]);
 
             wire pad_oe = (is_swclk && swclk_oe) ||
                           (is_swdio && swdio_oe) ||
@@ -281,8 +281,8 @@ module ag32_ahb_probex_top #(
         if (!resetn)
             pin_in_r <= 6'b111111;
         else
-            pin_in_r <= {~ntrst_drv, dbg_pad[sel_nrst], tdo_in_mux,
-                         tdi_val,    swdio_in_mux,      swclk_val};
+            pin_in_r <= {~ntrst_drv, nrst_in_mux, tdo_in_mux,
+                         tdi_val,    swdio_in_mux, swclk_val};
     end
 
     // =========================================================================
@@ -292,6 +292,13 @@ module ag32_ahb_probex_top #(
     wire [31:0] stat_word = {15'd0, rx_ovf_r, st_errop, rx_empty, tx_full, st_par, st_ack, st_err, st_busy};
     wire [31:0] lvl_word  = {{{(15-RX_ADDR_W){1'b0}}, rx_avail}, tx_free_w};
     wire [31:0] pins_word = {2'b00, pin_in_r, 8'd0, pins_ctrl_r};
+
+    wire [31:0] pin_mux_legacy = {11'd0,
+                                  sel_dir_r[2:0], sel_ntrst_r[2:0], sel_nrst_r[2:0],
+                                  sel_tdo_r[2:0], sel_tdi_r[2:0],   sel_swdio_r[2:0],
+                                  sel_swclk_r[2:0]};
+    wire [31:0] pin_mux_ext0   = {3'd0, sel_tdo_r, 3'd0, sel_tdi_r, 3'd0, sel_swdio_r, 3'd0, sel_swclk_r};
+    wire [31:0] pin_mux_ext1   = {NUM_PADS[7:0], 3'd0, sel_dir_r, 3'd0, sel_ntrst_r, 3'd0, sel_nrst_r};
 
     assign irq_o = 1'b0;
 
@@ -306,7 +313,13 @@ module ag32_ahb_probex_top #(
             pace_period_r <= 16'd0;
             loop_count_r  <= 8'd0;
             pins_ctrl_r   <= 16'd0;
-            pin_mux_r     <= 21'o6543210; // default: 0=SWCLK,1=SWDIO,2=TDI,3=TDO,4=nRST,5=nTRST,6=DIR
+            sel_swclk_r   <= 5'd0;
+            sel_swdio_r   <= 5'd1;
+            sel_tdi_r     <= 5'd2;
+            sel_tdo_r     <= 5'd3;
+            sel_nrst_r    <= 5'd4;
+            sel_ntrst_r   <= 5'd5;
+            sel_dir_r     <= 5'd6;
             f_hrdata      <= 32'd0;
         end else begin
             ctrl_clr_err <= 1'b0;
@@ -327,7 +340,26 @@ module ag32_ahb_probex_top #(
                     4'h5: pins_ctrl_r   <= s_wdata_lat[15:0];
                     4'h6: pace_period_r <= s_wdata_lat[15:0];
                     4'hA: loop_count_r  <= s_wdata_lat[7:0];
-                    4'hC: pin_mux_r     <= s_wdata_lat[20:0]; // PIN_MUX (0x30)
+                    4'hC: begin // Legacy PIN_MUX (0x30): 3-bit pad index x 7
+                        sel_swclk_r <= {2'b00, s_wdata_lat[2:0]};
+                        sel_swdio_r <= {2'b00, s_wdata_lat[5:3]};
+                        sel_tdi_r   <= {2'b00, s_wdata_lat[8:6]};
+                        sel_tdo_r   <= {2'b00, s_wdata_lat[11:9]};
+                        sel_nrst_r  <= {2'b00, s_wdata_lat[14:12]};
+                        sel_ntrst_r <= {2'b00, s_wdata_lat[17:15]};
+                        sel_dir_r   <= {2'b00, s_wdata_lat[20:18]};
+                    end
+                    4'hD: begin // PIN_MUX_EXT0 (0x34): 5-bit pad index (0..30, 31=disabled)
+                        sel_swclk_r <= s_wdata_lat[4:0];
+                        sel_swdio_r <= s_wdata_lat[12:8];
+                        sel_tdi_r   <= s_wdata_lat[20:16];
+                        sel_tdo_r   <= s_wdata_lat[28:24];
+                    end
+                    4'hE: begin // PIN_MUX_EXT1 (0x38): 5-bit pad index (0..30, 31=disabled)
+                        sel_nrst_r  <= s_wdata_lat[4:0];
+                        sel_ntrst_r <= s_wdata_lat[12:8];
+                        sel_dir_r   <= s_wdata_lat[20:16];
+                    end
                     default: ;
                 endcase
             end
@@ -341,7 +373,9 @@ module ag32_ahb_probex_top #(
                     4'h5: f_hrdata <= pins_word;
                     4'h9: f_hrdata <= rx_data;
                     4'hB: f_hrdata <= FAB_CLK_HZ[31:0];
-                    4'hC: f_hrdata <= {11'd0, pin_mux_r};
+                    4'hC: f_hrdata <= pin_mux_legacy;
+                    4'hD: f_hrdata <= pin_mux_ext0;
+                    4'hE: f_hrdata <= pin_mux_ext1;
                     default: f_hrdata <= 32'd0;
                 endcase
             end
