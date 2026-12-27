@@ -1691,6 +1691,19 @@ static probex_status_t abstract_read_register_job(uint32_t command, uint32_t *va
         { .address = DMI_DM_DATA0 + 1U, .operation = RISCV_DMI_OP_READ },
     };
     riscv_dtm_dmi_job_result_t results[4];
+#ifdef PROBEX_JTAG_CHECKED_JOBS
+    /* DATA0 may be inaccessible while COMMAND is busy. Drain ABSTRACTCS
+     * before posting the data read, even for the fast register path. */
+    status = riscv_dtm_dmi_job(requests, 2U, results);
+    if (status != PROBER_STATUS_OK) return status;
+    abstractcs = results[1].data;
+    if (abstractcs & ABSTRACTCS_BUSY) {
+        status = rd_wait_abstract_idle(&abstractcs);
+        if (status != PROBER_STATUS_OK) return status;
+    }
+    status = abstract_command_result(abstractcs);
+    return status == PROBER_STATUS_OK ? rd_dmi_read(DMI_DM_DATA0, value) : status;
+#else
     status = riscv_dtm_dmi_job(requests, 3U, results);
     if (status != PROBER_STATUS_OK)
         return status;
@@ -1706,6 +1719,7 @@ static probex_status_t abstract_read_register_job(uint32_t command, uint32_t *va
         *value = results[2].data;
     }
     return abstract_command_result(abstractcs);
+#endif
 }
 
 PROBER_DEBUG_RAMFUNC
@@ -3585,7 +3599,7 @@ probex_status_t riscv_debug_sample_memory_sba(uint64_t address, uint8_t access_s
 {
     riscv_dtm_dmi_pipeline_t pipeline;
     riscv_dtm_dmi_result_t completed;
-    uint16_t requested;
+    uint16_t requested = 0U;
     uint16_t completed_samples = 0U;
     uint32_t high = 0U;
     uint32_t sbcs;
@@ -3612,7 +3626,26 @@ probex_status_t riscv_debug_sample_memory_sba(uint64_t address, uint8_t access_s
     if (status == PROBER_STATUS_OK) {
         status = rd_pipeline_begin(&pipeline);
     }
-    for (requested = 0U; (status == PROBER_STATUS_OK) && (requested < sample_count); ++requested) {
+#ifdef PROBEX_JTAG_PACED_SAMPLES
+    if (status == PROBER_STATUS_OK && access_size <= 4U && sample_count > 1U &&
+        pipeline.stream.backend.periodic_batch) {
+        const debug_dmi_sample_region_t one = {.address = (uint32_t)address, .words = 1};
+        const debug_dmi_pacing_t timing = {.stamp_on_completion = true, .sample_count = &sample_count};
+        pipeline.stream.pacing = &timing;
+        const probex_status_t result = riscv_dtm_dmi_pipeline_sample_batch(
+            &pipeline, &one, 1, 1, access_size, records, 8U + access_size, sample_count, 0, NULL);
+        pipeline.stream.pacing = NULL;
+        if (result != PROBER_STATUS_UNAVAILABLE) {
+            status = rd_note_pipeline_status(result);
+            if (status == PROBER_STATUS_OK) {
+                /* The common SBCS read timestamps and collects the last word. */
+                completed_samples = sample_count - 1U;
+                requested = sample_count;
+            }
+        }
+    }
+#endif
+    for (; (status == PROBER_STATUS_OK) && (requested < sample_count); ++requested) {
         status = rd_pipeline_write(&pipeline, DMI_DM_SBADDRESS0, (uint32_t)address, &completed);
         if (status == PROBER_STATUS_OK) {
             if (access_size == 4U) {
@@ -3969,6 +4002,17 @@ probex_status_t riscv_debug_sample_regions_sba(const riscv_debug_sample_region_t
     }
     bool ran_batch = false;
     bool batch_allowed = !increment && (period_cycles == 0U || buffered_paced);
+#ifdef PROBEX_JTAG_PACED_SAMPLES
+    const debug_dmi_pacing_t pacing = {
+        .next_due = next_due_cycle, .yield_requested = yield_requested, .sample_count = sample_count,
+        .late = late, .period = (uint32_t)period_cycles,
+    };
+    if (period_cycles && !increment && !buffered_paced && next_due_cycle &&
+        period_cycles <= UINT32_MAX && pipeline.stream.backend.periodic_batch) {
+        pipeline.stream.pacing = &pacing;
+        batch_allowed = true;
+    }
+#endif
     if (status == PROBER_STATUS_OK && batch_allowed && period_cycles <= UINT32_MAX && access_size != 0xFFU) {
         debug_dmi_sample_region_t plan[RISCV_DEBUG_SAMPLE_REGION_MAX];
         for (index = 0U; index < region_count; ++index) {
@@ -3978,6 +4022,9 @@ probex_status_t riscv_debug_sample_regions_sba(const riscv_debug_sample_region_t
         const probex_status_t result = riscv_dtm_dmi_pipeline_sample_batch(&pipeline, plan, region_count,
             (uint16_t)(sample_bytes / access_size), access_size, records, record_bytes, *sample_count,
             (uint32_t)period_cycles, late);
+#ifdef PROBEX_JTAG_PACED_SAMPLES
+        pipeline.stream.pacing = NULL;
+#endif
         if (result != PROBER_STATUS_UNAVAILABLE || buffered_paced) {
             ran_batch = true;
             status = rd_note_pipeline_status(result);

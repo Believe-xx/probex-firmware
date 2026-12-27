@@ -313,6 +313,10 @@ bool probex_board_jtag_repeat(bool tms, bool tdi, size_t count, uint32_t half_pe
  * @return true if the complete sequence was accepted and shifted.
  */
 bool probex_board_jtag_execute(const uint8_t *cycles, uint8_t *tdo, size_t bit_count, uint32_t half_period_cycles, uint32_t clock_hz);
+#ifdef PROBEX_JTAG_DIRECT_SEQUENCE
+/** Clock a constant-TMS record from packed TDI bytes, optionally capturing TDO. */
+bool probex_board_jtag_sequence(const uint8_t *tdi, uint8_t *tdo, size_t bits, bool tms, uint32_t hz);
+#endif
 /** Execute a fixed 41-bit DR scan with additional Run-Test/Idle clocks.
  * @param[in] tdi Six bytes containing the 41 request bits, least significant bit first.
  * @param[out] tdo Six writable bytes for the 41 returned bits.
@@ -363,7 +367,9 @@ bool probex_board_cjtag_sba_control(const uint64_t *tx, uint64_t *rx, unsigned c
  * @return Whether all frames completed on the bound transport.
  */
 bool probex_board_jtag_sba_control(const uint64_t *tx, uint64_t *rx, unsigned count, unsigned idle);
-#if defined(PROBEX_JTAG_FRAME_DMA)
+#endif
+#if defined(PROBEX_JTAG_PROGBUF_BATCH) || (defined(PROBEX_JTAG_SBA_WRITE_CONTINUATION) && defined(PROBEX_JTAG_FRAME_DMA))
+#define PROBEX_HAS_JTAG_PROGBUF_BATCH 1
 /** Transfer DATA words while checking ABSTRACTCS after each autoexec trigger.
  * @param[in] write Source words, or NULL for read.
  * @param[out] read Destination words, or NULL for write.
@@ -380,7 +386,6 @@ bool probex_board_jtag_sba_control(const uint64_t *tx, uint64_t *rx, unsigned co
 bool probex_board_jtag_progbuf_batch(const uint8_t *write, uint8_t *read, unsigned count, unsigned group_words,
                                    unsigned idle, unsigned limit,
                                    unsigned *completed, uint8_t *dmi_status, uint32_t *abstractcs, unsigned *polls);
-#endif
 #endif
 
 /* Fast wire scan primitives implemented by the active board profile. */

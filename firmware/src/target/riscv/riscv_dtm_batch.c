@@ -146,8 +146,15 @@ static probex_status_t dmi_transaction(uint8_t operation, uint32_t address, uint
             response = (uint8_t)(final_response & 3U);
             response_data = (uint32_t)(final_response >> 2U);
             if (response == RISCV_DTM_DMI_RESPONSE_BUSY) {
+#ifdef PROBEX_JTAG_CHECKED_JOBS
+                /* This backend checks the prime separately. BUSY at the
+                 * drain belongs to an issued request. Never post it again. */
+                status = dtm_drain_busy_dmi(&response, &response_data);
+                if (status != PROBER_STATUS_OK) return status;
+#else
                 /* The request was ignored; the regular path can safely retry it. */
                 goto normal_dmi_path;
+#endif
             }
             if (response != RISCV_DTM_DMI_RESPONSE_SUCCESS) {
                 (void)dtm_reset_dmi_pipeline(NULL);
@@ -167,7 +174,9 @@ static probex_status_t dmi_transaction(uint8_t operation, uint32_t address, uint
             return status;
     }
 
+#ifndef PROBEX_JTAG_CHECKED_JOBS
 normal_dmi_path:
+#endif
     for (;;) {
         uint32_t idle_cycles = g_dtm_rtt_dmi_bound ? g_dtm_rtt_dmi_idle : dtm_dmi_additional_idle_cycles();
         if (g_dtm_progbuf_finish_idle_floor != 0U) {
@@ -638,6 +647,30 @@ static PROBER_DEBUG_RAMFUNC uint64_t sample_read_words(const debug_transport_dmi
     return count;
 }
 
+#ifdef PROBEX_JTAG_PACED_SAMPLES
+PROBER_DEBUG_RAMFUNC
+int debug_dmi_sample_start(const debug_dmi_pacing_t *pacing, uint16_t index, uint8_t *record)
+{
+    if (pacing && index && pacing->yield_requested && pacing->yield_requested()) {
+        *pacing->sample_count = index;
+        return 0;
+    }
+    uint64_t now = probex_pal_cycles_now();
+    if (pacing) {
+        uint64_t due = *pacing->next_due;
+        if (due && (int64_t)(now - due) > 0 && pacing->late) *pacing->late = true;
+        while (due && (int64_t)(due - now) > 0) {
+            if (probex_usb_protocol_reset_pending()) return -1;
+            probex_watchdog_progress();
+            now = probex_pal_cycles_now();
+        }
+        *pacing->next_due = now + pacing->period;
+    }
+    probex_store_le64(record, now);
+    return 1;
+}
+#endif
+
 PROBER_DEBUG_RAMFUNC
 uint32_t debug_dmi_sample_contiguous(const debug_transport_dmi_stream_t *stream, uint32_t address,
                                     uint16_t words, uint8_t *records, uint32_t stride, uint16_t count,
@@ -699,7 +732,18 @@ uint32_t debug_dmi_sample_contiguous(const debug_transport_dmi_stream_t *stream,
     SCAN(2U, SBADDRESS0, address);
     for (uint16_t sample = 0U; sample < count; ++sample, records += stride) {
         uint8_t *data = records + 8U;
+#ifdef PROBEX_JTAG_PACED_SAMPLES
+        int start = debug_dmi_sample_start(stream->pacing, sample, records);
+        if (start < 0) return (1U << 16U) | complete;
+        if (!start) {
+            /* Rewinding with READONADDR clear has not touched the target.
+             * Disable READONDATA before fetching the previous tail. */
+            SCAN(2U, SBCS, access);
+            break;
+        }
+#else
         probex_store_le64(records, probex_pal_cycles_now());
+#endif
         /* The first two DMI responses belong to the preceding requests.
          * A bounded burst leaves USB an interrupt opportunity between slices. */
         result = read_head ? read_head(stream, responses, head, idle) :
@@ -748,7 +792,7 @@ probex_status_t riscv_dtm_dmi_pipeline_sample_batch(riscv_dtm_dmi_pipeline_t *pi
     const debug_dmi_sample_region_t *regions, uint8_t region_count, uint16_t words, uint8_t width,
     uint8_t *records, uint32_t stride, uint16_t count, uint32_t period_cycles, bool *late)
 {
-    const uint32_t pairs = (uint32_t)words * count;
+    uint32_t pairs = (uint32_t)words * count;
     if (!pipeline->active || pipeline->pending || g_dtm_rtt_sba_tail || pairs > UINT16_MAX) {
         return PROBER_STATUS_UNAVAILABLE;
     }
@@ -772,6 +816,10 @@ probex_status_t riscv_dtm_dmi_pipeline_sample_batch(riscv_dtm_dmi_pipeline_t *pi
         riscv_dtm_dmi_pipeline_abort(pipeline);
         return PROBER_STATUS_TIMEOUT;
     }
+#ifdef PROBEX_JTAG_PACED_SAMPLES
+    if (pipeline->stream.pacing)
+        pairs = (uint32_t)words * *pipeline->stream.pacing->sample_count;
+#endif
     const bool drained = (result & JTAG_DMI_PERIODIC_BATCH_DRAINED) != 0U;
     if (((result & ~JTAG_DMI_PERIODIC_BATCH_DRAINED) >> 16U) == 0U && (uint16_t)result == pairs) {
         g_dtm.info.last_dmi_response = RISCV_DTM_DMI_RESPONSE_SUCCESS;
@@ -956,9 +1004,15 @@ probex_status_t riscv_dtm_dmi_job(const riscv_dtm_dmi_job_request_t *requests,
         results[i].data = (uint32_t)(responses[i] >> 2U);
         g_dtm.info.last_dmi_response = results[i].response;
         g_dtm.info.dmistat = results[i].response;
-        if (results[i].response != RISCV_DTM_DMI_RESPONSE_SUCCESS)
+        if (results[i].response != RISCV_DTM_DMI_RESPONSE_SUCCESS) {
+#ifdef PROBEX_JTAG_CHECKED_JOBS
+            /* A prefix may already have changed DMCONTROL or COMMAND. */
+            return dtm_stream_complete_response(results[i].response);
+#else
             return results[i].response == RISCV_DTM_DMI_RESPONSE_BUSY ?
                 PROBER_STATUS_BUSY : PROBER_STATUS_IO_FAULT;
+#endif
+        }
     }
     return PROBER_STATUS_OK;
 }

@@ -9,6 +9,9 @@
 #include <string.h>
 
 #include "board_hal.h"
+#ifdef PROBEX_SWO_REQUIRES_SWD
+#include "swo.h"
+#endif
 #include "cjtag_gpio.h"
 #include "jtag_gpio.h"
 #include "jtag_tap.h"
@@ -86,6 +89,10 @@ bool debug_transport_type_available(debug_transport_type_t type)
 static probex_status_t configure_transport(debug_transport_type_t type, uint32_t clock_hz,
                                            bool arm, bool long_frame, bool reset_tap)
 {
+#ifdef PROBEX_SWO_REQUIRES_SWD
+    /* These transports would release SWD before acquiring JTAG or WCH. */
+    if (probex_swo_held()) return PROBER_STATUS_RESOURCE_CONFLICT;
+#endif
 #ifdef PROBEX_ENABLE_SPI0_DMA
     if (probex_spi_clock_hz(0U) != 0U)
         return PROBER_STATUS_RESOURCE_CONFLICT;

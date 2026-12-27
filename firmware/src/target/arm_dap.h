@@ -34,9 +34,19 @@ typedef struct arm_dap_batch_result {
 /** One exclusive, request-local ADIv6 window. Close even after a failed open. */
 typedef struct {
     uint32_t saved_csw;
-    bool jtag, overrun, restore;
+    bool jtag, overrun, restore, long_address;
 } arm_dap_apv2_window_t;
 
+/* Local to a single batch. asize == 0 invalidates both SELECT registers. */
+typedef struct {
+    uint64_t bank;
+    uint8_t asize;
+} arm_dap_apv2_cache_t;
+
+#ifdef PROBEX_ARM_APV2_BLOCK
+probex_status_t arm_dap_apv2_memory(uint32_t hz, bool jtag, uint64_t base, uint64_t address,
+                                    unsigned words, const uint8_t *write, uint8_t *read);
+#endif
 probex_status_t arm_dap_apv2_open(arm_dap_apv2_window_t *window, bool jtag, uint64_t base);
 /** Aligned, incrementing APv2 SWD block read. Owns SELECT and CSW for this request. */
 probex_status_t arm_dap_apv2_read(uint32_t hz, uint64_t base, uint32_t address, unsigned words, uint8_t *data);
@@ -107,6 +117,9 @@ probex_status_t arm_dap_batch_select_target(uint32_t targetsel, bool wake, uint6
  * @return ProbeX status for the selected AP register access.
  */
 probex_status_t arm_dap_batch_apv2(bool jtag, bool read, uint64_t address, uint32_t *value, uint8_t *ack);
+/** Reuse selection only across adjacent operations on the same DP within one request. */
+probex_status_t arm_dap_batch_apv2_cached(bool jtag, bool read, uint64_t address, uint32_t *value,
+                                         uint8_t *ack, arm_dap_apv2_cache_t *cache);
 /** Execute a single extended MEM-AP access.
  * @param[in] jtag true for JTAG, false for SWD. The caller owns the link.
  * @param[in] request MEM-AP address, target byte address, architecture, width and direction.

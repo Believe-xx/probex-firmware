@@ -700,6 +700,39 @@ static bool mem_burst(unsigned words, const uint8_t *write, uint8_t *read, uint3
     return true;
 }
 
+#ifdef PROBEX_ARM_APV2_BLOCK
+/* One incrementing ADIv6 window. The first DRW retires TAR. Drain and
+ * check sticky status before another TAR or any change to the AP bank. */
+probex_status_t arm_jtag_apv2_window(uint32_t address, unsigned words, const uint8_t *write, uint8_t *read)
+{
+    if (!words || !!write == !!read || (address & 3U) ||
+        words > ARM_JTAG_WINDOW_WORDS - ((address >> 2U) % ARM_JTAG_WINDOW_WORDS))
+        return PROBER_STATUS_INVALID_ARGUMENT;
+    const probex_status_t status = prepare_dap();
+    if (status != PROBER_STATUS_OK) return status;
+    if (!s_protocol_v1) return PROBER_STATUS_UNAVAILABLE;
+    s_ap = UINT32_MAX;
+    uint32_t fault = 0;
+    if (!instruction(ARM_JTAG_IR_APACC) || !ap_scan(ARM_JTAG_TAR_W, address, NULL, &fault))
+        goto failed;
+    if (fast_geometry()) {
+        if (!mem_burst(words, write, read, &fault)) goto failed;
+    } else {
+        for (unsigned i = 0; i < words; ++i) {
+            if (!ap_scan(write ? ARM_JTAG_DRW_W : ARM_JTAG_DRW_R,
+                         write ? probex_load_le32(write + 4U * i) : 0U,
+                         read && i ? read + 4U * (i - 1U) : NULL, &fault))
+                goto failed;
+        }
+    }
+    if (drain(read ? read + 4U * (words - 1U) : NULL, &fault))
+        return PROBER_STATUS_OK;
+failed:
+    /* The AP owner must still be able to perform bounded cleanup. */
+    return probex_usb_protocol_reset_pending() ? PROBER_STATUS_CANCELLED : PROBER_STATUS_IO_FAULT;
+}
+#endif
+
 #ifdef PROBEX_ARM_MEM_PIPELINE
 /* SELECT and non-incrementing CSW are owned by the current DFP run.
  * Pipeline TAR -> DRW -> CTRL/STAT, but retire each item before issuing

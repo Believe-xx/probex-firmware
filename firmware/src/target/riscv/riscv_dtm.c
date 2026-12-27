@@ -1141,7 +1141,7 @@ static probex_status_t finish_data4_stream(const polled_data4_stream_t *stream, 
 
 
 
-#if defined(PROBEX_JTAG_SBA_WRITE_CONTINUATION) && (defined(PROBEX_JTAG_FRAME_DMA))
+#ifdef PROBEX_HAS_JTAG_PROGBUF_BATCH
 static PROBER_DEBUG_RAMFUNC probex_status_t board_progbuf_polled(
     uint32_t address, uint32_t poll_address, const uint8_t *write, uint8_t *read, size_t count,
     unsigned group_words, uint32_t idle, uint32_t busy_mask, uint32_t error_mask, uint32_t limit,
@@ -1185,7 +1185,7 @@ probex_status_t riscv_dtm_dmi_stream_write_data4_polled(uint32_t data_address, c
     }
 
     data4_stream_idle_cycles(&data_idle_cycles, &trigger_idle_cycles, &poll_idle_cycles);
-#if defined(PROBEX_JTAG_SBA_WRITE_CONTINUATION) && (defined(PROBEX_JTAG_FRAME_DMA))
+#ifdef PROBEX_HAS_JTAG_PROGBUF_BATCH
     if (poll_each_group && trigger_delay_us == 0U) {
         status = board_progbuf_polled(data_address, poll_address, data, NULL, group_count * 4U, 4U,
                                        trigger_idle_cycles, busy_mask, error_mask, poll_limit, poll_count, NULL);
@@ -1313,7 +1313,7 @@ probex_status_t riscv_dtm_dmi_stream_read_data4_polled(uint32_t data_address, ui
     }
 
     data4_stream_idle_cycles(&data_idle_cycles, &trigger_idle_cycles, &poll_idle_cycles);
-#if defined(PROBEX_JTAG_SBA_WRITE_CONTINUATION) && (defined(PROBEX_JTAG_FRAME_DMA))
+#ifdef PROBEX_HAS_JTAG_PROGBUF_BATCH
     if (poll_each_group && trigger_delay_us == 0U) {
         status = board_progbuf_polled(data_address, poll_address, NULL, data, group_count * 4U, 4U,
                                        trigger_idle_cycles, busy_mask, error_mask, poll_limit, poll_count, NULL);
@@ -1621,7 +1621,10 @@ probex_status_t riscv_dtm_dmi_stream_write32_progress(uint32_t address, const ui
         idle_cycles = dmi_bulk_data_idle(idle_cycles);
     }
     data_aligned = (((uintptr_t)data & (sizeof(uint32_t) - 1U)) == 0U);
-    packed_word_status = packed_status && data_aligned && (stream.backend.scan_status_packed_word != NULL);
+    packed_word_status = packed_status && (stream.backend.scan_status_packed_word != NULL);
+#ifndef PROBEX_JTAG_UNALIGNED_WRITE_BURST
+    packed_word_status = packed_word_status && data_aligned;
+#endif
     packed_word_status_scanner = packed_word_status ? stream.backend.scan_status_packed_word : NULL;
     request_high_base = (address & 0x7FU) << 2;
 #ifdef PROBEX_JTAG_SBA_WRITE_CONTINUATION
@@ -1658,7 +1661,7 @@ probex_status_t riscv_dtm_dmi_stream_write32_progress(uint32_t address, const ui
         }
     } else
 #endif
-#ifdef PROBEX_JTAG_FRAME_DMA
+#if defined(PROBEX_JTAG_FRAME_DMA) || defined(PROBEX_JTAG_CHECKED_JOBS)
     if (packed_status && stream.backend.burst != NULL && address == RISCV_DMI_SBDATA0 &&
         (debug_transport_get_status().type == DEBUG_TRANSPORT_JTAG_GPIO ||
          debug_transport_get_status().type == DEBUG_TRANSPORT_CJTAG_GPIO) && dtm_rtt_use_dma_burst(word_count)) {
@@ -2042,9 +2045,9 @@ dtm_dmi_stream_read32(uint32_t address, uint8_t *data, size_t word_count, uint32
 #endif
     const bool whole_fenced_frame = rtt_jtag_short && stream_bound && idle_cycles <= 18U;
     bool worker_fenced_frame = false;
-#ifdef PROBEX_JTAG_FRAME_DMA
-    /* A short descriptor read needs the protected responses but not a
-     * separate six-channel raw scan. Keep the extra two clocks. */
+#if defined(PROBEX_JTAG_FRAME_DMA) || defined(PROBEX_JTAG_FENCED_SCAN)
+    /* Keep the two guard clocks on each protected response even when
+     * the backend submits the entire DR as one operation. */
     worker_fenced_frame = stream_bound && stream.backend.scan_data != NULL && idle_cycles <= 32U &&
         transport.type == DEBUG_TRANSPORT_JTAG_GPIO && address == RISCV_DMI_SBDATA0;
 #endif
@@ -2073,6 +2076,11 @@ dtm_dmi_stream_read32(uint32_t address, uint8_t *data, size_t word_count, uint32
         if (!stream_scan_41_packed_data(&stream, packed_data_scanner, request_low, request_high, idle_cycles, &packed_response)) {
             return dtm_scan_failure_status();
         }
+#ifdef PROBEX_JTAG_CHECKED_JOBS
+        /* A failed prime has not started a new read. Do not issue the burst. */
+        if (packed_response & 3U)
+            return dtm_stream_complete_response(packed_response & 3U);
+#endif
     } else if (!stream_scan_41_selected(&stream, stream_bound, tdi, tdo, idle_cycles)) {
         return dtm_scan_failure_status();
     }
@@ -2131,8 +2139,7 @@ dtm_dmi_stream_read32(uint32_t address, uint8_t *data, size_t word_count, uint32
         }
         if (stream_select_packed_data_path(packed_data)) {
 #ifdef PROBEX_JTAG_UNALIGNED_BURST
-            /* The RP2350 PIO backend stores little-endian bytes directly
-             * into the two-byte-aligned tunnel reply. */
+            /* The backend can store directly into an unaligned reply. */
             const bool burst_output_aligned = transport.type == DEBUG_TRANSPORT_JTAG_GPIO ||
                                               transport.type == DEBUG_TRANSPORT_CJTAG_GPIO;
 #endif
@@ -2272,7 +2279,7 @@ riscv_dtm_dmi_continue_sba_read32(uint8_t *data, size_t word_count, uint32_t *tr
 }
 #endif
 
-#if defined(PROBEX_JTAG_SBA_WRITE_CONTINUATION) && (defined(PROBEX_JTAG_FRAME_DMA))
+#ifdef PROBEX_HAS_JTAG_PROGBUF_BATCH
 static PROBER_DEBUG_RAMFUNC probex_status_t board_progbuf_polled(
     uint32_t address, uint32_t poll_address, const uint8_t *write, uint8_t *read, size_t count,
     unsigned group_words, uint32_t idle, uint32_t busy_mask, uint32_t error_mask, uint32_t limit,
@@ -2294,6 +2301,14 @@ static PROBER_DEBUG_RAMFUNC probex_status_t board_progbuf_polled(
     if (group_words != 4U || idle > 21U) {
         return PROBER_STATUS_UNAVAILABLE;
     }
+#endif
+#ifdef PROBEX_JTAG_PROGBUF_BATCH
+    debug_transport_dmi_stream_t stream;
+    bool bound;
+    probex_status_t status = dtm_stream_backend_bind(&stream, &bound);
+    if (status != PROBER_STATUS_OK || !bound)
+        return status != PROBER_STATUS_OK ? status : PROBER_STATUS_UNAVAILABLE;
+    if (!debug_transport_dmi_stream_bound_guard_fast_inline(&stream)) return dtm_scan_failure_status();
 #endif
     for (size_t offset = 0U; offset < count;) {
         const unsigned batch = count - offset > 1024U ? 1024U : count - offset;
@@ -2371,6 +2386,11 @@ probex_status_t riscv_dtm_dmi_stream_write32_polled(uint32_t address, const uint
 
     poll_idle_cycles = dmi_default_additional_idle_cycles();
     trigger_idle_cycles = dmi_bulk_data_idle(poll_idle_cycles);
+#ifdef PROBEX_JTAG_PROGBUF_BATCH
+    status = board_progbuf_polled(address, poll_address, data, NULL, word_count, 1U, trigger_idle_cycles,
+                                   busy_mask, error_mask, poll_limit, poll_count, NULL);
+    if (status != PROBER_STATUS_UNAVAILABLE) return status;
+#endif
     data_aligned = (((uintptr_t)data & (sizeof(uint32_t) - 1U)) == 0U);
     pack_stream_request(poll_tdi, RISCV_DMI_OP_READ, poll_address, 0U);
     nop_tdi[0] = 0U;
@@ -2470,6 +2490,11 @@ probex_status_t riscv_dtm_dmi_stream_read32_polled(uint32_t address, uint8_t *da
 
     poll_idle_cycles = dmi_default_additional_idle_cycles();
     trigger_idle_cycles = dmi_bulk_data_idle(poll_idle_cycles);
+#ifdef PROBEX_JTAG_PROGBUF_BATCH
+    status = board_progbuf_polled(address, poll_address, NULL, data, word_count, 1U, trigger_idle_cycles,
+                                   busy_mask, error_mask, poll_limit, poll_count, final_poll_value);
+    if (status != PROBER_STATUS_UNAVAILABLE) return status;
+#endif
     data_aligned = (((uintptr_t)data & (sizeof(uint32_t) - 1U)) == 0U);
     fence_first_data_response = debug_transport_get_status().clock_hz >= RISCV_DMI_FIRST_RESPONSE_FENCE_MIN_HZ;
     pack_stream_request(data_tdi, RISCV_DMI_OP_READ, address, 0U);
