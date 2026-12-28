@@ -788,6 +788,8 @@ The APv2 component `base` in DP address space must be 4 KiB aligned, below 2^52 
 
 - **Response (8 B header + `completed` × 12 B)**:
   - Header: `completed:u16, failed_index:u16 (0xFFFF=all ok), failed_ack:u8, reserved:u8[3]`.
+  - On a failed extended MEM-AP operation (kind 9), `failed_ack` reports the ACK of the failed transfer when available. Older firmware can return zero even on a target fault. A zero by itself does not identify the wire failure. The status remains authoritative, including when a data parity error follows ACK OK.
+  - MEM-AP kinds 5 and 9 check CTRL/STAT after saving CSW, verifying a changed mode and completing data. SWD drains the last posted result through RDBUFF. JTAG already completes APACC. A clean width rejection restores changed CSW without issuing DRW. An uncertain wire failure stops the batch without replay or blind restoration. Re-establish the AP configuration before resuming. Reserve up to 31 SWD transfers for kind 9, and 16 for kind 5 plus any recovery budget.
   - Per-item result: `ack:u8, status:u8, reserved:u8[2], value:u64` (`ack=0` for wire shifts & MEM-AP success; `ack=1` for `kind 6/7/8` success). Empty body on preflight or pin-acquire failure.
 - **Execution Semantics**:
   - All records, clock, estimated wire budget (≤ `20,000 µs`), reply size, pin ownership, and VTref are validated before acquiring the wire. On JTAG, `kind 5/6/8/9` require an attached session in Run-Test/Idle (`NOT_CONFIGURED` / `INVALID_STATE` otherwise).

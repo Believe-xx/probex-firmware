@@ -47,6 +47,8 @@ static unsigned s_dr_tdo_offset;
 static unsigned s_bypass_taps;
 static unsigned s_instruction;
 static unsigned s_ap = UINT32_MAX;
+static unsigned s_sample_owner; /* APSEL + 1, zero when inactive. */
+static uint32_t s_sample_csw;
 static unsigned s_mem_extra_idle;
 static jtag_tap_state_t s_raw_tap = JTAG_TAP_RUN_TEST_IDLE;
 static bool s_needs_prime;
@@ -68,6 +70,7 @@ PROBER_DEBUG_RAMFUNC
 void arm_jtag_forget(void)
 {
     s_generation = 0U;
+    s_sample_owner = 0U;
     s_ap = UINT32_MAX;
     s_mem_extra_idle = 0U;
     s_raw_tap = JTAG_TAP_RUN_TEST_IDLE;
@@ -131,6 +134,14 @@ static bool instruction(unsigned ir)
         return true;
     /* All the other TAPs receive the all-ones BYPASS instruction. */
     const uint64_t bits = ~(UINT64_C(0xf) << s_ir_tdo_offset) | ((uint64_t)ir << s_ir_tdo_offset);
+#ifdef PROBEX_JTAG_IR4
+    if (s_ir_bits == 4U && !s_bypass_taps && PROBEX_SWD_MONITOR_ACTIVE()) {
+        if (!PROBEX_JTAG_IR4(ir))
+            return false;
+        s_instruction = ir;
+        return true;
+    }
+#endif
 #ifdef PROBEX_ARM_FAST_IR
     if (s_ir_bits == 9U && !s_ir_tdo_offset && (ir == ARM_JTAG_IR_APACC || ir == ARM_JTAG_IR_DPACC) &&
         probex_arm_jtag_fast_ir_available()) {
@@ -165,7 +176,11 @@ bool arm_jtag_uses_protocol_v1(void)
 
 static bool read_idcode(uint64_t *value)
 {
-    if (!instruction(ARM_JTAG_IR_IDCODE) || !scan(false, 0U, 32U + s_bypass_taps, value))
+    if (!instruction(ARM_JTAG_IR_IDCODE)) return false;
+#ifdef PROBEX_PA6_REGION_LIMIT
+    if (!s_bypass_taps && PROBEX_SWD_MONITOR_ACTIVE()) return pa6_jtag_idcode(value);
+#endif
+    if (!scan(false, 0U, 32U + s_bypass_taps, value))
         return false;
     *value = (uint32_t)(*value >> s_dr_tdo_offset);
     return true;
@@ -175,6 +190,13 @@ static bool dr_frame(unsigned request, uint32_t value, bool capture_data, uint64
 {
     if (probex_usb_protocol_reset_pending())
         return false;
+#ifdef PROBEX_PA6_REGION_LIMIT
+    if (!s_bypass_taps && PROBEX_SWD_MONITOR_ACTIVE()) {
+        if (!pa6_jtag_scan35(request, value, response)) return false;
+        if (!capture_data) *response &= 7U;
+        return true;
+    }
+#endif
     const uint64_t payload = ((uint64_t)value << 3U) | request;
     if (fast_geometry())
         return probex_arm_jtag_scan(payload, s_bypass_taps != 0U, capture_data, response);
@@ -445,12 +467,33 @@ static bool configure_ap(unsigned ap, bool increment)
         return false;
     uint32_t value = ap << 24U;
     if (!word(ARM_JTAG_IR_DPACC, ARM_JTAG_SELECT_W, &value) ||
-        !word(ARM_JTAG_IR_APACC, ARM_JTAG_CS_R, &value) || !(value & 0x40U))
+        !word(ARM_JTAG_IR_APACC, ARM_JTAG_CS_R, &value))
         return false;
+#ifdef PROBEX_AP_READY_WAIT_US
+    /* DP power ACK can precede MEM-AP DeviceEn after SWJ switching.
+     * Poll only a completed, clean CSW read. Never retry the data access. */
+    if (!(value & 0x40U)) {
+        uint32_t start = probex_pal_cycles32_now();
+        uint32_t limit = (probex_pal_cycles_hz() / 1000000U) * PROBEX_AP_READY_WAIT_US;
+        do {
+            if (probex_usb_protocol_reset_pending() || check_status() != ARM_JTAG_REPLY_OK ||
+                probex_pal_cycles32_now() - start >= limit)
+                return false;
+            probex_pal_delay_us(250U);
+            if (!word(ARM_JTAG_IR_APACC, ARM_JTAG_CS_R, &value))
+                return false;
+        } while (!(value & 0x40U));
+    }
+#else
+    if (!(value & 0x40U)) return false;
+#endif
+    if (!increment)
+        s_sample_csw = value;
     value = (value & ~0x37U) | (increment ? 0x12U : 0x02U);
     if (!word(ARM_JTAG_IR_APACC, ARM_JTAG_CS_W, &value) || check_status() != ARM_JTAG_REPLY_OK)
         return false;
     s_ap = increment ? ap : UINT32_MAX;
+    s_sample_owner = increment ? 0U : ap + 1U;
     return true;
 }
 
@@ -509,6 +552,7 @@ static bool drain(uint8_t *read, uint32_t *fault_status)
 
 static probex_status_t memory_fault(void)
 {
+    s_sample_owner = 0U;
     s_ap = UINT32_MAX;
     debug_transport_release();
     return probex_usb_protocol_reset_pending() ? PROBER_STATUS_CANCELLED : PROBER_STATUS_IO_FAULT;
@@ -622,6 +666,35 @@ static bool ap_scan(unsigned opcode, uint32_t payload, uint8_t *previous, uint32
     return true;
 }
 
+#ifdef PROBEX_PA6_REGION_LIMIT
+/* Keep SELECT and incrementing CSW across all groups. A TAR write
+ * captures the preceding DRW value. ap_scan already knows how to
+ * recover a discarded WAIT without replaying its accepted predecessor. */
+probex_status_t arm_jtag_read_regions(uint8_t ap, const pa6_region_t *runs, unsigned count,
+                                     uint8_t *data)
+{
+    const probex_status_t status = prepare_dap();
+    if (status != PROBER_STATUS_OK) return status;
+    uint32_t fault = 0;
+    if ((s_ap != ap && !configure_ap(ap, true)) || !instruction(ARM_JTAG_IR_APACC))
+        return memory_fault();
+    uint8_t *previous = NULL;
+    for (unsigned i = 0; i < count; ++i) {
+        if (!ap_scan(ARM_JTAG_TAR_W, runs[i].address, previous, &fault))
+            return recover_memory_fault(fault);
+        previous = NULL;
+        for (unsigned j = 0; j < runs[i].words; ++j) {
+            if (!ap_scan(ARM_JTAG_DRW_R, 0, previous, &fault))
+                return recover_memory_fault(fault);
+            previous = data;
+            data += 4;
+        }
+    }
+    if (!drain(previous, &fault)) return recover_memory_fault(fault);
+    return PROBER_STATUS_OK;
+}
+#endif
+
 /* The caller holds the DHCSR window in AP bank 1. A selector write is
  * issued once, even if the core needs more than one DHCSR poll. */
 probex_status_t arm_jtag_core_read(unsigned offset, uint32_t *value, const uint8_t *selector)
@@ -675,7 +748,18 @@ probex_status_t arm_jtag_sample_end(uint8_t ap)
 {
     if (!arm_jtag_active())
         return PROBER_STATUS_NOT_CONFIGURED;
-    return configure_ap(ap, true) ? PROBER_STATUS_OK : memory_fault();
+    if (s_sample_owner != ap + 1U)
+        return PROBER_STATUS_INVALID_STATE;
+    s_sample_owner = 0U;
+    /* The timer may have selected BD0. Restore the exact borrowed mode,
+     * and only cache an AP suitable for subsequent incrementing reads. */
+    uint32_t select = (uint32_t)ap << 24U;
+    uint32_t csw = s_sample_csw;
+    if (!word(ARM_JTAG_IR_DPACC, ARM_JTAG_SELECT_W, &select) ||
+        !word(ARM_JTAG_IR_APACC, ARM_JTAG_CS_W, &csw) || check_status() != ARM_JTAG_REPLY_OK)
+        return memory_fault();
+    s_ap = (s_sample_csw & 0x37U) == 0x12U ? ap : UINT32_MAX;
+    return PROBER_STATUS_OK;
 }
 
 static bool mem_burst(unsigned words, const uint8_t *write, uint8_t *read, uint32_t *fault_status)

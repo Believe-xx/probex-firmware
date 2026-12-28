@@ -167,6 +167,10 @@ static probex_status_t dispatch_control(probex_session_t *session, const tunnel_
     if (status == PROBER_STATUS_OK) {
         tunnel_reset_takeover(request);
         if (request->opcode == CONTROL_OP_HELLO) {
+#ifdef PROBEX_ENABLE_ARM_SWO
+            /* A reconnect can start a new session without a USB reset. */
+            probex_swo_reset();
+#endif
 #ifdef PROBEX_ENABLE_GPIO_TUNNEL
             tunnel_gpio_reset();
 #endif

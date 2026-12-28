@@ -205,6 +205,7 @@ static probex_status_t parse_dfp_batch(const tunnel_frame_t *request, unsigned c
                 value > (UINT32_MAX >> (32U - width)))
                 return PROBER_STATUS_INVALID_ARGUMENT;
             op->clocks = op->ignore_fault ? ARM_DAP_BATCH_MEM_RECOVERY_CLOCKS : ARM_DAP_BATCH_MEM_CLOCKS;
+            op->clocks += 3U * ARM_DAP_BATCH_TRANSFER_CLOCKS;
             if (arm_dap_tar_high_needs_clear(at[0]))
                 op->clocks += ARM_DAP_BATCH_CLEAR_TAR_CLOCKS;
             break;
@@ -259,7 +260,7 @@ static probex_status_t parse_dfp_batch(const tunnel_frame_t *request, unsigned c
                 (address & (width / 8U - 1U)) || (at[2] && value) ||
                 value > (UINT64_MAX >> (64U - width)))
                 return PROBER_STATUS_INVALID_ARGUMENT;
-            op->clocks = ARM_DAP_BATCH_EXT_MEM_CLOCKS;
+            op->clocks = ARM_DAP_BATCH_EXT_MEM_CLOCKS + 3U * ARM_DAP_BATCH_TRANSFER_CLOCKS;
             break;
         }
         default:
@@ -333,7 +334,7 @@ static probex_status_t execute_dfp_dap_op(const arm_dfp_op_t *op, bool jtag, arm
             .read = data[2] != 0U,
         };
         *value = probex_load_le64(data + 20U);
-        return arm_dap_batch_extended_mem(jtag, &request, value);
+        return arm_dap_batch_extended_mem(jtag, &request, value, &result->ack);
     }
     const bool drive = op->kind == ARM_DFP_OP_SWJ_OUT;
     const uint64_t bits = drive ? probex_load_le64(data + 1U) : 0U;
@@ -510,7 +511,7 @@ static probex_status_t handle_arm_swj_pins(const probex_session_t *session, cons
     if (!mask || (select & ~mask))
         return reply_status(reply, opcode, PROBER_STATUS_UNAVAILABLE);
 
-    const bool attached = jtag && arm_jtag_active();
+    bool attached = jtag && arm_jtag_active();
     if (probex_pin_require(jtag ? PROBEX_PIN_JTAG : PROBEX_PIN_SWD) != PROBER_STATUS_OK ||
         (debug_transport_get_status().configured && !attached))
         return reply_status(reply, opcode, PROBER_STATUS_RESOURCE_CONFLICT);
@@ -518,6 +519,16 @@ static probex_status_t handle_arm_swj_pins(const probex_session_t *session, cons
     if (status != PROBER_STATUS_OK) {
         tunnel_arm_release_swj_pins();
         return reply_status(reply, opcode, status);
+    }
+    /* Detaching releases all pins. Do it before asserting nTRST so the
+     * direct pin session can hold it until the next command or teardown. */
+    const bool tap_reset = jtag && (select & ARM_SWJ_PIN_TRST) && !(data[1] & ARM_SWJ_PIN_TRST);
+    if (attached && tap_reset) {
+        tunnel_arm_release_swj_pins();
+        if (arm_jtag_active())
+            debug_transport_release();
+        arm_jtag_forget();
+        attached = false;
     }
     if (s_swj_transport && s_swj_transport != transport)
         tunnel_arm_release_swj_pins();
@@ -534,7 +545,7 @@ static probex_status_t handle_arm_swj_pins(const probex_session_t *session, cons
     uint8_t sample = 0U;
     bool reset_changed = false;
     status = swj_pins_sample(jtag, data[1], select, reset_supported, &sample, &reset_changed);
-    if (reset_changed || (!jtag && (select & ARM_SWJ_PIN_CLOCK) != 0U))
+    if (tap_reset || reset_changed || (!jtag && (select & ARM_SWJ_PIN_CLOCK) != 0U))
         tunnel_arm_native_forget();
     s_swj_clock_high = (sample & ARM_SWJ_PIN_CLOCK) != 0U;
     const bool clock_mismatch = ((sample ^ data[1]) & select & ARM_SWJ_PIN_CLOCK) != 0U;
@@ -646,6 +657,15 @@ static probex_status_t handle_execute_dap_batch(const probex_session_t *session,
         pipeline = ops[i].kind == ARM_DFP_OP_MEM_AP && !ops[i].ignore_fault &&
                    ops[i].data[1] == 32U && ops[i].data[0] == ops[0].data[0];
     arm_dap_mem_run_t run = {0};
+#ifdef PROBEX_PA6_REGION_LIMIT
+    bool overrun = false;
+    bool same_bank = count > 1 && PROBEX_SWD_MONITOR_ACTIVE() &&
+        (!jtag || (attached && !arm_jtag_uses_protocol_v1()));
+    for (unsigned i = 0; same_bank && i < count; ++i)
+        same_bank = ops[i].kind == ARM_DFP_OP_REG_ACCESS && !ops[i].ignore_fault &&
+            ops[i].data[0] == 3U && ops[i].data[1] == ops[0].data[1] &&
+            ((ops[i].data[2] ^ ops[0].data[2]) & 0xf0U) == 0;
+#endif
 #endif
 #ifdef PROBEX_ARM_APV2_BLOCK
     arm_dap_apv2_cache_t selection = {0};
@@ -670,6 +690,14 @@ static probex_status_t handle_execute_dap_batch(const probex_session_t *session,
         if (op->kind == ARM_DFP_OP_TARGET_SELECT || (!jtag && op->kind == ARM_DFP_OP_SWJ_OUT))
             tunnel_arm_native_forget();
 #ifdef PROBEX_ARM_MEM_PIPELINE
+#ifdef PROBEX_PA6_REGION_LIMIT
+        if (same_bank) {
+            uint32_t word = 0;
+            status = arm_dap_read_selected(jtag, op->data[1], op->data[2], completed == 0,
+                                             &overrun, &word, &receipt.ack);
+            value = word;
+        } else
+#endif
         if (pipeline) {
             const uint8_t *data = op->data;
             uint32_t word = probex_load_le32(data + 8U);
@@ -699,7 +727,7 @@ static probex_status_t handle_execute_dap_batch(const probex_session_t *session,
 #ifdef PROBEX_ARM_MEM_PIPELINE
     if (run.active) {
         const probex_status_t cleanup = arm_dap_mem_run_end(&run);
-        if (cleanup != PROBER_STATUS_OK)
+        if (status == PROBER_STATUS_OK)
             status = cleanup;
     }
 #endif
@@ -1304,6 +1332,25 @@ close_batch:
     return status;
 }
 
+#ifdef PROBEX_ENABLE_ARM_SWO
+static probex_status_t handle_swo(const probex_session_t *session, const tunnel_frame_t *request,
+                                  tunnel_reply_t *reply)
+{
+    if (request->body_length != 5U)
+        return reply_status(reply, ARM_OP_SWO, PROBER_STATUS_LENGTH_MISMATCH);
+    const uint8_t op = request->body[0];
+    /* Only START acquires pins. Always allow cleanup with a matching ID. */
+    if (op == SWO_START && (arm_jtag_selected() || probex_pin_require(PROBEX_PIN_SWD) != PROBER_STATUS_OK))
+        return reply_status(reply, ARM_OP_SWO, PROBER_STATUS_RESOURCE_CONFLICT);
+
+    reply_status(reply, ARM_OP_SWO, PROBER_STATUS_OK);
+    const probex_status_t status = probex_swo_command(op, probex_load_le32(request->body + 1U),
+        reply->body, tunnel_response_limit(session), &reply->body_length);
+    reply->status = (uint8_t)status;
+    return status;
+}
+#endif
+
 probex_status_t tunnel_arm_handle(probex_session_t *session, const tunnel_frame_t *request, tunnel_reply_t *reply)
 {
     const uint8_t opcode = request->opcode;
@@ -1332,18 +1379,8 @@ probex_status_t tunnel_arm_handle(probex_session_t *session, const tunnel_frame_
         return tunnel_arm_native_handle(session, request, reply);
 #endif
 #ifdef PROBEX_ENABLE_ARM_SWO
-    case ARM_OP_SWO: {
-        if (request->body_length!=5U)
-            return reply_status(reply,opcode,PROBER_STATUS_LENGTH_MISMATCH);
-        const uint8_t op=request->body[0];
-        if (op!=SWO_CAPS && (arm_jtag_selected() || probex_pin_require(PROBEX_PIN_SWD)!=PROBER_STATUS_OK))
-            return reply_status(reply,opcode,PROBER_STATUS_RESOURCE_CONFLICT);
-        reply_status(reply,opcode,PROBER_STATUS_OK);
-        probex_status_t rc=probex_swo_command(op,probex_load_le32(request->body+1),reply->body,
-                                               tunnel_response_limit(session),&reply->body_length);
-        reply->status=(uint8_t)rc;
-        return rc;
-    }
+    case ARM_OP_SWO:
+        return handle_swo(session, request, reply);
 #endif
     case ARM_OP_PROBE_SWD:
     case ARM_OP_TRANSFER_SWD:

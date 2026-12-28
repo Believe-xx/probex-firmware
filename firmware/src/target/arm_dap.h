@@ -34,7 +34,7 @@ typedef struct arm_dap_batch_result {
 /** One exclusive, request-local ADIv6 window. Close even after a failed open. */
 typedef struct {
     uint32_t saved_csw;
-    bool jtag, overrun, restore, long_address;
+    bool jtag, overrun, restore, long_address, failed;
 } arm_dap_apv2_window_t;
 
 /* Local to a single batch. asize == 0 invalidates both SELECT registers. */
@@ -50,7 +50,7 @@ probex_status_t arm_dap_apv2_memory(uint32_t hz, bool jtag, uint64_t base, uint6
 probex_status_t arm_dap_apv2_open(arm_dap_apv2_window_t *window, bool jtag, uint64_t base);
 /** Aligned, incrementing APv2 SWD block read. Owns SELECT and CSW for this request. */
 probex_status_t arm_dap_apv2_read(uint32_t hz, uint64_t base, uint32_t address, unsigned words, uint8_t *data);
-probex_status_t arm_dap_apv2_word(const arm_dap_apv2_window_t *window, uint32_t address,
+probex_status_t arm_dap_apv2_word(arm_dap_apv2_window_t *window, uint32_t address,
                                   uint32_t *value, bool write);
 probex_status_t arm_dap_apv2_close(arm_dap_apv2_window_t *window);
 
@@ -100,6 +100,11 @@ probex_status_t arm_dap_batch_word(uint8_t request, uint32_t *value, uint8_t *ac
  */
 probex_status_t arm_dap_batch_register(bool jtag, uint8_t flags, uint8_t ap, uint8_t address,
                                       uint32_t *value, bool ignore_fault, arm_dap_batch_result_t *result);
+#if PROBEX_PA6_FAST_GPIO
+/* Only for a homogeneous, non-recoverable AP read run in one DFP command. */
+probex_status_t arm_dap_read_selected(bool jtag, uint8_t ap, uint8_t address, bool first,
+                                       bool *overrun, uint32_t *value, uint8_t *ack);
+#endif
 /** Select an SWD multidrop target and read its identity.
  * @param[in] targetsel TARGETSEL value to send on the open SWD link.
  * @param[in] wake Whether to issue the multidrop wake sequence before selection.
@@ -126,7 +131,8 @@ probex_status_t arm_dap_batch_apv2_cached(bool jtag, bool read, uint64_t address
  * @param[in,out] value Write payload or read destination, sized to the requested access width.
  * @return ProbeX status for setup, transfer, and completion checks.
  */
-probex_status_t arm_dap_batch_extended_mem(bool jtag, const arm_dap_extended_mem_t *request, uint64_t *value);
+probex_status_t arm_dap_batch_extended_mem(bool jtag, const arm_dap_extended_mem_t *request,
+                                           uint64_t *value, uint8_t *failed_ack);
 bool arm_dap_tar_high_needs_clear(uint8_t ap);
 probex_status_t arm_dap_prepare_legacy_tar_high(bool jtag, uint8_t ap);
 #ifdef PROBEX_ARM_MEM_PIPELINE
@@ -136,6 +142,7 @@ typedef struct {
     bool active;
     bool jtag;
     bool swd_overrun;
+    bool restore;
     bool tar_valid;
 } arm_dap_mem_run_t;
 probex_status_t arm_dap_mem_run_begin(arm_dap_mem_run_t *run, bool jtag, uint8_t ap);

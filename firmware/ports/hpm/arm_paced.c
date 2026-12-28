@@ -497,8 +497,7 @@ static void finish_capture(probex_status_t status)
         probex_hpm_cdc_dma_set_polled(false);
 #endif
     probex_hpm_set_sampling_irq_active(false);
-    const bool stopping = (s_capture.jtag || s_capture.apv2) && status == PROBER_STATUS_CANCELLED &&
-                          !link_reset_pending();
+    const bool stopping = status == PROBER_STATUS_CANCELLED && !link_reset_pending();
     if (s_capture.fixed) {
 #ifdef PROBEX_HSLINK_WCH
         if (s_capture.timer_word) {
@@ -507,22 +506,21 @@ static void finish_capture(probex_status_t status)
 #endif
         }
 #endif
-        /* Stop the timer before draining the final posted read.
-         * Cancellation must also restore SELECT and CSW for the next use. */
-        if ((status == PROBER_STATUS_OK || stopping) && s_capture.pending != NULL) {
-            const probex_status_t drained = arm_dap_sample_flush(s_capture.pending);
-            if (drained != PROBER_STATUS_OK)
-                status = drained;
-        }
-        /* A failed timed packet may leave SWDIO in turnaround. Release
-         * the transport without issuing a new AP request in that case. */
-#ifdef PROBEX_HSLINK_WCH
-        if (!s_capture.timer_word || status == PROBER_STATUS_OK || (stopping && status == PROBER_STATUS_CANCELLED))
-#endif
-        {
-            const probex_status_t cleanup = end_posted_capture();
-            if (cleanup != PROBER_STATUS_OK && (status == PROBER_STATUS_OK || stopping))
+        /* Timer deadlines and host STOP can leave one valid posted read
+         * on either link. Drain before touching SELECT. Never issue cleanup
+         * traffic on a reset or a failed timed exchange. */
+        if (!link_reset_pending() && probex_board_voltage_matched_for_debug() &&
+            (status == PROBER_STATUS_OK || stopping || status == PROBER_STATUS_TIMEOUT ||
+             status == PROBER_STATUS_OVERFLOW)) {
+            probex_status_t cleanup = PROBER_STATUS_OK;
+            if (s_capture.pending != NULL)
+                cleanup = arm_dap_sample_flush(s_capture.pending);
+            if (cleanup == PROBER_STATUS_OK)
+                cleanup = end_posted_capture();
+            if (cleanup != PROBER_STATUS_OK)
                 status = cleanup;
+        } else if (status == PROBER_STATUS_OK || stopping) {
+            status = link_reset_pending() ? PROBER_STATUS_CANCELLED : PROBER_STATUS_SAFETY_INTERLOCK;
         }
     }
     if (s_capture.jtag && status != PROBER_STATUS_OK && !(stopping && status == PROBER_STATUS_CANCELLED))
@@ -1043,7 +1041,7 @@ static probex_status_t prepare_capture(const probex_session_t *session, const tu
         /* Complete the CSW/TAR writes without issuing an unrequested read. */
         status = arm_dap_sample_flush(unused);
         if (status != PROBER_STATUS_OK) {
-            (void)end_posted_capture();
+            arm_dap_close_batch();
             return status;
         }
     }

@@ -397,7 +397,7 @@ if [[ -d "${CHERRYUSB_DIR}" ]]; then
         src/core/probex_memory.c src/usb/probex_vendor_tx_slots.c tests/probex_vendor_tx_slots_test.c -o "${WORK}/probex_vendor_tx_slots_test"
     "${WORK}/probex_vendor_tx_slots_test"
     gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
-        -DPROBEX_ENABLE_ARM=0 -DPROBEX_ENABLE_CJTAG=0 -DPROBEX_ENABLE_WCH=0 -DPROBEX_ENABLE_GPIO_TUNNEL=1 \
+        -DPROBEX_ENABLE_ARM=0 -DPROBEX_ENABLE_CJTAG=0 -DPROBEX_ENABLE_WCH=0 -DPROBEX_ENABLE_GPIO_TUNNEL=1 -DPROBEX_ENABLE_ARM_SWO=1 \
         -DPROBEX_JTAG_SBA_WRITE_CONTINUATION=1 -DPROBEX_JTAG_SBA_READ_CONTINUATION=1 \
         -DPROBEX_USB_PORT_CONFIG_HEADER=\"probex_usb_port_config.h\" \
         "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" -I "${WORK}" "${USB_INCS[@]}" \
