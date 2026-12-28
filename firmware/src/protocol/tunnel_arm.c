@@ -48,6 +48,9 @@
 #define ARM_DFP_CAP_MEM_AP        0x10U
 #define ARM_DFP_CAP_SWD_DIAG      0x20U
 #define ARM_DFP_REQUEST_DIAG      0x80U
+#define ARM_DFP_REQUEST_RECOVERY  0xc0U
+#define ARM_DFP_CAP_SWD_RECOVERY  0x0400U
+#define ARM_DFP_BATCH_EXIT        14U
 #define ARM_DFP_CAP_JTAG_IDLE     0x20U
 #define ARM_DFP_CAP_REG_ACCESS    0x40U
 #define ARM_DFP_CAP_IGNORE_FAULT  0x80U
@@ -123,7 +126,7 @@ static probex_status_t handle_get_dfp_caps(const probex_session_t *session, cons
     const bool gpio = probex_board_debug_gpio_available();
     const uint16_t swd = board->swd_max_clock_hz
         ? ARM_DFP_CAP_SWJ_OUT | ARM_DFP_CAP_SWD_IN | ARM_DFP_CAP_DAP | ARM_DFP_CAP_TARGET_SELECT |
-            ARM_DFP_CAP_SWD_APV2_READ | ARM_DFP_CAP_SWD_DIAG |
+            ARM_DFP_CAP_SWD_APV2_READ | ARM_DFP_CAP_SWD_DIAG | ARM_DFP_CAP_SWD_RECOVERY |
             (gpio ? ARM_DFP_CAP_SWJ_PINS : 0U) | logical : 0U;
     const uint16_t jtag = board->arm_jtag_max_clock_hz && gpio
         ? ARM_DFP_CAP_SWJ_OUT | ARM_DFP_CAP_JTAG | ARM_DFP_CAP_JTAG_IDLE | ARM_DFP_CAP_JTAG_CHAIN |
@@ -589,7 +592,8 @@ static probex_status_t handle_execute_dap_batch(const probex_session_t *session,
     const uint32_t hz = probex_load_le32(request->body);
     const uint8_t transport = request->body[4];
     const unsigned count = probex_load_le16(request->body + 6U);
-    const bool diagnose = transport == ARM_DFP_TRANSPORT_SWD && request->body[5] == ARM_DFP_REQUEST_DIAG;
+    const bool recovery = transport == ARM_DFP_TRANSPORT_SWD && request->body[5] == ARM_DFP_REQUEST_RECOVERY;
+    const bool diagnose = recovery || (transport == ARM_DFP_TRANSPORT_SWD && request->body[5] == ARM_DFP_REQUEST_DIAG);
     if ((!diagnose && request->body[5] != 0U) || count == 0U || count > ARM_DFP_BATCH_MAX_OPS)
         return reply_status(reply, opcode, PROBER_STATUS_INVALID_ARGUMENT);
     const bool jtag = transport == ARM_DFP_TRANSPORT_JTAG;
@@ -660,7 +664,7 @@ static probex_status_t handle_execute_dap_batch(const probex_session_t *session,
 #endif
     for (; completed < count; ++completed) {
         if (diagnose)
-            diag = (arm_dap_diag_t){.version = 1U, .abort_status = UINT8_MAX, .restore_status = UINT8_MAX};
+            diag = (arm_dap_diag_t){.version = recovery ? 2U : 1U, .abort_status = UINT8_MAX, .restore_status = UINT8_MAX};
         ack = 0U;
         status = dfp_wire_safety();
         if (status != PROBER_STATUS_OK)
@@ -708,8 +712,14 @@ static probex_status_t handle_execute_dap_batch(const probex_session_t *session,
 #ifdef PROBEX_ARM_MEM_PIPELINE
     if (run.active) {
         /* Do not attribute timeout cleanup to an unissued operation. */
-        if (status != PROBER_STATUS_OK)
-            run.diag = NULL;
+        if (status != PROBER_STATUS_OK) {
+            run.diag = recovery ? &diag : NULL;
+            if (run.diag) {
+                diag.stage = ARM_DFP_BATCH_EXIT;
+                diag.status = status;
+                diag.retries = UINT8_MAX;
+            }
+        }
         const probex_status_t cleanup = arm_dap_mem_run_end(&run);
         if (status == PROBER_STATUS_OK)
             status = cleanup;

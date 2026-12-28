@@ -174,6 +174,10 @@ static probex_status_t abort_pending_ap(uint8_t flags, arm_dap_diag_t *diag)
     if (diag && diag->abort_status == UINT8_MAX) {
         diag->abort_status = status;
         diag->abort_ack = ack;
+    } else if (diag && diag->version == 2U) {
+        /* The first abort released the AP for CSW restoration. A WAIT
+         * during restoration has a separate, terminal abort outcome. */
+        diag->abort_ack |= status == PROBER_STATUS_OK ? 0xc0U : 0x80U;
     }
     return status;
 }
