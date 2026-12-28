@@ -54,6 +54,7 @@ static const mem_step_t *s_mem_steps;
 static unsigned s_mem_steps_count;
 static unsigned s_mem_step;
 static unsigned s_mem_failure;
+static unsigned s_cleanup_failure;
 static uint8_t s_mem_failure_ack;
 static bool s_mem_failure_valid;
 static const swd_phase_t *s_swd_phases;
@@ -82,6 +83,7 @@ static void reset_wire(void)
     s_mem_steps_count = 0U;
     s_mem_step = 0U;
     s_mem_failure = UINT32_MAX;
+    s_cleanup_failure = UINT32_MAX;
     s_mem_failure_ack = 2U;
     s_mem_failure_valid = true;
     s_swd_phases = NULL;
@@ -234,7 +236,7 @@ static bool test_mem_exchange(uint8_t request, uint32_t *data)
         *data = step->value;
     else
         assert(*data == step->value);
-    return index != s_mem_failure;
+    return index != s_mem_failure && index != s_cleanup_failure;
 }
 
 probex_status_t arm_jtag_batch_word(uint8_t request, uint32_t *data, bool *target_fault)
@@ -373,11 +375,23 @@ static void check_new_wire_operations(void)
     assert(probex_load_le64(s_reply.body + 12U) == 0x6eU);
 
     reset_wire();
-    set_mem_steps(k_read8, 16U);
+    mem_step_t wait8[15];
+    memcpy(wait8, k_read8, 11U * sizeof(*wait8));
+    wait8[11] = (mem_step_t){0U, 0x1fU};
+    memcpy(wait8 + 12U, k_read8 + 13U, 3U * sizeof(*wait8));
+    set_mem_steps(wait8, 15U);
     s_mem_failure = 10U;
     assert(run(k_swd_mem, sizeof(k_swd_mem), 256U) == PROBER_STATUS_BUSY);
     check_prefix(0U, 0U, 0U);
-    assert(s_mem_step == 11U);
+    assert(s_mem_step == 15U);
+
+    /* No AP write after a failed abort, even if abort itself returns WAIT. */
+    reset_wire();
+    set_mem_steps(wait8, 12U);
+    s_mem_failure = 10U;
+    s_cleanup_failure = 11U;
+    assert(run(k_swd_mem, sizeof(k_swd_mem), 256U) == PROBER_STATUS_BUSY);
+    assert(s_mem_step == 12U);
 
     uint8_t write16[sizeof(k_swd_mem)];
     memcpy(write16, k_swd_mem, sizeof(write16));
@@ -438,6 +452,18 @@ static void check_logical_access_and_fault_recovery(void)
     check_prefix(2U, UINT16_MAX, 0U);
     assert(s_mem_step == 6U && probex_load_le32(s_reply.body + 8U) == 1U);
     assert(probex_load_le64(s_reply.body + 12U) == 0x02880000U);
+
+    /* A parked AP blocks the following core unless RDBUFF WAIT is
+     * terminated before the next SELECT. No CSW was captured yet. */
+    const mem_step_t parked[] = {
+        {8U, 0x050000f0U}, {6U, 1U}, {31U, 0U}, {30U, 0U}, {16U, 0x1fU},
+    };
+    reset_wire();
+    set_mem_steps(parked, 5U);
+    s_mem_failure = 3U;
+    assert(run(registers, sizeof(registers), 256U) == PROBER_STATUS_BUSY);
+    check_prefix(0U, 0U, 2U);
+    assert(s_mem_step == 5U);
 
     static const mem_step_t k_swd_fault[] = {
         {8U, 0x050000f0U}, {6U, 1U}, {31U, 0U}, {16U, 0x1eU}, {2U, 0x2ba01477U},
@@ -500,11 +526,14 @@ static void check_logical_access_and_fault_recovery(void)
     assert(s_mem_step == 15U && probex_load_le32(s_reply.body + 8U) == 0x0804U);
 
     reset_wire();
-    set_mem_steps(k_mem_restore, 15U);
+    mem_step_t wait_restore[15];
+    memcpy(wait_restore, k_mem_restore, sizeof(wait_restore));
+    wait_restore[11].value = 0x1fU;
+    set_mem_steps(wait_restore, 15U);
     s_mem_failure = 10U;
     assert(run(k_mem_fault, sizeof(k_mem_fault), 256U) == PROBER_STATUS_BUSY);
     check_prefix(0U, 0U, 0U);
-    assert(s_mem_step == 11U);
+    assert(s_mem_step == 15U);
 
     reset_wire();
     registers[4] = 3U;
@@ -635,11 +664,15 @@ static void check_apv2_and_native_doubleword(void)
 
     reset_wire();
     native64[7].value = 6U;
-    set_mem_steps(native64, 27U);
+    mem_step_t wait64[25];
+    memcpy(wait64, native64, 21U * sizeof(*wait64));
+    wait64[21] = (mem_step_t){0U, 0x1fU};
+    memcpy(wait64 + 22U, native64 + 24U, 3U * sizeof(*wait64));
+    set_mem_steps(wait64, 25U);
     s_mem_failure = 20U; /* The second DRW did not complete. TAR high was set. */
     assert(run(memory, sizeof(memory), 256U) == PROBER_STATUS_BUSY);
     check_prefix(0U, 0U, 2U);
-    assert(s_mem_step == 21U && arm_dap_tar_high_needs_clear(7U));
+    assert(s_mem_step == 25U && arm_dap_tar_high_needs_clear(7U));
 
     static const uint8_t k_legacy_write[] = {
         0x40U, 0x42U, 0x0fU, 0U, 3U, 0U, 1U, 0U,
@@ -696,6 +729,35 @@ static void check_apv2_and_native_doubleword(void)
     assert(run(memory, sizeof(memory), 256U) == PROBER_STATUS_OK);
     check_prefix(1U, UINT16_MAX, 0U);
     assert(s_mem_step == 31U && probex_load_le64(s_reply.body + 12U) == UINT64_C(0x0123456789abcdef));
+
+    /* A WAIT draining an APv2 read must not replay either DRW. */
+    mem_step_t wait_v2[30];
+    memcpy(wait_v2, mem_ap_v2, 26U * sizeof(*wait_v2));
+    wait_v2[26] = (mem_step_t){0U, 0x1fU};
+    memcpy(wait_v2 + 27U, mem_ap_v2 + 28U, 3U * sizeof(*wait_v2));
+    reset_wire();
+    set_mem_steps(wait_v2, 30U);
+    s_mem_failure = 25U;
+    assert(run(memory, sizeof(memory), 256U) == PROBER_STATUS_BUSY);
+    check_prefix(0U, 0U, 2U);
+    assert(s_mem_step == 30U);
+
+    /* A failed APv2 window must reject further reads. A confirmed abort
+     * permits a single CSW restore, not a replay of the data write. */
+    const mem_step_t window_wait[] = {
+        {5U, 0x20000000U}, {13U, 0x12345678U}, {14U, 0U},
+        {0U, 0x1fU}, {1U, 0xc2000052U}, {14U, 0U}, {6U, 0U},
+    };
+    reset_wire();
+    set_mem_steps(window_wait, 7U);
+    assert(probex_swd_start_sequence(1000000U));
+    s_mem_failure = 2U;
+    arm_dap_apv2_window_t window = {.saved_csw = 0xc2000052U, .restore = true};
+    uint32_t word = 0x12345678U;
+    assert(arm_dap_apv2_word(&window, 0x20000000U, &word, true) == PROBER_STATUS_BUSY);
+    assert(arm_dap_apv2_word(&window, 0x20000000U, &word, false) == PROBER_STATUS_INVALID_STATE);
+    assert(arm_dap_apv2_close(&window) == PROBER_STATUS_OK && s_mem_step == 7U);
+    probex_swd_stop();
 
     /* An already selected native width needs no CSW writes. The final
      * TAR high clear must still retire before the DP status read. */

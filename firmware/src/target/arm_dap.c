@@ -24,6 +24,7 @@
 #define DP_STICKY_ERRORS 0xb2U
 #define DP_KNOWN_TARGET_ERRORS 0x30U
 #define DP_CTRL_SETTINGS 0x55ffff0dU
+#define DP_ABORT_DAPABORT 0x01U
 #define DP_ABORT_CLEAR_STICKY 0x1eU
 #define DAP_ACK_OK 1U
 #define DAP_ACK_WAIT 2U
@@ -98,6 +99,7 @@ probex_status_t arm_dap_batch_word(uint8_t request, uint32_t *value, uint8_t *ac
 typedef struct batch_access {
     bool jtag;
     bool confirmed_fault;
+    bool wait_aborted;
     bool swd_timing_known;
     bool swd_overrun;
     uint8_t ack;
@@ -129,6 +131,19 @@ static bool batch_word(batch_access_t *access, uint8_t request, uint32_t *value)
     } else {
         const uint8_t flags = request | (access->swd_overrun ? SWD_REQ_ORUNDETECT : 0U);
         access->status = batch_swd_word(flags, value, &access->ack, &access->confirmed_fault);
+        /* A terminal WAIT may leave an AP operation pending across SELECT.
+         * Only terminate managed AP traffic, never raw scripts or JTAG.
+         * Keep the failed receipt and never replay the original request. */
+        if (access->status == PROBER_STATUS_BUSY && access->ack == DAP_ACK_WAIT &&
+            ((request & 1U) || request == DP_RDBUFF_R)) {
+            uint32_t abort = DP_ABORT_DAPABORT | DP_ABORT_CLEAR_STICKY;
+            uint8_t ack;
+            const uint8_t dp = DP_ABORT_W | (flags & SWD_REQ_ORUNDETECT);
+            const probex_status_t status = batch_swd_word(dp, &abort, &ack, NULL);
+            access->wait_aborted = status == PROBER_STATUS_OK;
+            if (!access->wait_aborted)
+                access->status = status;
+        }
     }
     return access->status == PROBER_STATUS_OK;
 }
@@ -177,9 +192,21 @@ static bool batch_restore_csw(batch_access_t *access, uint32_t csw)
     return batch_write(access, AP_CSW_W, csw) && batch_complete_ap(access, &unused);
 }
 
+/* Only a confirmed abort allows another AP access. Use a separate receipt
+ * so a failed cleanup cannot turn the original operation into a success. */
+static probex_status_t batch_wait_restore(const batch_access_t *access, uint32_t csw)
+{
+    batch_access_t cleanup = *access;
+    if (!batch_restore_csw(&cleanup, csw) || !batch_check_status(&cleanup))
+        return cleanup.status;
+    return access->status;
+}
+
 static probex_status_t batch_fault(batch_access_t *access, bool ignore_fault, bool restore_csw,
                                   uint32_t csw, arm_dap_batch_result_t *result)
 {
+    if (restore_csw && access->wait_aborted)
+        return batch_wait_restore(access, csw);
     if (!ignore_fault || !access->confirmed_fault || (!access->jtag && !access->swd_timing_known))
         return access->status;
 
@@ -253,6 +280,8 @@ probex_status_t arm_dap_mem_run_begin(arm_dap_mem_run_t *run, bool jtag, uint8_t
         !batch_word(&access, AP_CSW_R, &selected) || !batch_complete_ap(&access, &selected) ||
         !batch_check_status(&access)) {
         run->active = false;
+        if (run->restore && access.wait_aborted)
+            return batch_wait_restore(&access, run->csw);
         return access.status;
     }
     return (selected & 0x77U) == 0x42U ? PROBER_STATUS_OK : PROBER_STATUS_UNAVAILABLE;
@@ -274,6 +303,8 @@ probex_status_t arm_dap_mem_run_word(arm_dap_mem_run_t *run, uint32_t address, b
         !batch_word(&access, read ? AP_DRW_R : AP_DRW_W, value) ||
         !batch_complete_ap(&access, value) || !batch_check_status(&access)) {
         run->active = false;
+        if (run->restore && access.wait_aborted)
+            return batch_wait_restore(&access, run->csw);
         return access.status;
     }
     run->tar = address;
@@ -484,15 +515,19 @@ static probex_status_t apv2_open(arm_dap_apv2_window_t *window, bool jtag, uint6
     if ((csw & mask) != mode) {
         if (!batch_write(&access, AP_CSW_W, (csw & ~mask) | mode) ||
             !batch_word(&access, AP_CSW_R, &csw) || !batch_complete_ap(&access, &csw) ||
-            !batch_check_status(&access))
+            !batch_check_status(&access)) {
+            if (access.wait_aborted)
+                return batch_wait_restore(&access, window->saved_csw);
             return access.status;
+        }
         window->restore = true;
         if (!(csw & 0x40U) || (csw & mask) != mode)
             return PROBER_STATUS_UNAVAILABLE;
     }
     if ((cfg & AP_CFG_LONG_ADDRESS) && !batch_write(&access, AP_TAR_HIGH_W, 0U)) {
+        const bool restore = window->restore && access.wait_aborted;
         window->restore = false;
-        return access.status;
+        return restore ? batch_wait_restore(&access, window->saved_csw) : access.status;
     }
     return PROBER_STATUS_OK;
 }
@@ -515,8 +550,9 @@ probex_status_t arm_dap_apv2_word(arm_dap_apv2_window_t *window, uint32_t addres
         /* Do not let core-register cleanup issue more AP writes after a
          * failed transfer. SELECT or a posted completion may be uncertain. */
         window->failed = true;
+        const bool restore = window->restore && access.wait_aborted;
         window->restore = false;
-        return access.status;
+        return restore ? batch_wait_restore(&access, window->saved_csw) : access.status;
     }
     if (!write)
         *value = data;
@@ -539,6 +575,8 @@ probex_status_t arm_dap_batch_extended_mem(bool jtag, const arm_dap_extended_mem
 {
     batch_access_t access = {.jtag = jtag};
     *failed_ack = 0U;
+    bool restore_on_wait = false;
+    uint32_t saved_csw = 0U;
     uint32_t control_select;
     uint32_t ap_id = 0U;
     uint32_t cfg = 0U;
@@ -554,7 +592,6 @@ probex_status_t arm_dap_batch_extended_mem(bool jtag, const arm_dap_extended_mem
         (wide && !(cfg & AP_CFG_LARGE_DATA)) || (upper && !long_address))
         return PROBER_STATUS_UNAVAILABLE;
 
-    uint32_t saved_csw = 0U;
     uint32_t selected_csw = 0U;
     const unsigned size = wide ? 3U : request->width == 32U ? 2U : request->width == 16U ? 1U : 0U;
     const uint32_t csw_mask = 0xf37U;
@@ -566,6 +603,7 @@ probex_status_t arm_dap_batch_extended_mem(bool jtag, const arm_dap_extended_mem
         return PROBER_STATUS_UNAVAILABLE;
     const bool changed = (saved_csw & csw_mask) != size;
     selected_csw = saved_csw;
+    restore_on_wait = changed;
     if (changed && (!batch_write(&access, AP_CSW_W, (saved_csw & ~csw_mask) | size) ||
         !batch_word(&access, AP_CSW_R, &selected_csw) || !batch_complete_ap(&access, &selected_csw) ||
         !batch_check_status(&access)))
@@ -587,6 +625,7 @@ probex_status_t arm_dap_batch_extended_mem(bool jtag, const arm_dap_extended_mem
             goto failed;
         }
     }
+    restore_on_wait = false; /* Do not repeat a failed teardown write. */
     /* A trailing TAR high write also needs a drain when CSW was unchanged. */
     uint32_t unused = 0U;
     if ((changed && !batch_restore_csw(&access, saved_csw)) ||
@@ -606,6 +645,8 @@ failed:
     /* Preserve the failing transfer's ACK, never a previous successful
      * word or a synthetic OK on an unsupported configuration. */
     *failed_ack = access.ack;
+    if (restore_on_wait && access.wait_aborted)
+        return batch_wait_restore(&access, saved_csw);
     return access.status;
 }
 
