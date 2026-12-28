@@ -51,7 +51,7 @@ These measurements use reference hardware and report USB payload throughput. Res
 | **ProbeX OB** (`HPM5100EVKRevB`) | RISC-V JTAG / cJTAG, UART | Onboard probe, TinyUF2 |
 | **akaLink Lite** | All six transports, nRESET, UART | UART shares TDI/TDO pins, TinyUF2 |
 | [**Raspberry Pi Pico 2 (RP2350)**](firmware/ports/rp2350/README.md) | Arm SWD / JTAG, RISC-V JTAG / cJTAG, WCH SDI / RVSWD | Fixed 3.3 V, nRESET, UART0, USB Full Speed · BOOTSEL, standalone UF2 |
-| [**MCU-Link Base PA6 (dual-core LPC55S69)**](firmware/ports/lpc55s69/README.md) | Arm SWD / JTAG, RISC-V JTAG, Raw JTAG, WCH SDI / RVSWD | VTref level shifting, nRESET, UART, USB HS · J3 ISP, BIN / HEX (offline tests only) |
+| [**MCU-Link Base PA6 (dual-core LPC55S69)**](firmware/ports/lpc55s69/README.md) | Arm SWD / JTAG, RISC-V JTAG / cJTAG (OScan1), Raw JTAG | VTref level shifting, nRESET, UART, USB HS · J3 ISP, BIN / HEX / UF2 (OScan1 tested offline) |
 | [**AGM AG32 (`AG32VF303` / `VF407` / `VH407`)**](firmware/ports/ag32/README.md) | Arm SWD / JTAG, RISC-V JTAG, WCH SDI / RVSWD | Fixed 3.3 V, nRESET, UART0, I2C0, USB Full Speed · 2K-LUT on-chip FPGA (or 0-LUT GPIO fallback), `L100` / `L48` / `Q32` single-file `.bin` |
 
 ## Turn a Pico 2 into a debug probe

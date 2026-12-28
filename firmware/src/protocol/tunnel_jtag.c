@@ -259,8 +259,8 @@ static probex_status_t handle_sequence(const tunnel_frame_t *request, tunnel_rep
     }
     sequence_count = request->body[0];
 #ifdef PROBEX_JTAG_DIRECT_SEQUENCE
-    /* Consume validated TDI records in place at every supported rate. */
-    const bool packed = false;
+    /* Only the four-wire backend consumes constant-TMS records directly. */
+    const bool packed = request->tunnel_id == PROBER_TUNNEL_CJTAG;
 #else
     const debug_transport_status_t transport = debug_transport_get_status();
     const bool packed = transport.type != DEBUG_TRANSPORT_JTAG_GPIO || transport.clock_hz >= 1000000U;

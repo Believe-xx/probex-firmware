@@ -44,5 +44,5 @@ static inline __attribute__((always_inline)) unsigned pa6_parity32(uint32_t valu
 
 void lpc55_init(void);
 bool pa6_vcom_enabled(void);
-void pa6_wch_forget(void);
+void pa6_cjtag_forget(void);
 bool pa6_swo_mux(bool enable);

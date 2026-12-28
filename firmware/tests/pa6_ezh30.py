@@ -220,6 +220,6 @@ def check_30mhz(build, probe):
         getattr(p, name + "_test")()
         assert p.ezh.bursts and p.ezh.sample_ages == {4}
     for speed in (2, 1):
-        for options in ({}, {"apv2": True}, {"wch": True}):
+        for options in ({}, {"apv2": True}, {"cjtag": True}):
             probe(build, revision=1).usb_test(speed, **options)
     print("PASS  1B 150 MHz profile and 30 MHz model, HS/FS and protocol regressions")

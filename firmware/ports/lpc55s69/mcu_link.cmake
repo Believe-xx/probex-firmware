@@ -82,10 +82,10 @@ if(PROBEX_PA6_EZH_30 OR PROBEX_PA6_FAST_GPIO)
 elseif(PROBEX_PA6_EZH_50)
     set(probex_build_jtag_max_hz 50000000)
 endif()
-set(probex_build_cjtag_max_hz 0)
+set(probex_build_cjtag_max_hz 4000000)
 configure_file(cmake/probex_build_info.h.in generated/probex_build_info.h @ONLY)
 
-set(port_sources boards/mcu_link_pa6/board_profile.c boards/mcu_link_pa6/wire.c boards/mcu_link_pa6/wch.c
+set(port_sources boards/mcu_link_pa6/board_profile.c boards/mcu_link_pa6/wire.c boards/mcu_link_pa6/cjtag.c
     ports/lpc55s69/pal.c ports/lpc55s69/cdc.c ports/lpc55s69/swo.c ports/lpc55s69/usb_dc.c
     ports/lpc55s69/dual_core.c ports/lpc55s69/debug_client.c)
 if(PROBEX_PA6_EZH)
@@ -98,6 +98,7 @@ set_source_files_properties(${port_sources} PROPERTIES COMPILE_OPTIONS "-Wall;-W
 # Replace the single-core scheduler. Only protocol and target code sees the
 # CPU1 client API. CherryUSB, the endpoint queues and the UART stay on CPU0.
 list(FILTER PROBEX_CORE_C_SOURCES EXCLUDE REGEX "/src/main[.]c$")
+list(FILTER PROBEX_CORE_C_SOURCES EXCLUDE REGEX "/src/(protocol/tunnel_wch[.]c|target/wch_)")
 set_property(SOURCE src/usb/probex_usb_rx_queue.c src/usb/probex_usb.c
     src/protocol/tunnel_jtag.c src/usb/probex_vendor_tx_slots.c src/protocol/tunnel_frame.c src/protocol/tunnel_dispatch.c
     APPEND PROPERTY COMPILE_DEFINITIONS PA6_USB_RAM)
@@ -130,9 +131,7 @@ target_compile_definitions(probex PRIVATE CPU_LPC55S69JBD64_cm33_core0 __START=m
     PROBEX_PA6_EZH_30=$<BOOL:${PROBEX_PA6_EZH_30}>
     PROBEX_PA6_EZH_50=$<BOOL:${PROBEX_PA6_EZH_50}>
     PROBEX_PA6_EZH_FAST=$<BOOL:${PROBEX_PA6_EZH_FAST}>
-    NDEBUG PROBEX_ENABLE_CJTAG=0 PROBEX_ENABLE_WCH=1 PROBEX_USE_SCAN_OVERLAY=0
-    # Reuse the packed short-frame and batch API. PA6 uses CPU1 GPIO for WCH.
-    PROBEX_WCH_PIO=1 PROBEX_WCH_PA6=1 PROBEX_WCH_SDI_NATIVE_CLOCK=1
+    NDEBUG PROBEX_ENABLE_CJTAG=1 PROBEX_ENABLE_WCH=0 PROBEX_ENABLE_RISCV=1 PROBEX_USE_SCAN_OVERLAY=0
     PROBEX_ENABLE_ARM_NATIVE_DEBUG=1 PROBEX_ENABLE_RV32_NATIVE_DEBUG=1
     PROBEX_ARM_MEM_PIPELINE=1 PROBEX_ARM_APV2_BLOCK=1 PROBEX_ARM_FAST_IR=1 PROBEX_JTAG_DIRECT_SEQUENCE=1
     PROBEX_JTAG_UNALIGNED_BURST=1 PROBEX_JTAG_UNALIGNED_WRITE_BURST=1

@@ -56,7 +56,6 @@ cmake -S firmware -B "$b" -G Ninja -DPROBEX_PORT=lpc55s69 \
 cmake --build "$b"
 py="$deps/venv/bin/python"
 "$py" firmware/tests/mcu_link_pa6_test.py "$b"
-"$py" firmware/tests/pa6_wch_timing.py "$b"
 "$py" firmware/tests/pa6_ezh50.py "$b" "$b/bursts.bin"
 cc -DPROBEX_PA6_EZH_50=1 -std=c11 -I"$lib/include" firmware/tests/pa6_ezh_reference.c \
     "$lib/src/bunny_build.c" "$lib/src/bunny_build__instr.c" \

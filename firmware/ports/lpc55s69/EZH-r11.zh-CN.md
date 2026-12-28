@@ -62,6 +62,5 @@ cmake -S firmware -B "$build" -G Ninja \
     -DPROBEX_CHERRYUSB_DIR="$deps/CherryUSB"
 cmake --build "$build"
 "$deps/venv/bin/python" firmware/tests/mcu_link_pa6_test.py "$build"
-"$deps/venv/bin/python" firmware/tests/pa6_wch_timing.py "$build"
 "$deps/venv/bin/python" firmware/tests/pa6_ezh_compare.py firmware/dist/mcu-link-pa6-r10-ezh "$build"
 ```

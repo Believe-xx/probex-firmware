@@ -4,6 +4,7 @@
 #include "fsl_iocon.h"
 #include "arm_jtag.h"
 #include "jtag_gpio.h"
+#include "cjtag_gpio.h"
 #include "debug_transport_stream.h"
 #include "probex_pal.h"
 #include "probex_watchdog.h"
@@ -253,7 +254,7 @@ void probex_board_debug_pins_release(void)
     GPIO->CLR[0] = PA6_BIT(PA6_CLK);
     GPIO->DIRCLR[0] = PA6_SCAN_MASK;
     GPIO->CLR[0] = PA6_BIT(PA6_DIO_TX);
-    pa6_wch_forget();
+    pa6_cjtag_forget();
 }
 
 void probex_board_debug_pins_emergency_disable(void)
@@ -273,7 +274,8 @@ bool probex_swo_held(void) { return swo_held; }
 bool pa6_swo_mux(bool enable)
 {
     uint32_t irq = probex_pal_irq_lock();
-    bool ok = !enable || ((active == OFF || active == SWD) && !probex_usb_protocol_reset_pending());
+    bool ok = !enable || ((active == OFF || active == SWD) && !cjtag_gpio_is_acquired() &&
+                          !probex_usb_protocol_reset_pending());
     if (ok) {
         unsigned func = enable ? IOCON_FUNC1 : IOCON_FUNC0;
 #if PROBEX_PA6_EZH

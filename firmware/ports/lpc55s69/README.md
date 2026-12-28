@@ -57,12 +57,12 @@
 
 ## 功能与限制
 
-- 两颗 Cortex-M33 默认共用 100 MHz 系统时钟。快速 GPIO、EZH 30 和 EZH 50 在 1B 版芯片上切换至 150 MHz，其他芯片版本保持 100 MHz。外部晶振 16 MHz。CPU0 负责 USB 和串口，CPU1 运行调试引擎。支持 Arm SWD、Arm JTAG-DP、RISC-V 四线 JTAG、Raw JTAG、WCH 单线 SDI、双线 RVSWD 短帧和目标 nRESET。
+- 两颗 Cortex-M33 默认共用 100 MHz 系统时钟。快速 GPIO、EZH 30 和 EZH 50 在 1B 版芯片上切换至 150 MHz，其他芯片版本保持 100 MHz。外部晶振 16 MHz。CPU0 负责 USB 和串口，CPU1 运行调试引擎。支持 Arm SWD、Arm JTAG-DP、RISC-V 四线 JTAG、双线 cJTAG（OScan1）、Raw JTAG和目标 nRESET。
 - 默认构建的 SWD 和 JTAG 可选 100 kHz、500 kHz、1 MHz 三档。快速 GPIO 在 1B 上开放 100 kHz 至 30 MHz 共 18 档。EZH Fast、EZH 30 和 EZH 50 另开放 2、4 MHz 请求档，后两者在 1B 上分别增加 30 和 50 MHz 实验档。默认 GPIO 版以 CTIMER0 逐边沿计时，快速 GPIO 版在 150 MHz 下使用 SRAMX 汇编内核，EZH 常规档用引擎的 heartbeat 计数器。档位是时钟上限，指令、总线和字段交接开销会拉长周期。首次验证建议选 100 kHz。时钟请求值仍需仪器确认。
 - J1 使用 USB1 HS 控制器和 CherryUSB。固件自带 IP3511 设备驱动，支持高速和全速、WinUSB 描述符、ProbeX Bulk 和 CDC ACM。设备名为 `ProbeX MCU-Link PA6`，序列号前缀为 `PXML-`，板型 ID 为 `18`。沿用仓库的原型 VID/PID `34B7:8003`，仅供开发验证。对外发布前应配置获授权的 USB 标识。
 - J7 使用 FLEXCOMM0 USART，默认 115200 8N1。主机需置 DTR。支持 7/8 位、无/奇/偶校验、1/2 个停止位。请求范围为 300 至 3000000 baud，具体取决于 SDK 能否配置对应分频。无硬件流控。
-- J6-6 支持 [SWO NRZ 8N1](SWO.zh-CN.md)，FLEXCOMM3 RX 配合 DMA0 通道 8，标称上限 9.6 Mbps。可与 SWD、J7 VCOM 并用。JTAG、WCH 需先释放 SWO。
-- 本版未实现 cJTAG、RVSWD 长帧、外设隧道、软件跳转 ISP 或 SCT 触发的通用 DMA 扫描。板上电平转换跟随 VTref，固件没有电压测量、欠压联锁或目标供电功能。
+- J6-6 支持 [SWO NRZ 8N1](SWO.zh-CN.md)，FLEXCOMM3 RX 配合 DMA0 通道 8，标称上限 9.6 Mbps。可与 SWD、J7 VCOM 并用。JTAG、cJTAG 需先释放 SWO。
+- 本版禁用 WCH SDI 和 RVSWD。未实现外设隧道、软件跳转 ISP 或 SCT 触发的通用 DMA 扫描。板上电平转换跟随 VTref，固件没有电压测量、欠压联锁或目标供电功能。
 
 ## 双核执行和故障恢复
 
@@ -71,9 +71,9 @@
 | 资源 | 运行时归属 |
 |---|---|
 | J1、J7、LED1 | CPU0 运行 CherryUSB、USB1 和 FLEXCOMM0 中断、端点和串口队列，处理主机收发和统计快照 |
-| ProbeX 协议与调试 | CPU1 解析请求，管理会话、目标状态和应答，执行 Arm SWD / JTAG-DP、RISC-V DMI、Raw JTAG、nRESET、采样与 RTT |
+| ProbeX 协议与调试 | CPU1 解析请求，管理会话、目标状态和应答，执行 Arm SWD / JTAG-DP、RISC-V JTAG / cJTAG DMI、Raw JTAG、nRESET、采样与 RTT |
 | J6-6 SWO | CPU1 管理 P0_3 复用，CPU0 运行 FC3、DMA0 完成中断与 32 KiB 接收环 |
-| J6 调试 GPIO | GPIO 版由 CPU1 在 SRAM 中执行位循环。EZH 版的 SWD 和 JTAG 由 CPU1 提交扫描，EZH-B 直连 P0_0 至 P0_3，采集 SWO 时 P0_3 归 FC3。所有版本的 WCH 时序均由 CPU1 使用 GPIO 执行。USB 和串口中断只进 CPU0。CPU1 只启用用于启动握手和紧急停机的 MAILBOX 外设中断 |
+| J6 调试 GPIO | GPIO 版由 CPU1 在 SRAM 中执行位循环。EZH 版的 SWD 和 JTAG 由 CPU1 提交扫描，EZH-B 直连 P0_0 至 P0_3，采集 SWO 时 P0_3 归 FC3。所有版本的 OScan1 均由 CPU1 使用 GPIO 执行。USB 和串口中断只进 CPU0。CPU1 只启用用于启动握手和紧急停机的 MAILBOX 外设中断 |
 | CTIMER0 | 以 MAIN_CLK 计数，预分频为 0。两核只读同一 32 位计数值，分别扩展为 64 位。P0_0 仍为 GPIO，不输出 MAT0。SCT0 留给后续 DMA 验证 |
 
 CPU1 缺少 DSP 和 FPU，因此整个镜像按 `-mcpu=cortex-m33+nodsp -mfloat-abi=soft` 构建。启动顺序参考 [NXP AN12358 第 2 页](https://www.nxp.com/docs/en/application-note/AN12358.pdf#page=2) 和 [SDK 的辅助核启动代码](https://github.com/nxp-mcuxpresso/mcux-sdk/blob/MCUX_2.16.000/devices/LPC55S69/mcuxpresso/boot_multicore_slave.c)。[SDK 邮箱定义](https://github.com/nxp-mcuxpresso/mcux-sdk/blob/MCUX_2.16.000/drivers/mailbox/fsl_mailbox.h#L39-L46) 中 LPC55S69 的 `kMAILBOX_CM33_Core1` 对应索引 0。
@@ -251,26 +251,14 @@ r4 的 P0_0 至 P0_3 均为 `SLEW=0`。标准输出脚上升时间为 1.2 至 11
 
 `tests/pa6_apv2.py` 通过全速和高速 USB 模型核对请求、回复、方向、每个线上位及 JTAG 提交次数。测试包含 1 至 3 个 TAP、三档时钟设置（EZH Fast 增加 2、4 MHz）、跨 1 KiB 和 4 GiB、TAR 高字回读不符、WAIT、FAULT、粘滞错误及写入中途的 USB 复位。8,180 字节载荷下，已覆盖读 2,042 字、20 字节头写 2,040 字、24 字节头写 2,039 字。仍需在真实 ADIv6 目标上确认。
 
-## r10 的 WCH SDI 和 RVSWD
+## RISC-V cJTAG（OScan1）
 
-各镜像共用 `boards/mcu_link_pa6/wch.c`。CPU1 在 SRAM 中用 GPIO 和 CTIMER0 实现收发。U4 的方向脚 P0_28 保持 GPIO 复用，其 FUNC15 到 EZH 的具体映射尚未证实。WCH 会话开始前会停止 EZH 并恢复 GPIO 复用。CPU0 继续处理 USB 与串口。J5 禁用调试时两种链路都不公布，也不能启用。
+单 TAP，使用与 Pico 2 相同的长激活序列。J6-1 接目标 VTref，J6-3 或 5 接地，J6-4 接 TCKC，J6-2 接双向 TMSC。只用两线时不要接 TDI、TDO。四线 JTAG 的频率和驱动路径保持独立。
 
-| 接口 | J6 接线 | 固件档位 |
-|---|---|---|
-| SDI 单线 | 2 接 SWIO，1 接目标 VTref，3 或 5 共地。只用 SDI 时不接 4 | 参考时钟 100、500 kHz 和 1、2、4、5、8 MHz，8 MHz 为实验档 |
-| RVSWD 双线 | 同上，另将 4 接目标 SWCLK | 100、500 kHz 和 1 MHz，仅短帧 |
-
-**SWIO 上拉**　[PA6 原理图第 4 页](https://community.nxp.com/pwmxy87654/attachments/pwmxy87654/other/14308/1/MCU-LINK-SCH.pdf#page=4) 上的 R12 为 100 kΩ，接 U4 的 VCCB。它只提供弱上拉。目标须自供电，线缆尽量短。若目标侧没有合适的 SWIO 上拉，须按目标 I/O 电压、允许的拉低电流和实际电容选值。不能把探针的 3.3 V 直接当作其他电压目标的上拉电源。U3 始终向外驱动 J6-4，仅在目标对应引脚可接收时连接。
-
-**SDI**　P0_2 的输出锁存器只写低电平，换向期间切为输入，使用 LPC55S69 的 Repeater 保持上一次电平。每次接管前确认总线已高。使能 [U4](https://assets.nexperia.com/documents/data-sheet/74LVC_LVCH1T45.pdf) 后至少等 10 个计时器周期，检查 P0_28 才使能 P0_2。U4 是推挽转换器，接管时可能短暂驱动已有的空闲高电平。发送低脉冲结束后释放，由目标侧上拉回高。禁止在目标回复期间主动补高。
-
-令 T 为 SDI 参考周期。接口复位低脉冲约 512T，释放后约 3T 检查回高，等到 36T 再继续。普通帧 41 槽，旁路帧 33 槽。计时器目标为短低 1.125T、长低 7T、读位 5T 采样，另有指令和 GPIO 开销。8 MHz 档使用 2T = 25 个计时器周期计算，复位后的回高检查和读采样分别提前至约 1T 和 4T。若目标持续拉低，约 64T 超时。目标有独立时基，降低参考频率可能错过读零窗口。
-
-**RVSWD**　短帧共 52 位加 1 个收尾时钟，7 位地址和读写标志带偶校验，数据最高位在前并单独校验。会话期间 P0_2 使用保持模式，避免切为输入后被内部上拉提前拉高。一次 GPIO 清零同时释放 U4 并拉低时钟。常规回复在高相约 3/4 处采样，已识别的 V407VET6 窄响应路径保持约 1/8。默认检查尾部状态，只有识别到有效双模式 CPBR 签名后才接受全高状态位。只在初始附接时尝试另一种读换向时刻。部分目标尾部电平与 ACK 无固定对应关系，兼容范围见验证记录。
-
-**主机接口**　沿用 `Control 0x20` 枚举，`0x21` 选择类型 5 或 6，`0x22` 查询，`0x23` 释放。WCH Direct 隧道仅在 SDI 会话中开放。两种接口均接入 RISC-V DMI 和 RV32 调试公共层。固定寄存器批量访问用 `0x40`（SDI）或 `0x3F`（RVSWD）。SDI 旁路读写分别在附接时验证，未通过时用完整帧。RVSWD 逐帧检查，DATA0 / DATA1 有效性由 ABSTRACTCS 确认。BUSY 期间只轮询 ABSTRACTCS，不能重放已发出的数据写入。
-
-**离线验证范围**　[WCH 资料与时序验证记录](WCH-validation.zh-CN.md) 列出了外部实测来源、CH32V003 的 CPBR、目标型号限制和 R12 上拉风险。`tests/pa6_wch.py` 在实际 BIN 上检查 USB、帧、切换、批处理、错误和复位。`tests/pa6_wch_timing.py` 改变 CPU1 外设访问开销，另用固定 800 ns 的目标回复核对采样。在 GPIO、EZH 两版中，所有档位均待实测。
+- 控制命令 `0x21` 选择类型 2。可请求 100、200、500 kHz 和 1、2、4 MHz。这些是 TCKC 上限。换向、计时器访问和软件开销会降低实际速率。每个逻辑位依次发送反相 TDI、TMS，再释放 U4 接收 TDO，共三个物理时钟。
+- CPU1 在 SRAM 中执行位循环、41 位 DMI 和 SBA 批处理。切换 U4 前先将 P0_2 设为输入，切换后核对 P0_28。USB 中断释放引脚后，未完成的请求不能重新使能输出。
+- `tests/pa6_cjtag.py` 由主测试调用，覆盖长激活、两次转义、六档 DMI、SBA 忙应答、Raw、Sequence、零位扫描与取消。离线测试无法确认目标是否接受激活，实机需核对 IDCODE、DTMCS 和数据。
+- 当前 PA6 不编入 WCH 驱动和 Direct 隧道。类型 5 和 6 的能力记录保留编号并标记为不可用。原有 [WCH 时序记录](WCH-validation.zh-CN.md) 仅适用于历史固件。
 
 ## 默认 GPIO 实现与后续 DMA 方案
 
@@ -310,7 +298,6 @@ python3 -m venv "$deps/venv"
 "$deps/venv/bin/python" -m pip install unicorn==2.1.4
 "$deps/venv/bin/python" firmware/tests/mcu_link_pa6_test.py firmware/build/mcu-link-pa6
 "$deps/venv/bin/python" firmware/tests/pa6_swo_test.py firmware/build/mcu-link-pa6
-"$deps/venv/bin/python" firmware/tests/pa6_wch_timing.py firmware/build/mcu-link-pa6
 "$deps/venv/bin/python" firmware/tests/pa6_gpio_timing.py firmware/build/mcu-link-pa6
 PROBEX_CHERRYUSB_DIR="$deps/CherryUSB" bash firmware/scripts/check_portability.sh
 ```
@@ -325,7 +312,6 @@ cmake -S firmware -B firmware/build/mcu-link-pa6-ezh -G Ninja \
     -DPROBEX_CHERRYUSB_DIR="$deps/CherryUSB"
 cmake --build firmware/build/mcu-link-pa6-ezh
 "$deps/venv/bin/python" firmware/tests/mcu_link_pa6_test.py firmware/build/mcu-link-pa6-ezh
-"$deps/venv/bin/python" firmware/tests/pa6_wch_timing.py firmware/build/mcu-link-pa6-ezh
 ```
 
 测试脚本根据 ELF 符号自动启用 `tests/pa6_ezh.py`。各构建目录内文件同名。分发包按构建设置分开。`ezh-fast` 同时开启 `PROBEX_PA6_EZH` 与 `PROBEX_PA6_EZH_FAST`。`ezh50` 需在单独目录开启 `PROBEX_PA6_EZH` 与 `PROBEX_PA6_EZH_50`，见 [r12 复现步骤](EZH-50.zh-CN.md#复现)。详见 [r11 复现步骤](EZH-r11.zh-CN.md)。

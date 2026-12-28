@@ -119,7 +119,7 @@ def functional(build):
     p.cmd(2, p.sid + 1, 3)
     assert not p.call("probex_wire_arm_jtag_start", 1000000)
     assert not p.call("probex_board_debug_pins_acquire", 1000000)
-    for transport in (1, 5, 6):
+    for transport in (1, 2):
         p.control(0x21, pack("<II", transport, 1000000), 0, 7)
         assert p.word(PAD) & 15 == 1
     p.feed(b"X")

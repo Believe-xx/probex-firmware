@@ -99,6 +99,7 @@ static probex_board_info_t info = {
     .vtref_max_mv = 5000,
     .target_reset_supported = true,
     .dmi_41_variable_idle = true,
+    .cjtag_dmi_41_variable_idle = true,
     .swd_burst_irq_safe = true,
     .arm_mem_burst_all_rates = true,
     .arm_core_banked_reads = true,
@@ -163,7 +164,8 @@ void probex_board_init(void)
         info.swd_max_clock_hz = info.arm_jtag_max_clock_hz = info.jtag_max_clock_hz = 4000000U;
     }
 #endif
-    info.wch_transports_supported = debug_enabled;
+    info.cjtag_supported = debug_enabled;
+    info.cjtag_max_clock_hz = debug_enabled ? PROBER_FIRMWARE_CJTAG_MAX_HZ : 0;
     if (!debug_enabled) {
         info.target_reset_supported = false;
         info.swd_max_clock_hz = info.arm_jtag_max_clock_hz = info.jtag_max_clock_hz = 0;

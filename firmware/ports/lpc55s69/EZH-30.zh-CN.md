@@ -96,7 +96,7 @@ cmake -S firmware -B "$b" -G Ninja -DPROBEX_PORT=lpc55s69 \
     -DMCUX_SDK_DIR="$deps/mcux-sdk" -DCMSIS_DIR="$deps/CMSIS_6" \
     -DPROBEX_CHERRYUSB_DIR="$deps/CherryUSB"
 cmake --build "$b"
-for test in mcu_link_pa6_test pa6_swo_test pa6_wch_timing pa6_uf2_test; do
+for test in mcu_link_pa6_test pa6_swo_test pa6_uf2_test; do
     python3 "firmware/tests/$test.py" "$b" || exit 1
 done
 ```

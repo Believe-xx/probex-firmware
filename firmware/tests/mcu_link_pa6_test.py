@@ -1587,7 +1587,7 @@ class Probe:
         hz = self.burst_hz if self.burst else 1000000
         assert self.control(0x21, struct.pack("<II", 1, hz))[0] == 1
         info = self.control(1, tunnel=2)
-        assert not info[4] & 8 and info[24:] == bytes(16)  # no raw cJTAG
+        assert info[4] & 8 and struct.unpack_from("<4I", info, 24) == (0x17, 0, 0, 0x8a0)
         # Mixed constant-TMS runs, omitted capture, 13-bit tail and 64-bit record.
         self.trace = []
         self.samples = [8] * (5 + 13 + 64)
@@ -1721,7 +1721,7 @@ class Probe:
         assert self.control(1, hello)[:2] == b"\2\0"
         print("PASS  CLEAR_FEATURE on busy vendor IN parks debug and nRESET in CPU1 IRQ")
 
-    def usb_test(self, speed, disabled=False, apv2=False, wch=False):
+    def usb_test(self, speed, disabled=False, apv2=False, cjtag=False):
         self.speed = speed
         mps = 512 if speed == 2 else 64
         assert self.word(PHY_RX) & ENVADJ == 2
@@ -1747,7 +1747,7 @@ class Probe:
         self.transfer(1)
         self.poll()
         assert self.call("probex_usb_is_configured")
-        if not (wch or apv2 or disabled):
+        if not (cjtag or apv2 or disabled):
             self.usb_halt_test()
         hello = struct.pack("<BBBH", 2, 2, 0, 8180)
         assert self.control(1, hello)[:5] == b"\2\0\0\xf4\x1f"
@@ -1757,8 +1757,7 @@ class Probe:
             assert all(transports[i+5:i+28] == bytes(23) for i in range(0, 144, 24))
             assert self.control(0x2a) == b"\1" + bytes(11)
             assert self.control(10, b"\x02", 3)[:4] == bytes([2, 16, 0, 0])
-            assert self.call("probex_wch_sdi_start", 100000) == 13
-            assert self.call("probex_wch_rvswd_start", 100000, 0) == 13
+            assert not self.call("cjtag_gpio_acquire", 100000)
             assert not self.call("probex_swd_start", 100000)
             assert not self.call("probex_board_debug_pins_acquire", 100000)
             assert not self.call("probex_board_target_reset", 1, BUF)
@@ -1767,9 +1766,9 @@ class Probe:
             assert not self.cpu.mem_read(self.sym["opened"], 1)[0]
             print("PASS  J4/J5 disable UART, debug, nRESET and transport reporting")
             return
-        assert [transports[i+5] for i in range(0, 144, 24)] == [1, 0, 1, 1, 1, 1]
-        for kind in (1, 3, 4, 6):
-            fast = self.fast and kind != 6
+        assert [transports[i+5] for i in range(0, 144, 24)] == [1, 1, 1, 1, 0, 0]
+        for kind in (1, 3, 4):
+            fast = self.fast
             expected = (4000000, 0x17) if fast else (1000000, 3)
             high = (30000000, 0x40000017, 0) if self.burst_hz == 30000000 else (50000000, 0x17, 1 << 18)
             cap = high if self.burst and fast else (*expected, 0)
@@ -1777,11 +1776,17 @@ class Probe:
             if self.gpio_fast and self.burst and fast:
                 cap, sub = (30000000, 0x4214977f, 0), 0x8a0
             assert struct.unpack_from("<5I", transports, 8 + (kind-1)*24) == (*cap, 0, sub)
-        assert struct.unpack_from("<5I", transports, 8 + 4*24) == (8000000, 0x137, 0, 0, 0x820)
-        assert self.control(0x2a)[1:3] == bytes([12, 0x31])
-        if wch:
-            from pa6_wch import check_wch
-            check_wch(self)
+        assert struct.unpack_from("<5I", transports, 32) == (4000000, 0x17, 0, 0, 0x8a0)
+        assert self.control(0x2a)[1:3] == bytes([12, 3])
+        assert list(self.control(2)[1::3]) == [0, 1, 2, 3, 5]
+        if cjtag:
+            for kind in (5, 6):
+                pos = 4 + 24*(kind-1)
+                assert transports[pos:pos+24] == bytes([kind]) + bytes(23)
+                self.control(0x21, struct.pack("<II", kind, 100000), status=13)
+            self.control(1, tunnel=4, status=13)
+            from pa6_cjtag import check_cjtag
+            check_cjtag(self)
             return
         if apv2:
             from pa6_apv2 import check_apv2
@@ -1996,5 +2001,5 @@ if __name__ == "__main__":
     for speed in (2, 1):
         Probe(build).usb_test(speed)
         Probe(build).usb_test(speed, apv2=True)
-        Probe(build).usb_test(speed, wch=True)
+        Probe(build).usb_test(speed, cjtag=True)
     Probe(build, debug=False, vcom=False).usb_test(2, disabled=True)
