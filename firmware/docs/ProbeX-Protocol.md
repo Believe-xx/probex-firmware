@@ -366,7 +366,7 @@ On **akaLink Lite** (profile 6), J103 pin 1 supplies the SN74LVC1T45 B side dire
 
 Callable immediately after `HELLO` without attaching to a target. Bit `kind - 1` in `cortex_m_links` / `rv32_links` maps to transport `kind` (e.g., `bit 0`=RISC-V JTAG, `bit 1`=cJTAG, `bit 2`=Arm SWD, `bit 3`=Arm JTAG, `bit 4`=WCH SDI, `bit 5`=WCH RVSWD).
 
-- **`cortex_m_actions`**: `bits 1–11` correspond to `Arm 0x0E` actions `1–11`. Bit 12 advertises the APv2 extensions in Section 7.4.
+- **`cortex_m_actions`**: `bits 1–11` correspond to `Arm 0x0E` actions `1–11`. Bit 12 advertises the APv2 extensions in Section 7.4. See Section 7.4 for bits 14–16.
 - **`rv32_actions`**: `bits 0–6` correspond to `RISC-V 0x3A` actions `0–6`; `bits 7–11` correspond to base RISC-V opcodes `0x07` (hart status), `0x08` (halt), `0x09` (resume), `0x0A` (step), `0x0C` (wait stop). Bits 12–15 advertise STOP_SNAPSHOT (0x3C), WAIT_STOP_SNAPSHOT (0x3E), DM_READV (0x3B) and DM_WALK (0x3D), respectively. Only available JTAG, cJTAG and direct DM links qualify. Older firmware may omit these bits. Check the attached interface before using fused commands.
 
 ---
@@ -766,7 +766,7 @@ An empty request returns `version:u8(1), max_ops:u8(16), reserved:u16(0), swd_fl
 | `6` | Full DP/AP access (`kind 6`) | `14` | 32-item read-only `CORE_REGISTER_BATCH` (`0x09`) |
 | `7` | Recoverable per-item target fault (`0x80` flag) | `15` | SWD APv2 block read / JTAG banked WAIT |
 
-**APv2 block transfers**. Bit 15 of the empty query’s `swd_flags` still permits a 20-byte SWD `MEM_READ` request. To discover additional support, send one byte `0x02` to `0x0A`. Supporting builds such as MCU-Link PA6 r7 return `version=2` and little-endian `block_flags:u16` at offset 2 in place of the reserved field. Other fields retain their meanings. Bits 0 and 1 advertise SWD reads and writes, bits 2 and 3 advertise JTAG reads and writes, and bit 4 permits the extra target address word. On `LENGTH_MISMATCH`, use the empty query. For unsupported operations select `kind 9` before starting the transfer.
+**APv2 block transfers**. Bit 15 of the empty query’s `swd_flags` still permits a 20-byte SWD `MEM_READ` request. To discover additional support, send one byte `0x02` to `0x0A`. Supporting builds such as MCU-Link PA6 r7 return `version=2` and little-endian `block_flags:u16` at offset 2 in place of the reserved field. Other fields retain their meanings. Bits 0 and 1 advertise SWD reads and writes, bits 2 and 3 advertise JTAG reads and writes, and bit 4 permits the extra target address word. On `LENGTH_MISMATCH`, use the empty query. For unsupported operations select `kind 9` before starting the transfer. Portable SWD builds support bits 0 and 1. Check JTAG and wide address bits independently. A failed write can have committed a prefix. Never replay it or retry over another path.
 
 | `flags` | Header | Use |
 |---|---|---|
@@ -824,7 +824,7 @@ Runs over powered Arm SWD or attached Arm JTAG (in Run-Test/Idle) via an APv1 or
 
 #### Capability Query (`action = 0`, 1 B Request Body)
 
-Returns fixed **8 B**: `version:u8(1), tracked_cores:u8(8), tracked_points:u8(16), max_wait_ms:u8(20), actions:u32` (`actions` sets bits by action number, currently `bits 1–11`). Bit 12 advertises the APv2 extensions in Section 7.4.
+Returns fixed **8 B**: `version:u8(1), tracked_cores:u8(8), tracked_points:u8(16), max_wait_ms:u8(20), actions:u32` (`actions` sets bits by action number, baseline `bits 1–11`). Bit 12 advertises the APv2 extensions in Section 7.4. See Section 7.4 for bits 14–16.
 
 #### Transaction Request Header (16 B, Actions `1–9`) & Preflight Rules
 
@@ -856,7 +856,14 @@ Returns fixed **8 B**: `version:u8(1), tracked_cores:u8(8), tracked_points:u8(16
 
 #### Register snapshots and APv2 core operations
 
-Native Arm debug builds advertise `0x00001FFE`. Bit 12 is an extension flag. Operation 12 remains nested under action 11 and requires only bit 11.
+Native Arm debug builds advertise `0x0001DFFE`. Bit 12 is an extension flag. Operation 12 remains nested under action 11 and requires only bit 11.
+
+Negotiate individual bits. Bit 13 is reserved. APv2 block writes use only DFP v2 `block_flags`.
+
+- Bit 14. Only an execution point install with `RESOURCE_CONFLICT`, successful cleanup and `detail=0xff00` indicates a completed FPB scan with no free slot and no comparator write. A full tracking table returns `OVERFLOW`.
+- Bit 15. WAIT stops polling on the first reset or lockup. Check `S_RESET_ST` and `S_LOCKUP` in a valid DHCSR receipt even on `TIMEOUT`.
+- Bit 16. Action 16 installs execution points on a halted core. Use the 16-byte APv1 header or the 24-byte APv2 envelope with bits 11 and 12. Set `option=0`, `argument=N`, then append N halfword-aligned little-endian u32 addresses. N ranges from 1 to `tracked_points`. Reserve N consecutive tokens starting at a fresh nonzero token without wrap. Handle i is token+i starting at i=0.
+- On success the 32-byte receipt reports the installed prefix length in `detail`. Only confirmed FPB exhaustion allows short success. Other errors trigger reverse rollback and report the retained prefix length and cleanup status. If the outcome is uncertain, query action 9 using the first token on the same route. Never replay. Use individual installs on older probes.
 
 Native command 0x0E advertises APv2 core operations with action bit 11. Its 24-byte body is [11, operation, wait_ms:u16, hz:u32, token:u32, argument:u32, base:u64], little endian. Supply the active DP’s 4 KiB aligned component base below 2^52. Operations use the original token and argument rules for status (1), halt (2), resume (3), step (4), wait (5), result (9) and step with registers (10). Operation 12 reads R0–R15 and xPSR from a halted core with wait, token and argument zero. Replies identify the inner operation. Both register operations use the snapshot layout below. RESULT requires the original base and token.
 

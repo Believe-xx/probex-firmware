@@ -1177,8 +1177,71 @@ static void check_apv2_read(void)
     assert(handle_arm_dap_memory(&session, &request, &s_reply) == PROBER_STATUS_LENGTH_MISMATCH);
     request.body_length = 20U;
     request.opcode = ARM_OP_MEM_WRITE;
-    assert(handle_arm_dap_memory(&session, &request, &s_reply) == PROBER_STATUS_INVALID_ARGUMENT);
+    assert(handle_arm_dap_memory(&session, &request, &s_reply) == PROBER_STATUS_LENGTH_MISMATCH);
     assert(s_starts == 0U);
+    /* One APv2 packet, two TAR windows. Drain each write before CSW restore. */
+    mem_step_t writes[33];
+    memcpy(writes, steps, 22U * sizeof(*steps));
+    const mem_step_t payload[] = {
+        {5U, 0x3fcU}, {13U, 0x12345678U}, {14U, 0U}, {6U, 0U},
+        {5U, 0x400U}, {13U, 0x89abcdefU}, {14U, 0U}, {6U, 0U},
+    };
+    memcpy(writes + 22, payload, sizeof(payload));
+    memcpy(writes + 30, steps + 23, 3U * sizeof(*steps));
+    uint8_t tx[28];
+    memcpy(tx, body, sizeof(body));
+    tx[4] = 0xfcU;
+    probex_store_le16(tx + 8, 2U);
+    probex_store_le32(tx + 20, 0x12345678U);
+    probex_store_le32(tx + 24, 0x89abcdefU);
+    tunnel_frame_t write_request = {.body = tx, .body_length = sizeof(tx), .opcode = ARM_OP_MEM_WRITE};
+    set_mem_steps(writes, 33U);
+    assert(handle_arm_dap_memory(&session, &write_request, &s_reply) == PROBER_STATUS_OK);
+    assert(s_mem_step == 33U && !s_bus_open);
+    /* A sticky error after the first drain must suppress the next TAR. */
+    reset_wire();
+    writes[25].value = 0x20U;
+    set_mem_steps(writes, 26U);
+    assert(handle_arm_dap_memory(&session, &write_request, &s_reply) == PROBER_STATUS_IO_FAULT);
+    assert(s_mem_step == 26U && !s_bus_open && !s_reply.body_length);
+    /* No replay or second window on a failed DRW. A terminal WAIT must
+     * have a confirmed ABORT before any write back to CSW. */
+    for (unsigned mode = 0U; mode < 3U; ++mode) {
+        reset_wire();
+        mem_step_t interrupted[28];
+        memcpy(interrupted, writes, 24U * sizeof(*writes));
+        interrupted[24] = (mem_step_t){0U, 0x1fU};
+        memcpy(interrupted + 25, steps + 23, 3U * sizeof(*steps));
+        set_mem_steps(interrupted, 28U);
+        s_mem_failure = 23U;
+        if (mode == 0U) s_mem_failure_ack = 4U;
+        if (mode == 1U) s_cleanup_failure = 24U;
+        assert(handle_arm_dap_memory(&session, &write_request, &s_reply) == PROBER_STATUS_IO_FAULT);
+        assert(s_mem_step == (mode == 0U ? 24U : mode == 1U ? 25U : 28U));
+        assert(!s_bus_open && !s_reply.body_length);
+    }
+
+    /* Keep an unaligned payload in three whole DMA windows, including
+     * the 256-word middle window, with no extra SELECT or CSW setup. */
+    reset_wire();
+    mem_step_t dma[34];
+    memcpy(dma, steps, 22U * sizeof(*steps));
+    for (unsigned i = 0U; i < 3U; ++i) {
+        dma[22 + i * 3] = (mem_step_t){5U, 0x3f8U + 4U * offsets[i]};
+        dma[23 + i * 3] = (mem_step_t){14U, 0U};
+        dma[24 + i * 3] = (mem_step_t){6U, 0U};
+    }
+    memcpy(dma + 31, steps + 23, 3U * sizeof(*steps));
+    set_mem_steps(dma, 34U);
+    _Alignas(4) uint8_t packet[1061] = {0};
+    memcpy(packet + 1, body, sizeof(body));
+    write_request.body = packet + 1;
+    write_request.body_length = 1060U;
+    window_index = 0U;
+    window_data = packet + 21;
+    s_full_window = true;
+    assert(handle_arm_dap_memory(&session, &write_request, &s_reply) == PROBER_STATUS_OK);
+    assert(window_index == 3U && s_mem_step == 34U && !s_bus_open);
     request.opcode = ARM_OP_MEM_READ;
     s_full_window = true;
     window_data = s_reply.body;
@@ -1587,6 +1650,49 @@ static void check_apv2_jtag_point(const probex_session_t *session)
     body[20] = 1;
     assert(tunnel_arm_native_handle(session, &request, &s_reply) == PROBER_STATUS_OK);
     assert(s_reply.body[0] == 7 && s_reply.body_length == 32);
+    /* The first read-to-clear event must be in the receipt, without a
+     * second DHCSR read or a register capture. */
+    mem_step_t sample[sizeof(install) / sizeof(*install)];
+    memcpy(sample, install, sizeof(sample));
+    body[1] = 5;
+    body[2] = 1;
+    body[8] = 0;
+    for (unsigned event = 0U; event < 2U; ++event) {
+        const uint32_t flag = event ? 1U << 19U : 1U << 25U;
+        sample[17].value = flag;
+        reset_wire();
+        s_jtag_attached = s_jtag_v1 = true;
+        set_mem_steps(sample, 19U);
+        assert(tunnel_arm_native_handle(session, &request, &s_reply) == PROBER_STATUS_OK);
+        assert(s_reply.body[1] == PROBER_STATUS_TIMEOUT && !s_reply.body[2]);
+        assert((s_reply.body[3] & 4U) && probex_load_le32(s_reply.body + 16) == flag);
+        assert(s_mem_step == 19U);
+    }
+
+    /* One physical slot, two requested points. Reserve both tokens, keep
+     * only the installed prefix and answer RESULT without touching the AP. */
+    uint8_t group[32] = {11, 16, 0, 0, 0x40, 0x42, 0x0f, 0, 2, 0, 0, 0, 2};
+    probex_store_le64(group + 16, UINT64_C(0x100000000));
+    probex_store_le32(group + 24, 0x2000U);
+    probex_store_le32(group + 28, 0x2002U);
+    mem_step_t prefix[37];
+    memcpy(prefix, install, sizeof(install));
+    memcpy(prefix + 34, install + 22, 3 * sizeof(*install));
+    request = (tunnel_frame_t){.body = group, .body_length = sizeof(group)};
+    reset_wire();
+    s_jtag_attached = s_jtag_v1 = true;
+    set_mem_steps(prefix, 37U);
+    assert(tunnel_arm_native_handle(session, &request, &s_reply) == PROBER_STATUS_OK);
+    assert(s_reply.body[0] == 16 && !s_reply.body[1] && !s_reply.body[2]);
+    assert(probex_load_le32(s_reply.body + 28) == 1U && s_mem_step == 37U);
+    group[8] = 3;
+    assert(tunnel_arm_native_handle(session, &request, &s_reply) == PROBER_STATUS_RESOURCE_CONFLICT);
+    group[1] = 9;
+    group[8] = 2;
+    group[12] = 0;
+    request.body_length = 24;
+    assert(tunnel_arm_native_handle(session, &request, &s_reply) == PROBER_STATUS_OK);
+    assert(s_reply.body[0] == 16 && probex_load_le32(s_reply.body + 28) == 1U && s_mem_step == 37U);
     reset_wire();
 }
 
@@ -1760,6 +1866,10 @@ int main(void)
     check_write_window();
     reset_wire();
     const probex_session_t session = {.hello_complete = true, .host_max_rx_body = 256U};
+    const uint8_t v2 = 2U;
+    const tunnel_frame_t extended = {.opcode = ARM_OP_GET_DFP_CAPS, .body = &v2, .body_length = 1U};
+    assert(handle_get_dfp_caps(&session, &extended, &s_reply) == PROBER_STATUS_OK);
+    assert(s_reply.body_length == 12U && s_reply.body[0] == 2U && probex_load_le16(s_reply.body + 2U) == 3U);
     const tunnel_frame_t caps_request = {.opcode = ARM_OP_GET_DFP_CAPS};
     assert(handle_get_dfp_caps(&session, &caps_request, &s_reply) == PROBER_STATUS_OK);
     assert(s_reply.body_length == 12U && s_reply.body[0] == 1U && s_reply.body[1] == 16U);

@@ -11,6 +11,7 @@ static bool v8, pair;
 static uint32_t lower, lower_function, fail_write, fail_restore;
 static uint32_t dhcsr, dfsr, extra[13][2];
 static unsigned slots = 2U;
+static uint32_t fp_ctrl, fp_comp[2];
 static unsigned function_reads[15];
 
 uint32_t probex_pal_cycles_hz(void) { return 100000000U; }
@@ -32,7 +33,9 @@ probex_status_t arm_dap_memory(uint32_t hz, uint8_t ap, uint32_t address, unsign
     case DHCSR: reg = &dhcsr; break;
     case DFSR: reg = &dfsr; break;
     case CPUID: fixed = cpuid; break;
-    case FP_CTRL: break;
+    case FP_CTRL: reg = &fp_ctrl; break;
+    case FP_COMP0: reg = &fp_comp[0]; break;
+    case FP_COMP0 + 4U: reg = &fp_comp[1]; break;
     case DEMCR: reg = &demcr; break;
     case DWT_CTRL: fixed = slots << 28U; break;
     case DWT_COMP0: reg = &lower; break;
@@ -211,6 +214,33 @@ static void check_apv2_routes(void)
     assert(lower == 42U && lower_function == 0U && function == 0U);
 }
 
+static void check_fpb_group(uint64_t route)
+{
+    tunnel_arm_native_forget();
+    arm_native_access_t access = {.route = route, .core = &s_cores[0], .deadline = now + 10000000U};
+    access.core->dhcsr = S_HALT;
+    fp_ctrl = 0x10000021U;
+    uint8_t pcs[12] = {0, 0x20, 0, 0, 2, 0x20, 0, 0, 4, 0x20, 0, 0};
+    uint32_t n = 0U, detail = 0U;
+    fp_comp[0] = 0x4001U; /* External owner. */
+    assert(install_group(&access, 10, pcs, 3, &n) == PROBER_STATUS_OK && n == 1U);
+    assert(fp_comp[0] == 0x4001U && fp_comp[1] == 0x2001U);
+    assert(handle_point(&access, ARM_NATIVE_REMOVE, 0, 10, 0, 0, &detail) == PROBER_STATUS_OK);
+    assert(fp_comp[0] == 0x4001U && fp_comp[1] == 0U);
+
+    /* A failed second write must roll back the first, not report a full bank. */
+    fp_comp[0] = 0U;
+    access.next_fpb = 0U;
+    fail_write = FP_COMP0 + 4U;
+    n = 0U;
+    assert(install_group(&access, 20, pcs, 2, &n) == PROBER_STATUS_IO_FAULT);
+    assert(!n && !fp_comp[0] && !fp_comp[1] && !access.cleanup);
+    assert(!s_points[0].id && !s_points[1].id);
+    access.core->dhcsr = S_RESET_ST | S_HALT;
+    assert(install_group(&access, 30, pcs, 2, &n) == PROBER_STATUS_INVALID_STATE);
+    fp_ctrl = 0U;
+}
+
 int main(void)
 {
     exercise(0x410cc200U, false);
@@ -219,5 +249,7 @@ int main(void)
     exercise(0x630f1320U, true);
     check_links_and_recovery();
     check_apv2_routes();
+    check_fpb_group(0U);
+    check_fpb_group(ARM_CORE_APV2_TAG);
     return 0;
 }

@@ -52,10 +52,9 @@ typedef struct {
     uint8_t asize;
 } arm_dap_apv2_cache_t;
 
-#ifdef PROBEX_ARM_APV2_BLOCK
+/* Exactly one buffer. JTAG and wide addresses require extended block support. */
 probex_status_t arm_dap_apv2_memory(uint32_t hz, bool jtag, uint64_t base, uint64_t address,
                                     unsigned words, const uint8_t *write, uint8_t *read);
-#endif
 probex_status_t arm_dap_apv2_open(arm_dap_apv2_window_t *window, bool jtag, uint64_t base);
 /** Aligned, incrementing APv2 SWD block read. Owns SELECT and CSW for this request. */
 probex_status_t arm_dap_apv2_read(uint32_t hz, uint64_t base, uint32_t address, unsigned words, uint8_t *data);
