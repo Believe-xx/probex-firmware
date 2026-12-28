@@ -956,6 +956,7 @@ The following **12 sub-MHz steps** map in order to `freq_bitmap` `bits 101–112
 | WCH RVSWD (HSLink Pro / akaLink Lite) | 1, 2, 5, 10, 15, 20 | 8 (100 and 500 kHz below 1 MHz) |
 | SWD, Arm JTAG and four-wire JTAG (MCU-Link PA6 GPIO / EZH) | 1 | 3 including 100 and 500 kHz |
 | SWD, Arm JTAG and four-wire JTAG (MCU-Link PA6 experimental EZH Fast only) | 1, 2, 4 | 5 including 100 and 500 kHz |
+| SWD, Arm JTAG and four-wire JTAG (MCU-Link PA6 Fast GPIO, 150 MHz) | 1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 15, 18, 20, 25, 30 | 18 including 100, 200 and 500 kHz. Bit cycles round up to the next whole CPU cycle |
 | WCH SDI (MCU-Link PA6 r10, timing reference) | 1, 2, 4, 5, 8 (experimental) | 7 including 100 and 500 kHz |
 | WCH RVSWD (MCU-Link PA6 r10, short frame) | 1 | 3 including 100 and 500 kHz |
 
@@ -1038,6 +1039,6 @@ Hosts should always discover capabilities dynamically via `GET_FIRMWARE_INFO`, `
 | **HPM5E00EVK (Ethernet + USB)** | `7` | `flash_xip` | 4-wire JTAG (PLB up to 50 MHz; dual USB `PXETH-` + TCP `:7799`) | None (onboard FT2232 separate) | Fixed 3.3 V (no VTref sense/level shift) | Unsupported | SPI `0x11` (inst 0) |
 | **ESP32-C6 Wi-Fi (`probex-firmware-esp`)** | `16` | ESP-IDF | All 6 (JTAG/SWD ≤ 20 MHz, cJTAG/WCH ≤ 10 MHz; TCP `:7799`, max payload `4,092 B`) | Native USB Serial/JTAG console | Fixed 3.3 V | Unsupported | SPI `0x11` (`x1`/`x2`), private GPIO/Reset `0x80` |
 | **ProbeX Pico 2 (RP2350)** | `7` | RP2350 BOOTSEL UF2 (`PXP2-`) | All 6 + `nRESET` (PIO up to 30 MHz; USB FS; `Arm 0x10`, `RISC-V 0x3F/0x40`) | UART0 (`GP0/GP1`) | Fixed 3.3 V (no VTref sense) | Unsupported | — |
-| [**MCU-Link Base PA6**](../ports/lpc55s69/README.md) | `18` | BIN / HEX (`PXML-`) | Arm SWD / JTAG, RISC-V JTAG, Raw JTAG, WCH RVSWD (100 / 500 / 1000 kHz), WCH SDI + `nRESET` | FC0 (`P0_24/P0_25`) | VTref level shifting, no sensing | USB configuration indicator only | — |
+| [**MCU-Link Base PA6**](../ports/lpc55s69/README.md) | `18` | BIN / HEX / [optional UF2](../ports/lpc55s69/uf2/README.md) (`PXML-`) | Arm SWD / JTAG, RISC-V JTAG, Raw JTAG, WCH RVSWD (100 / 500 / 1000 kHz), WCH SDI + `nRESET` | FC0 (`P0_24/P0_25`) | VTref level shifting, no sensing | USB configuration indicator only | — |
 
 HPM5E00EVK and Pico 2 both report profile ID `7` in their respective firmware builds. Use the USB product identity and reported capabilities to distinguish them.

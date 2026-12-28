@@ -1,6 +1,27 @@
 # ProbeX · MCU-Link Base Rev PA6
 
-仅适用于 Embedded Artists 设计的 **MCU-Link Base PA6**（LPC55S69JBD64）。`r13` 默认使用 GPIO。EZH、EZH Fast 和 EZH 50 为独立实验构建。各版仅做过交叉编译和离线验证，尚未在实物上启动。刷写将替换探针原来的 NXP 固件。ProbeX 使用自己的协议，原来的 CMSIS-DAP、J-Link 和 SWO 服务不会保留。新版提供 [ProbeX SWO 采集](SWO.zh-CN.md)。
+仅适用于 Embedded Artists 设计的 **MCU-Link Base PA6**（LPC55S69JBD64）。默认构建使用普通 GPIO。快速 GPIO 版启用 `PROBEX_PA6_FAST_GPIO`，与 EZH 互斥。EZH、EZH Fast、EZH 30 和 EZH 50 为独立实验构建。独立 GPIO 版已在 PA6 上完成 USB 枚举和三档 SWD 读写。UF2 自动更新和 EZH 30 空载收发已在 PA6 上验证。刷写将替换探针原来的 NXP 固件。ProbeX 使用自己的协议，原来的 CMSIS-DAP、J-Link 和 SWO 服务不会保留。新版提供 [ProbeX SWO 采集](SWO.zh-CN.md)。
+
+[SWD 与 JTAG 区域采样和原语优化前后对照](Regions-PA6.zh-CN.md) 对应 GPIO 版 `72cdcacd`。20 MHz 档，64 B 相邻分段的帧内速率分别提高到原来的 5.29 倍和 11.98 倍。64 B sparse 实测分别为 3,702 和 7,111 组/s。
+
+此前的 [JTAG 40 拍内核、4–64 B 连续和稀疏采样及原语读写](JTAG-PA6.zh-CN.md) 对应 GPIO 版 `981f584a`。20 MHz 档双请求固定 4 B 自由采样 JTAG 31.64 万点/s，SWD 27.51 万点/s。该版连续多字和稀疏区域均由 SWD 领先。
+
+[PA6 自由采样和定周期实测](Periodic-PA6.zh-CN.md) 记录快速 GPIO 版 `fed01407` 在 MCXN947 上的 SWD 和 JTAG 结果。单地址 4 B、双请求含 USB，SWD 25 MHz 自由采样 32.59 万点/s，JTAG 20 MHz 档 19.66 万点/s。分别指定 3 µs 和 5 µs 时，帧内 P99 为 3.080 µs 和 5.033 µs。跨帧存在空隙。
+
+[CPU1 快速 GPIO 18 档实测和内存布局](GPIO-30.zh-CN.md) 使用 `-DPROBEX_PA6_FAST_GPIO=ON -DPROBEX_PA6_UF2=ON` 单独构建。1B 版 PA6 与 MCXN947 已通过 100、200、500 kHz 以及 1 至 30 MHz 常用档位 SWD 验证。30 MHz 档 4 KiB 双请求 MEM-AP 读写分别为 2.027 和 2.045 MB/s，固定 4 B 批采样含 USB 为 30.9 万点/s。该版数据保留作对照，JTAG 上板结果见上方采样报告。
+
+[EZH 30 MHz 测试版](EZH-30.zh-CN.md) 已接入 SWD 与 JTAG。仅在 LPC55S69 1B 的 150 MHz 档开放。32,708 位随机双线 Raw JTAG 扫描，单请求逐包等待的两轮万包吞吐为 20.6881 和 20.6755 Mbit/s，J6 波形和目标板通信待测。
+
+[纯 EZH 双线分相 JTAG 的相邻时隙预取](EZH-prefetch.zh-CN.md) 将 140,096 B 样本降至 105,152 B。57 个满包在原分区通过，仍有强制回零输入无法排程。仅限离线模型。
+
+[纯 EZH 查表与硬件循环切换](EZH-intervals.zh-CN.md) 使 200,432 B 双长度混排反例降到 92,956 B。默认布局仍有超预算输入，未接入固件。
+
+[纯 EZH 双线分相 JTAG 的局部寻址](EZH-local.zh-CN.md) 将原 170,096 B 的反例降至 60,672 B。仍有满包无法连续排程，仅为离线验证。
+
+
+[纯 EZH 非周期 JTAG 与 SWD 混合读写](EZH-chain.zh-CN.md) 给出 50 MHz 的条件证明和双线分相反例。仅为离线模型，未加入下方固件。
+
+[按 AN14650 更新的 EZH 固件和离线对照](EZH-AN14650.zh-CN.md) 已覆盖常规 SWD、JTAG 和 1B 实验档。满足 1,024 时钟重复条件的 Raw JTAG 可一次执行 32,708 位，其他长流仍会分段。下方按版本列出的早期结果保留作对照。
 
 [纯 EZH 批量事务与模拟性能](EZH-jobs.zh-CN.md) 覆盖 SWD / JTAG MEM-AP、APv2、DMI、SBA 和 RV32 Program Buffer。CPU1 仅提交和回收独占缓冲区。1357 个任务样例通过，另有回传延迟导致状态成功但数据错误的反例。离线原型尚未接入固件。
 
@@ -22,16 +43,22 @@
 
 [压缩位流与 DMA 双缓冲实验](EZH-packed.zh-CN.md) 在独立模型中检查了 32,708 位连续 JTAG、SWD 同向流、ACK 条件执行和延迟故障。以上离线原型均未编入固件。
 
-[r13 长扫描与 DMA 双缓冲评估](EZH-stream.zh-CN.md) 记录 1B 版的三拍实验。离线模型中，JTAG 一次最多连续 4096 位，原始 SWD 同向序列最多 64 位。**尚未实测 50 MHz，长流仍有段间停顿**。默认关闭高速实验。短扫描和电气限制见 [r12 实验记录](EZH-50.zh-CN.md)。
+[r13 长扫描与 DMA 双缓冲评估](EZH-stream.zh-CN.md) 记录 1B 版的三拍实验。当时的离线模型中，JTAG 一次最多连续 4096 位，原始 SWD 同向序列最多 64 位。**尚未实测 50 MHz，长流仍有段间停顿**。默认关闭高速实验。短扫描和电气限制见 [r12 实验记录](EZH-50.zh-CN.md)。
 
 [r11 EZH 优化与验证](EZH-r11.zh-CN.md) 记录三种移位循环、扫描合并、速度设置和同一输入下的 r10 对比。
 
 [r10 四项离线核查记录](PA6-audit-r10.zh-CN.md) 包含 USB 端点取消、CPU1 启动握手、EZH 独立汇编比对、GPIO 时序和 RVSWD 换向结果。
 
+## 自动更新
+
+见 [PA6 UF2 初装、回跳和自动更新](uf2/README.md)。启用 `PROBEX_PA6_UF2` 后，首次通过 J3 写入 `pa6-factory.bin`。后续脚本按序列号进入 UF2、提交镜像、等待应用重连并核对 CRC。未启用 UF2 时保留独立镜像布局。
+
+快速 GPIO 版将常驻代码与动态装载的换档代码放在同一段 SRAMX，链接时可能出现该段可读、可写、可执行的 RWX 提示。
+
 ## 功能与限制
 
-- 两颗 Cortex-M33 默认共用 100 MHz 系统时钟。仅 `ezh50` 在 1B 版芯片上切换至 150 MHz。外部晶振 16 MHz。CPU0 负责 USB 和串口，CPU1 运行调试引擎。支持 Arm SWD、Arm JTAG-DP、RISC-V 四线 JTAG、Raw JTAG、WCH 单线 SDI、双线 RVSWD 短帧和目标 nRESET。
-- SWD 和 JTAG 可选 100 kHz、500 kHz、1 MHz 三档。`ezh-fast` 和 `ezh50` 另开放 2、4 MHz 两个未实测的请求档。`ezh50` 在 1B 上增加 50 MHz 实验档。GPIO 版以 CTIMER0 逐边沿计时，EZH 常规档用引擎的 heartbeat 计数器。档位是时钟上限，指令、总线和字段交接开销会拉长周期。首次验证建议选 100 kHz。没有实测速率或吞吐量数据。
+- 两颗 Cortex-M33 默认共用 100 MHz 系统时钟。快速 GPIO、EZH 30 和 EZH 50 在 1B 版芯片上切换至 150 MHz，其他芯片版本保持 100 MHz。外部晶振 16 MHz。CPU0 负责 USB 和串口，CPU1 运行调试引擎。支持 Arm SWD、Arm JTAG-DP、RISC-V 四线 JTAG、Raw JTAG、WCH 单线 SDI、双线 RVSWD 短帧和目标 nRESET。
+- 默认构建的 SWD 和 JTAG 可选 100 kHz、500 kHz、1 MHz 三档。快速 GPIO 在 1B 上开放 100 kHz 至 30 MHz 共 18 档。EZH Fast、EZH 30 和 EZH 50 另开放 2、4 MHz 请求档，后两者在 1B 上分别增加 30 和 50 MHz 实验档。默认 GPIO 版以 CTIMER0 逐边沿计时，快速 GPIO 版在 150 MHz 下使用 SRAMX 汇编内核，EZH 常规档用引擎的 heartbeat 计数器。档位是时钟上限，指令、总线和字段交接开销会拉长周期。首次验证建议选 100 kHz。时钟请求值仍需仪器确认。
 - J1 使用 USB1 HS 控制器和 CherryUSB。固件自带 IP3511 设备驱动，支持高速和全速、WinUSB 描述符、ProbeX Bulk 和 CDC ACM。设备名为 `ProbeX MCU-Link PA6`，序列号前缀为 `PXML-`，板型 ID 为 `18`。沿用仓库的原型 VID/PID `34B7:8003`，仅供开发验证。对外发布前应配置获授权的 USB 标识。
 - J7 使用 FLEXCOMM0 USART，默认 115200 8N1。主机需置 DTR。支持 7/8 位、无/奇/偶校验、1/2 个停止位。请求范围为 300 至 3000000 baud，具体取决于 SDK 能否配置对应分频。无硬件流控。
 - J6-6 支持 [SWO NRZ 8N1](SWO.zh-CN.md)，FLEXCOMM3 RX 配合 DMA0 通道 8，标称上限 9.6 Mbps。可与 SWD、J7 VCOM 并用。JTAG、WCH 需先释放 SWO。
@@ -309,7 +336,7 @@ cmake --build firmware/build/mcu-link-pa6-ezh
 
 常规协议测试跳过主时钟、ROM、外设复位应答、看门狗初始化和 PHY 上电过程。专门的启动测试执行 SDK 的 USB 时钟配置及看门狗初始化代码，模拟 USB PLL 锁定与超时。两类测试均模拟 CTIMER0、邮箱投递和 USB / UART 寄存器行为。测试不访问实物，不能验证芯片实际启动、跨核总线时序、真实看门狗复位、PHY、信号电平、频率或目标兼容性。
 
-## 以后上板时的刷写与恢复
+## 独立版的刷写与恢复（PROBEX_PA6_UF2=OFF）
 
 **构建和测试不会刷写。** 下面的操作会覆盖探针内置 Flash 中的原固件，开始前准备好原厂恢复包。仅适用于允许普通未签名镜像和 ROM ISP 的板卡。镜像采用 [NXP AN12283 说明的普通启动格式](https://www.nxp.com/docs/en/application-note/AN12283.pdf#page=4)。
 

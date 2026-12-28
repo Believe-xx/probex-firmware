@@ -952,6 +952,7 @@ ProbeX Lite／HSLink Pro FGPIO 在已连接的 Arm JTAG 上也支持 `0x0F`。�
 | WCH RVSWD（HSLink Pro / akaLink Lite） | 1、2、5、10、15、20 | 8 档（含 100 和 500 kHz） |
 | SWD、Arm JTAG 和四线 JTAG（MCU-Link PA6 GPIO / EZH） | 1 | 3 档（含 100 和 500 kHz） |
 | SWD、Arm JTAG 和四线 JTAG（仅限 MCU-Link PA6 EZH Fast 实验版） | 1、2、4 | 5 档（含 100 和 500 kHz） |
+| SWD、Arm JTAG 和四线 JTAG（MCU-Link PA6 快速 GPIO，150 MHz） | 1、2、3、4、5、6、8、9、10、12、15、18、20、25、30 | 18 档，含 100、200、500 kHz。位周期按 CPU 拍数向上取整 |
 | WCH SDI（MCU-Link PA6 r10，时序参考） | 1、2、4、5、8（实验） | 7 档（含 100 和 500 kHz） |
 | WCH RVSWD（MCU-Link PA6 r10，短帧） | 1 | 3 档（含 100 和 500 kHz） |
 
@@ -1034,6 +1035,6 @@ ProbeX OB 使用 FGPIO 时，四线 JTAG 最高支持 30 MHz，cJTAG 最高支�
 | **HPM5E00EVK（Ethernet + USB）** | `7` | `flash_xip` | 四线 JTAG（PLB 最高 50 MHz；USB `PXETH-` + TCP `:7799` 双传输） | 无（板载 FT2232 独立） | 固定 3.3 V（无 VTref 测量/电平转换） | 不支持 | SPI `0x11`（实例 0） |
 | **ESP32-C6 Wi-Fi（`probex-firmware-esp`）** | `16` | ESP-IDF | 全 6 种（JTAG/SWD ≤ 20 MHz、cJTAG/WCH ≤ 10 MHz；TCP `:7799`，载荷上限 `4,092 B`） | 原生 USB Serial/JTAG 控制台 | 固定 3.3 V | 不支持 | SPI `0x11`（`x1`/`x2`）、私有 GPIO/复位 `0x80` |
 | **ProbeX Pico 2（RP2350）** | `7` | RP2350 BOOTSEL UF2（`PXP2-`） | 全 6 种 + `nRESET`（PIO 最高 30 MHz；USB FS；支持 `Arm 0x10`、`RISC-V 0x3F/0x40`） | UART0（`GP0/GP1`） | 固定 3.3 V（无 VTref 测量） | 不支持 | — |
-| [**MCU-Link Base PA6**](../ports/lpc55s69/README.md) | `18` | BIN / HEX (`PXML-`) | Arm SWD / JTAG, RISC-V JTAG, Raw JTAG, WCH RVSWD (100 / 500 / 1000 kHz), WCH SDI + `nRESET` | FC0 (`P0_24/P0_25`) | VTref 电平转换，无电压测量 | 仅 USB 配置指示 | — |
+| [**MCU-Link Base PA6**](../ports/lpc55s69/README.md) | `18` | BIN / HEX / [可选 UF2](../ports/lpc55s69/uf2/README.md) (`PXML-`) | Arm SWD / JTAG, RISC-V JTAG, Raw JTAG, WCH RVSWD (100 / 500 / 1000 kHz), WCH SDI + `nRESET` | FC0 (`P0_24/P0_25`) | VTref 电平转换，无电压测量 | 仅 USB 配置指示 | — |
 
 HPM5E00EVK 和 Pico 2 的固件均报告板型 ID `7`。主机可通过 USB 产品标识和上报的能力区分。
