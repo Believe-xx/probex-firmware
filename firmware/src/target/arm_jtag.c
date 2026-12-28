@@ -47,6 +47,8 @@ static unsigned s_dr_tdo_offset;
 static unsigned s_bypass_taps;
 static unsigned s_instruction;
 static unsigned s_ap = UINT32_MAX;
+static unsigned s_sample_owner; /* APSEL + 1, zero when inactive. */
+static uint32_t s_sample_csw;
 static unsigned s_mem_extra_idle;
 static jtag_tap_state_t s_raw_tap = JTAG_TAP_RUN_TEST_IDLE;
 static bool s_needs_prime;
@@ -68,6 +70,7 @@ PROBER_DEBUG_RAMFUNC
 void arm_jtag_forget(void)
 {
     s_generation = 0U;
+    s_sample_owner = 0U;
     s_ap = UINT32_MAX;
     s_mem_extra_idle = 0U;
     s_raw_tap = JTAG_TAP_RUN_TEST_IDLE;
@@ -447,10 +450,13 @@ static bool configure_ap(unsigned ap, bool increment)
     if (!word(ARM_JTAG_IR_DPACC, ARM_JTAG_SELECT_W, &value) ||
         !word(ARM_JTAG_IR_APACC, ARM_JTAG_CS_R, &value) || !(value & 0x40U))
         return false;
+    if (!increment)
+        s_sample_csw = value;
     value = (value & ~0x37U) | (increment ? 0x12U : 0x02U);
     if (!word(ARM_JTAG_IR_APACC, ARM_JTAG_CS_W, &value) || check_status() != ARM_JTAG_REPLY_OK)
         return false;
     s_ap = increment ? ap : UINT32_MAX;
+    s_sample_owner = increment ? 0U : ap + 1U;
     return true;
 }
 
@@ -509,6 +515,7 @@ static bool drain(uint8_t *read, uint32_t *fault_status)
 
 static probex_status_t memory_fault(void)
 {
+    s_sample_owner = 0U;
     s_ap = UINT32_MAX;
     debug_transport_release();
     return probex_usb_protocol_reset_pending() ? PROBER_STATUS_CANCELLED : PROBER_STATUS_IO_FAULT;
@@ -675,7 +682,18 @@ probex_status_t arm_jtag_sample_end(uint8_t ap)
 {
     if (!arm_jtag_active())
         return PROBER_STATUS_NOT_CONFIGURED;
-    return configure_ap(ap, true) ? PROBER_STATUS_OK : memory_fault();
+    if (s_sample_owner != ap + 1U)
+        return PROBER_STATUS_INVALID_STATE;
+    s_sample_owner = 0U;
+    /* The timer may have selected BD0. Restore the exact borrowed mode,
+     * and only cache an AP suitable for subsequent incrementing reads. */
+    uint32_t select = (uint32_t)ap << 24U;
+    uint32_t csw = s_sample_csw;
+    if (!word(ARM_JTAG_IR_DPACC, ARM_JTAG_SELECT_W, &select) ||
+        !word(ARM_JTAG_IR_APACC, ARM_JTAG_CS_W, &csw) || check_status() != ARM_JTAG_REPLY_OK)
+        return memory_fault();
+    s_ap = (s_sample_csw & 0x37U) == 0x12U ? ap : UINT32_MAX;
+    return PROBER_STATUS_OK;
 }
 
 static bool mem_burst(unsigned words, const uint8_t *write, uint8_t *read, uint32_t *fault_status)

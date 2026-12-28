@@ -69,7 +69,7 @@ probex_status_t arm_dap_memory(uint32_t hz, uint8_t ap, uint32_t address, unsign
     return PROBER_STATUS_OK;
 }
 
-probex_status_t arm_dap_apv2_word(const arm_dap_apv2_window_t *window, uint32_t address,
+probex_status_t arm_dap_apv2_word(arm_dap_apv2_window_t *window, uint32_t address,
                                    uint32_t *value, bool write)
 {
     (void)window;

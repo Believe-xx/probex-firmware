@@ -237,7 +237,7 @@ probex_status_t arm_dap_mem_run_begin(arm_dap_mem_run_t *run, bool jtag, uint8_t
     batch_access_t access = {.jtag = jtag};
     if (!batch_write(&access, DP_SELECT_W, (uint32_t)ap << 24U) || !batch_read_swd_timing(&access) ||
         !batch_word(&access, AP_CSW_R, &run->csw) || !batch_complete_ap(&access, &run->csw) ||
-        (jtag && !batch_check_status(&access)))
+        !batch_check_status(&access))
         return access.status;
     if (!(run->csw & 0x40U))
         return PROBER_STATUS_UNAVAILABLE;
@@ -245,27 +245,37 @@ probex_status_t arm_dap_mem_run_begin(arm_dap_mem_run_t *run, bool jtag, uint8_t
     run->swd_overrun = access.swd_overrun;
     run->tar_valid = false;
     run->active = true;
+    run->restore = (run->csw & 0x37U) != 2U;
+    if (!run->restore)
+        return PROBER_STATUS_OK;
     uint32_t selected = 0U;
     if (!batch_write(&access, AP_CSW_W, (run->csw & ~0x37U) | 2U) ||
         !batch_word(&access, AP_CSW_R, &selected) || !batch_complete_ap(&access, &selected) ||
-        !batch_check_status(&access))
+        !batch_check_status(&access)) {
+        run->active = false;
         return access.status;
-    return (selected & 0x37U) == 2U ? PROBER_STATUS_OK : PROBER_STATUS_UNAVAILABLE;
+    }
+    return (selected & 0x77U) == 0x42U ? PROBER_STATUS_OK : PROBER_STATUS_UNAVAILABLE;
 }
 
 probex_status_t arm_dap_mem_run_word(arm_dap_mem_run_t *run, uint32_t address, bool read, uint32_t *value)
 {
-    if (run->jtag)
-        return arm_jtag_mem_scan(address, read, value);
+    if (run->jtag) {
+        const probex_status_t status = arm_jtag_mem_scan(address, read, value);
+        if (status != PROBER_STATUS_OK)
+            run->active = false;
+        return status;
+    }
 
     /* CSW.AddrInc is disabled. Reuse TAR, never DRW data. Drain every
      * posted access and check sticky errors before advancing the index. */
     batch_access_t access = {.swd_overrun = run->swd_overrun};
-    if ((!run->tar_valid || run->tar != address) && !batch_write(&access, AP_TAR_W, address))
+    if (((!run->tar_valid || run->tar != address) && !batch_write(&access, AP_TAR_W, address)) ||
+        !batch_word(&access, read ? AP_DRW_R : AP_DRW_W, value) ||
+        !batch_complete_ap(&access, value) || !batch_check_status(&access)) {
+        run->active = false;
         return access.status;
-    if (!batch_word(&access, read ? AP_DRW_R : AP_DRW_W, value) ||
-        !batch_complete_ap(&access, value) || !batch_check_status(&access))
-        return access.status;
+    }
     run->tar = address;
     run->tar_valid = true;
     if (!read)
@@ -276,7 +286,11 @@ probex_status_t arm_dap_mem_run_word(arm_dap_mem_run_t *run, uint32_t address, b
 probex_status_t arm_dap_mem_run_end(arm_dap_mem_run_t *run)
 {
     batch_access_t access = {.jtag = run->jtag, .swd_overrun = run->swd_overrun};
+    if (!run->active)
+        return PROBER_STATUS_INVALID_STATE;
     run->active = false;
+    if (!run->restore)
+        return PROBER_STATUS_OK;
     if (!batch_restore_csw(&access, run->csw) || !batch_check_status(&access))
         return access.status;
     return PROBER_STATUS_OK;
@@ -295,31 +309,32 @@ probex_status_t arm_dap_batch_memory(bool jtag, uint8_t ap, unsigned width, uint
     uint32_t csw = 0U;
     if (!batch_write(&access, DP_SELECT_W, (uint32_t)ap << 24U) || !batch_read_swd_timing(&access) ||
         !batch_word(&access, AP_CSW_R, &csw) ||
-        !batch_complete_ap(&access, &csw) || (jtag && !batch_check_status(&access)))
+        !batch_complete_ap(&access, &csw) || !batch_check_status(&access))
         return batch_fault(&access, ignore_fault, false, 0U, result);
     if (!(csw & 0x40U))
         return PROBER_STATUS_UNAVAILABLE;
 
     const uint32_t csw_mask = 0x37U;
     const unsigned size = width == 32U ? 2U : width == 16U ? 1U : 0U;
-    uint32_t selected_csw = 0U;
-    if (!batch_write(&access, AP_CSW_W, (csw & ~csw_mask) | size) ||
+    const bool changed = (csw & csw_mask) != size;
+    uint32_t selected_csw = csw;
+    if (changed && (!batch_write(&access, AP_CSW_W, (csw & ~csw_mask) | size) ||
         !batch_word(&access, AP_CSW_R, &selected_csw) ||
-        !batch_complete_ap(&access, &selected_csw) || (jtag && !batch_check_status(&access)))
+        !batch_complete_ap(&access, &selected_csw) || !batch_check_status(&access)))
         return batch_fault(&access, ignore_fault, true, csw, result);
-    const bool width_supported = (selected_csw & csw_mask) == size;
+    const bool width_supported = (selected_csw & 0x40U) && (selected_csw & csw_mask) == size;
 
     const unsigned shift = (address & 3U) * 8U;
     uint32_t lane = *value << shift;
     if (width_supported &&
         (!batch_write(&access, AP_TAR_W, address) ||
          !batch_word(&access, read ? AP_DRW_R : AP_DRW_W, &lane) ||
-         !batch_complete_ap(&access, &lane) || (jtag && !batch_check_status(&access))))
-        return batch_fault(&access, ignore_fault, true, csw, result);
+         !batch_complete_ap(&access, &lane) || !batch_check_status(&access)))
+        return batch_fault(&access, ignore_fault, changed, csw, result);
 
     /* Restore CSW and drain the posted write before reading CTRL/STAT. */
-    if (!batch_restore_csw(&access, csw) || !batch_check_status(&access))
-        return batch_fault(&access, ignore_fault, true, csw, result);
+    if (changed && (!batch_restore_csw(&access, csw) || !batch_check_status(&access)))
+        return access.status; /* A teardown failure is never an ignorable data fault. */
     if (!width_supported)
         return PROBER_STATUS_UNAVAILABLE;
     *value = read ? (lane >> shift) & (UINT32_MAX >> (32U - width)) : 0U;
@@ -467,16 +482,18 @@ static probex_status_t apv2_open(arm_dap_apv2_window_t *window, bool jtag, uint6
     const uint32_t mode = increment ? 0x12U : 2U;
     const uint32_t mask = 0xf37U;
     if ((csw & mask) != mode) {
-        window->restore = true;
         if (!batch_write(&access, AP_CSW_W, (csw & ~mask) | mode) ||
             !batch_word(&access, AP_CSW_R, &csw) || !batch_complete_ap(&access, &csw) ||
             !batch_check_status(&access))
             return access.status;
-        if ((csw & mask) != mode)
+        window->restore = true;
+        if (!(csw & 0x40U) || (csw & mask) != mode)
             return PROBER_STATUS_UNAVAILABLE;
     }
-    if ((cfg & AP_CFG_LONG_ADDRESS) && !batch_write(&access, AP_TAR_HIGH_W, 0U))
+    if ((cfg & AP_CFG_LONG_ADDRESS) && !batch_write(&access, AP_TAR_HIGH_W, 0U)) {
+        window->restore = false;
         return access.status;
+    }
     return PROBER_STATUS_OK;
 }
 
@@ -485,15 +502,22 @@ probex_status_t arm_dap_apv2_open(arm_dap_apv2_window_t *window, bool jtag, uint
     return apv2_open(window, jtag, base, false);
 }
 
-probex_status_t arm_dap_apv2_word(const arm_dap_apv2_window_t *window, uint32_t address,
+probex_status_t arm_dap_apv2_word(arm_dap_apv2_window_t *window, uint32_t address,
                                   uint32_t *value, bool write)
 {
     batch_access_t access = {.jtag = window->jtag, .swd_overrun = window->overrun};
+    if (window->failed)
+        return PROBER_STATUS_INVALID_STATE;
     uint32_t data = write ? *value : 0U;
     if (!batch_write(&access, AP_TAR_W, address) ||
         !batch_word(&access, write ? AP_DRW_W : AP_DRW_R, &data) ||
-        !batch_complete_ap(&access, &data) || !batch_check_status(&access))
+        !batch_complete_ap(&access, &data) || !batch_check_status(&access)) {
+        /* Do not let core-register cleanup issue more AP writes after a
+         * failed transfer. SELECT or a posted completion may be uncertain. */
+        window->failed = true;
+        window->restore = false;
         return access.status;
+    }
     if (!write)
         *value = data;
     return PROBER_STATUS_OK;
@@ -510,9 +534,11 @@ probex_status_t arm_dap_apv2_close(arm_dap_apv2_window_t *window)
     return PROBER_STATUS_OK;
 }
 
-probex_status_t arm_dap_batch_extended_mem(bool jtag, const arm_dap_extended_mem_t *request, uint64_t *value)
+probex_status_t arm_dap_batch_extended_mem(bool jtag, const arm_dap_extended_mem_t *request,
+                                           uint64_t *value, uint8_t *failed_ack)
 {
     batch_access_t access = {.jtag = jtag};
+    *failed_ack = 0U;
     uint32_t control_select;
     uint32_t ap_id = 0U;
     uint32_t cfg = 0U;
@@ -520,7 +546,7 @@ probex_status_t arm_dap_batch_extended_mem(bool jtag, const arm_dap_extended_mem
         !batch_word(&access, AP_IDR_R, &ap_id) || !batch_complete_ap(&access, &ap_id) ||
         !batch_word(&access, AP_CFG_R, &cfg) || !batch_complete_ap(&access, &cfg) ||
         !batch_check_status(&access))
-        return access.status;
+        goto failed;
     const bool wide = request->width == 64U;
     const bool long_address = (cfg & AP_CFG_LONG_ADDRESS) != 0U;
     const uint32_t upper = (uint32_t)(request->address >> 32U);
@@ -534,16 +560,18 @@ probex_status_t arm_dap_batch_extended_mem(bool jtag, const arm_dap_extended_mem
     const uint32_t csw_mask = 0xf37U;
     if (!batch_write(&access, DP_SELECT_W, control_select) ||
         !batch_word(&access, AP_CSW_R, &saved_csw) || !batch_complete_ap(&access, &saved_csw) ||
-        (jtag && !batch_check_status(&access)))
-        return access.status;
+        !batch_check_status(&access))
+        goto failed;
     if (!(saved_csw & 0x40U))
         return PROBER_STATUS_UNAVAILABLE;
-    if (!batch_write(&access, AP_CSW_W, (saved_csw & ~csw_mask) | size) ||
+    const bool changed = (saved_csw & csw_mask) != size;
+    selected_csw = saved_csw;
+    if (changed && (!batch_write(&access, AP_CSW_W, (saved_csw & ~csw_mask) | size) ||
         !batch_word(&access, AP_CSW_R, &selected_csw) || !batch_complete_ap(&access, &selected_csw) ||
-        (jtag && !batch_check_status(&access)))
-        return access.status;
+        !batch_check_status(&access)))
+        goto failed;
 
-    const bool width_supported = (selected_csw & csw_mask) == size;
+    const bool width_supported = (selected_csw & 0x40U) && (selected_csw & csw_mask) == size;
     const bool may_leave_high_tar = width_supported && long_address && request->architecture == 5U;
     const bool read = request->read;
     const unsigned shift = (request->address & 3U) * 8U;
@@ -552,23 +580,33 @@ probex_status_t arm_dap_batch_extended_mem(bool jtag, const arm_dap_extended_mem
         /* Clear TAR high to keep established 32-bit ADIv5 APIs usable. */
         if ((long_address && !batch_write(&access, AP_TAR_HIGH_W, upper)) ||
             !batch_write(&access, AP_TAR_W, (uint32_t)request->address) ||
-            !batch_mem_data(&access, words, wide, read) ||
+            !batch_mem_data(&access, words, wide, read) || !batch_check_status(&access) ||
             (upper && !batch_write(&access, AP_TAR_HIGH_W, 0U))) {
             if (may_leave_high_tar)
                 mark_tar_high_dirty((uint8_t)request->ap);
-            return access.status;
+            goto failed;
         }
     }
-    if (!batch_restore_csw(&access, saved_csw) || !batch_check_status(&access)) {
+    /* A trailing TAR high write also needs a drain when CSW was unchanged. */
+    uint32_t unused = 0U;
+    if ((changed && !batch_restore_csw(&access, saved_csw)) ||
+        (!changed && upper && !batch_complete_ap(&access, &unused)) ||
+        ((changed || upper) && !batch_check_status(&access))) {
         if (may_leave_high_tar)
             mark_tar_high_dirty((uint8_t)request->ap);
-        return access.status;
+        goto failed;
     }
     if (!width_supported)
         return PROBER_STATUS_UNAVAILABLE;
     *value = read ? (((uint64_t)words[1] << 32U) | (words[0] >> shift)) &
         (UINT64_MAX >> (64U - request->width)) : 0U;
     return PROBER_STATUS_OK;
+
+failed:
+    /* Preserve the failing transfer's ACK, never a previous successful
+     * word or a synthetic OK on an unsupported configuration. */
+    *failed_ack = access.ack;
+    return access.status;
 }
 
 static bool target_select_phase(batch_access_t *access, unsigned bits, bool drive, uint64_t data)
@@ -663,6 +701,22 @@ static bool dap_read_pair(uint8_t first, uint8_t last, uint32_t *result)
     return !probex_usb_protocol_reset_pending() && probex_swd_mem_sequence(first, last, &discarded, result);
 }
 
+/* A fixed sampling scope temporarily borrows CSW. Ordinary incrementing
+ * memory batches own their configuration until the next selection. */
+static struct {
+    uint32_t hz;
+    uint32_t saved_csw;
+    uint8_t ap;
+    bool open, window, write, restore, sampling;
+} s_swd;
+
+static bool finish_swd_write(void)
+{
+    uint32_t status;
+    return dap_word(DP_RDBUFF_R, &status) && dap_word(DP_CTRL_STAT_R, &status) &&
+           !(status & DP_STICKY_ERRORS);
+}
+
 static bool mem_ap_configure(uint8_t ap, bool increment)
 {
     uint32_t csw;
@@ -680,6 +734,11 @@ static bool mem_ap_configure(uint8_t ap, bool increment)
         return false;
     /* Keep the AP's protection attributes and select 32-bit accesses. */
     const uint32_t desired = (csw & ~0x37U) | (increment ? 0x12U : 0x02U);
+    if (!increment) {
+        s_swd.sampling = true;
+        s_swd.saved_csw = csw;
+        s_swd.restore = desired != csw;
+    }
     /* Compare the freshly drained CSW, never a value cached across sessions. */
     return desired == csw || dap_write(AP_CSW_W, desired);
 }
@@ -774,25 +833,22 @@ static bool mem_ap_write_words(unsigned words, const uint8_t *data, unsigned bur
     return true;
 }
 
-static bool s_mem_ap_open;
-static bool s_window_active;
-static bool s_mem_ap_write;
-static uint32_t s_mem_ap_hz;
-static uint8_t s_mem_ap;
 
 bool arm_dap_read_batch_matches(uint32_t hz, uint8_t ap)
 {
-    return s_mem_ap_open && !s_window_active && !s_mem_ap_write && s_mem_ap_hz == hz && s_mem_ap == ap;
+    return s_swd.open && !s_swd.sampling && !s_swd.window && !s_swd.write && s_swd.hz == hz && s_swd.ap == ap;
 }
 
 static void close_swd_batch(void (*release)(void))
 {
-    if (!s_mem_ap_open)
+    if (!s_swd.open)
         return;
     const uint32_t irq = probex_pal_irq_lock();
     release();
-    s_window_active = false;
-    s_mem_ap_open = false;
+    s_swd.window = false;
+    s_swd.sampling = false;
+    s_swd.restore = false;
+    s_swd.open = false;
     probex_pal_irq_unlock(irq);
 }
 
@@ -819,12 +875,12 @@ static probex_status_t open_swd_ap(uint32_t hz, uint8_t ap, bool write, bool inc
 {
     if (!probex_board_swd_prepare_clock(hz))
         return PROBER_STATUS_UNAVAILABLE;
-    s_mem_ap_open = !probex_usb_protocol_reset_pending() && probex_swd_start(hz);
-    if (!s_mem_ap_open)
+    s_swd.open = !probex_usb_protocol_reset_pending() && probex_swd_start(hz);
+    if (!s_swd.open)
         return probex_usb_protocol_reset_pending() ? PROBER_STATUS_CANCELLED : PROBER_STATUS_UNAVAILABLE;
-    s_mem_ap = ap;
-    s_mem_ap_hz = hz;
-    s_mem_ap_write = write;
+    s_swd.ap = ap;
+    s_swd.hz = hz;
+    s_swd.write = write;
     const probex_status_t preparation = arm_dap_prepare_legacy_tar_high(false, ap);
     if (preparation != PROBER_STATUS_OK) {
         arm_dap_close_batch();
@@ -845,21 +901,22 @@ probex_status_t arm_dap_window_begin(uint32_t hz, uint8_t ap, uint32_t base)
     if (base & 15U)
         return PROBER_STATUS_INVALID_ARGUMENT;
     /* BD0..3 address TAR[31:4] directly and never advance TAR. */
-    if (!dap_write(AP_TAR_W, base) || !dap_write(DP_SELECT_W, ((uint32_t)ap << 24U) | 0x10U)) {
+    if (!dap_write(AP_TAR_W, base) || !finish_swd_write() ||
+        !dap_write(DP_SELECT_W, ((uint32_t)ap << 24U) | 0x10U)) {
         arm_dap_close_batch();
         return swd_fault();
     }
-    s_window_active = true;
+    s_swd.window = true;
     return PROBER_STATUS_OK;
 }
 
 probex_status_t arm_dap_window_read(unsigned offset, uint32_t *value, const uint8_t *selector)
 {
-    if (!s_window_active)
+    if (!s_swd.window)
         return PROBER_STATUS_INVALID_STATE;
     if (!value || offset > 12U || (offset & 3U) || (selector && offset != 0U))
         return PROBER_STATUS_INVALID_ARGUMENT;
-    if (!s_mem_ap_open || probex_usb_protocol_reset_pending())
+    if (!s_swd.open || probex_usb_protocol_reset_pending())
         return swd_fault();
 
     /* BD1 writes DCRSR (REGWnR clear). The following ordered BD0
@@ -867,7 +924,7 @@ probex_status_t arm_dap_window_read(unsigned offset, uint32_t *value, const uint
      * A WAIT on BD0 must never repeat the selector write. */
     uint32_t status = 0U, result = 0U;
 #ifdef PROBEX_SWD_WINDOW_30
-    if (s_mem_ap_hz == 30000000U) {
+    if (s_swd.hz == 30000000U) {
         uint32_t scratch = selector ? *selector : 0U;
         if ((selector && !probex_swd_window_word(AP_BD1_W, &scratch)) ||
             !probex_swd_window_word((uint8_t)(offset | 3U), &scratch) ||
@@ -903,11 +960,11 @@ probex_status_t arm_dap_window_read(unsigned offset, uint32_t *value, const uint
 
 probex_status_t arm_dap_window_end(void)
 {
-    if (!s_window_active)
+    if (!s_swd.window)
         return PROBER_STATUS_INVALID_STATE;
-    s_window_active = false;
-    if (!s_mem_ap_open || (!probex_board_info()->arm_core_banked_reads && !dap_sequences_ready()) ||
-        !dap_write(DP_SELECT_W, (uint32_t)s_mem_ap << 24U)) {
+    s_swd.window = false;
+    if (!s_swd.open || (!probex_board_info()->arm_core_banked_reads && !dap_sequences_ready()) ||
+        !dap_write(DP_SELECT_W, (uint32_t)s_swd.ap << 24U)) {
         arm_dap_close_batch();
         return swd_fault();
     }
@@ -933,7 +990,7 @@ PROBER_DEBUG_RAMFUNC
 probex_status_t arm_dap_sample_regions(const arm_dap_sample_window_t *windows, unsigned count,
                                       uint8_t *data)
 {
-    const unsigned burst = mem_ap_burst_words(s_mem_ap_hz);
+    const unsigned burst = mem_ap_burst_words(s_swd.hz);
     for (unsigned i = 0U; i < count; ++i) {
         const unsigned words = windows[i].words;
         if (!mem_ap_read_words(windows[i].address, words, data, burst, false))
@@ -953,8 +1010,15 @@ probex_status_t arm_dap_sample_apv2_end(arm_dap_apv2_window_t *window, uint32_t 
     /* In bank 1 a CSW write would instead write BD0 to target RAM.
      * SELECT1 is unchanged throughout the posted read stream. */
     probex_status_t status = PROBER_STATUS_OK;
-    if (window->restore)
-        status = dap_write(DP_SELECT_W, base | 0xd00U) ? arm_dap_apv2_close(window) : swd_fault();
+    if (window->restore) {
+        if (!s_swd.open || !s_swd.window || batch_safety() != PROBER_STATUS_OK ||
+            !dap_write(DP_SELECT_W, base | 0xd00U)) {
+            window->restore = false;
+            status = swd_fault();
+        } else {
+            status = arm_dap_apv2_close(window);
+        }
+    }
     arm_dap_close_batch();
     return status;
 }
@@ -965,15 +1029,18 @@ probex_status_t arm_dap_sample_apv2_begin(arm_dap_apv2_window_t *window, uint32_
     arm_dap_close_batch();
     if (!probex_board_swd_prepare_clock(hz) || probex_usb_protocol_reset_pending() || !probex_swd_start(hz))
         return PROBER_STATUS_UNAVAILABLE;
-    s_mem_ap_open = true;
-    s_window_active = true;
+    s_swd.open = true;
+    s_swd.hz = hz;
+    s_swd.window = true;
     probex_status_t status = arm_dap_apv2_open(window, false, base);
     if (status == PROBER_STATUS_OK) {
         if (window->overrun)
             status = PROBER_STATUS_UNAVAILABLE;
         else if (!dap_write(AP_TAR_W, banked ? address & ~15U : address) ||
-                 (banked && !dap_write(DP_SELECT_W, (uint32_t)base | 0xd10U)))
+                 (banked && (!finish_swd_write() || !dap_write(DP_SELECT_W, (uint32_t)base | 0xd10U)))) {
+            window->restore = false;
             status = swd_fault();
+        }
     }
     if (status != PROBER_STATUS_OK)
         (void)arm_dap_sample_apv2_end(window, (uint32_t)base);
@@ -1001,7 +1068,7 @@ probex_status_t arm_dap_sample_banked_begin(uint32_t hz, uint8_t ap, uint32_t ad
     if (status != PROBER_STATUS_OK) {
         return status;
     }
-    if (!dap_write(DP_SELECT_W, ((uint32_t)ap << 24U) | 0x10U)) {
+    if (!finish_swd_write() || !dap_write(DP_SELECT_W, ((uint32_t)ap << 24U) | 0x10U)) {
         arm_dap_close_batch();
         return swd_fault();
     }
@@ -1026,7 +1093,7 @@ probex_status_t arm_dap_sample_post(uint8_t *previous)
     if (arm_jtag_selected())
         return arm_jtag_sample_post(previous);
     uint32_t value;
-    const bool ok = s_mem_ap_hz >= MEM_AP_FAST_SWD_MIN_HZ
+    const bool ok = s_swd.hz >= MEM_AP_FAST_SWD_MIN_HZ
         ? dap_burst(1U, NULL, (uint8_t *)&value)
         : dap_word(AP_DRW_R, &value);
     if (!ok)
@@ -1036,14 +1103,20 @@ probex_status_t arm_dap_sample_post(uint8_t *previous)
     return PROBER_STATUS_OK;
 }
 
+static __attribute__((noinline)) bool restore_sample_csw(uint8_t ap)
+{
+    return batch_safety() == PROBER_STATUS_OK && dap_write(DP_SELECT_W, (uint32_t)ap << 24U) &&
+           dap_write(AP_CSW_W, s_swd.saved_csw) && finish_swd_write();
+}
+
 probex_status_t arm_dap_sample_end(uint8_t ap, bool park)
 {
     if (arm_jtag_selected())
         return arm_jtag_sample_end(ap);
-    uint32_t value;
-    /* Finish the posted CSW restore before releasing the SWD pins. */
-    const bool restored = mem_ap_configure(ap, true) && dap_word(DP_RDBUFF_R, &value) &&
-        dap_word(DP_CTRL_STAT_R, &value) && !(value & 0xb2U);
+    if (!s_swd.open || !s_swd.sampling || ap != s_swd.ap)
+        return PROBER_STATUS_INVALID_STATE;
+    /* A banked capture leaves BD0 at offset zero. Select CSW first. */
+    const bool restored = !s_swd.restore || restore_sample_csw(ap);
     if (restored && park)
         arm_dap_finish_batch();
     else
@@ -1067,17 +1140,17 @@ probex_status_t dap_memory(uint32_t hz, uint8_t ap, uint32_t address, unsigned w
     /* RTT, banked core reads and ordered sequences drain posted accesses and check
      * CTRL/STAT before returning. Keep the same word-increment CSW
      * across direction changes inside an explicitly retained batch. */
-    if (s_mem_ap_open && (s_window_active || s_mem_ap_hz != hz || s_mem_ap != ap ||
-                         (!rtt && s_mem_ap_write != write && !(keep_open &&
+    if (s_swd.open && (s_swd.sampling || s_swd.window || s_swd.hz != hz || s_swd.ap != ap ||
+                         (!rtt && s_swd.write != write && !(keep_open &&
                           (dap_sequences_ready() || probex_board_info()->arm_core_banked_reads)))))
         arm_dap_close_batch();
-    if (!s_mem_ap_open) {
+    if (!s_swd.open) {
         const probex_status_t status = open_swd_ap(hz, ap, write, true);
         if (status != PROBER_STATUS_OK)
             return status;
     }
 
-    s_mem_ap_write = write;
+    s_swd.write = write;
     const unsigned burst_words = mem_ap_burst_words(hz);
     const unsigned min_write = probex_board_info()->arm_mem_burst_all_rates ? 1U : 16U;
     bool success = true;
@@ -1162,6 +1235,7 @@ probex_status_t arm_dap_apv2_read(uint32_t hz, uint64_t base, uint32_t address, 
                 probex_store_le32(data + i * 4U, value);
             }
         } else if (!mem_ap_read_words(address, count, data, burst, false)) {
+            window.restore = false;
             status = swd_fault();
         }
         words -= count;
@@ -1170,8 +1244,10 @@ probex_status_t arm_dap_apv2_read(uint32_t hz, uint64_t base, uint32_t address, 
     }
     if (status == PROBER_STATUS_OK && !window.overrun) {
         batch_access_t access = {0};
-        if (!batch_check_status(&access))
+        if (!batch_check_status(&access)) {
+            window.restore = false;
             status = access.status;
+        }
     }
     const probex_status_t restore = arm_dap_apv2_close(&window);
     probex_swd_stop();
@@ -1198,15 +1274,10 @@ static bool rtt_register(bool jtag, uint8_t request, uint32_t *value)
 static bool rtt_read_csw(bool jtag, uint32_t *csw)
 {
     *csw = 0U;
-    return rtt_register(jtag, AP_CSW_R, csw) && (jtag || dap_word(DP_RDBUFF_R, csw));
-}
-
-static bool rtt_complete_write(bool jtag)
-{
     uint32_t status;
-    /* JTAG register accesses already drain and check AP status. */
-    return jtag || (dap_word(DP_RDBUFF_R, &status) && dap_word(DP_CTRL_STAT_R, &status) &&
-                    !(status & 0xb2U));
+    return rtt_register(jtag, AP_CSW_R, csw) &&
+           (jtag || (dap_word(DP_RDBUFF_R, csw) && dap_word(DP_CTRL_STAT_R, &status) &&
+                     !(status & DP_STICKY_ERRORS)));
 }
 
 __attribute__((optimize("Os")))
@@ -1214,34 +1285,39 @@ probex_status_t arm_dap_rtt_write_edge(uint32_t address, const uint8_t *data, un
 {
     const bool jtag = arm_jtag_selected();
     uint32_t saved_csw;
-    if (!rtt_read_csw(jtag, &saved_csw))
-        return swd_fault();
+    if (!rtt_read_csw(jtag, &saved_csw) || !(saved_csw & 0x40U))
+        goto failed;
 
-    const uint32_t size_and_increment = 0x37U;
-    const uint32_t byte_increment = 0x10U;
-    uint32_t value = (saved_csw & ~size_and_increment) | byte_increment;
-    probex_status_t status = PROBER_STATUS_IO_FAULT;
-    if (rtt_register(jtag, AP_CSW_W, &value) && rtt_read_csw(jtag, &value)) {
-        /* Word-only MEM-APs can read back a supported width instead. */
-        if ((value & size_and_increment) != byte_increment) {
-            status = PROBER_STATUS_UNAVAILABLE;
-        } else {
-            bool written = rtt_register(jtag, AP_TAR_W, &address);
-            for (unsigned i = 0U; written && i < bytes; ++i) {
-                /* Any selected DRW byte lane carries the same value. */
-                value = (uint32_t)data[i] * 0x01010101U;
-                written = rtt_register(jtag, AP_DRW_W, &value);
-            }
-            if (rtt_complete_write(jtag) && written)
-                status = PROBER_STATUS_OK;
+    const uint32_t mode = (saved_csw & ~0x37U) | 0x10U;
+    uint32_t value = mode;
+    if (mode != saved_csw && (!rtt_register(jtag, AP_CSW_W, &value) || !rtt_read_csw(jtag, &value)))
+        goto failed;
+    /* A clean width rejection still owns CSW. A failed exchange does not
+     * authorize another AP write or a replay of the RTT bytes. */
+    const bool supported = (value & 0x77U) == 0x50U;
+    if (supported) {
+        if (!rtt_register(jtag, AP_TAR_W, &address))
+            goto failed;
+        for (unsigned i = 0U; i < bytes; ++i) {
+            value = (uint32_t)data[i] * 0x01010101U;
+            if (!rtt_register(jtag, AP_DRW_W, &value))
+                goto failed;
         }
+        if (!jtag && !finish_swd_write())
+            goto failed;
     }
-    const bool restored = rtt_register(jtag, AP_CSW_W, &saved_csw) && rtt_complete_write(jtag);
-    if (jtag && !restored)
+    if (mode != saved_csw && (!rtt_register(jtag, AP_CSW_W, &saved_csw) || (!jtag && !finish_swd_write())))
+        goto failed;
+    if (probex_usb_protocol_reset_pending())
+        goto failed;
+    return supported ? PROBER_STATUS_OK : PROBER_STATUS_UNAVAILABLE;
+
+failed:
+    if (jtag)
         arm_jtag_forget();
-    if (!restored || probex_usb_protocol_reset_pending())
-        return swd_fault();
-    return status;
+    else
+        arm_dap_close_batch();
+    return swd_fault();
 }
 #else
 typedef int probex_tu_disabled_t;

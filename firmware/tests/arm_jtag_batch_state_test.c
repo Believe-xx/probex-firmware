@@ -10,6 +10,8 @@
 #include "board_hal.h"
 #include "debug_transport.h"
 
+static uint32_t s_csw = 0xc2000052U;
+static uint32_t s_written_csw;
 static bool s_configured;
 static bool s_force_bad_reply;
 static bool s_reset_pending, s_ignore_ctrl_clear;
@@ -143,7 +145,9 @@ static uint64_t simulate_dr(uint64_t request, bool capture)
                 assert(operation == 1U || operation == 0U || operation == 7U);
             }
             if (operation != 0U)
-                s_next_reply = operation == 7U ? ++s_reads : 0xc2000052U;
+                s_next_reply = operation == 7U ? ++s_reads : s_csw;
+            else
+                s_written_csw = request >> 3U;
         }
         s_report_ap_fault = s_ap_fault_next;
         s_ap_fault_next = false;
@@ -366,6 +370,7 @@ int main(void)
     assert(arm_jtag_attach(1000000U, 0U, false, &value) == PROBER_STATUS_OK);
     assert(s_reset_requests == 1U && s_standard_selects == 1U && s_last_ctrl_write == 0x500000b3U);
 
+    s_csw = 0xc2000041U;
     /* Even the first timed sample must issue just one DR scan. */
     assert(arm_jtag_sample_begin(2U, 0x080f0000U) == PROBER_STATUS_OK);
     uint8_t data[4];
@@ -378,6 +383,9 @@ int main(void)
     }
     assert(arm_jtag_sample_flush(data) == PROBER_STATUS_OK && probex_load_le32(data) == 130U);
     assert(arm_jtag_sample_end(2U) == PROBER_STATUS_OK);
+    assert(s_written_csw == s_csw);
+    assert(arm_jtag_sample_end(2U) == PROBER_STATUS_INVALID_STATE);
+    s_csw = 0xc2000052U;
     assert(arm_jtag_timer_begin(2U, 0x080f0000U, true) == PROBER_STATUS_OK);
     const unsigned timed_start = s_wire_calls;
     for (unsigned i = 0; i < 4U * 171U; ++i) {
