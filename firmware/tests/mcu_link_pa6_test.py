@@ -42,6 +42,9 @@ def check_core_boundary(build):
                                   build / "probex.elf"], text=True)
     assert "<swd_packet>:" in swd and "__parity" not in swd and "__popcount" not in swd
     if "pa6_images" in subprocess.check_output(["arm-none-eabi-nm", build / "probex.elf"], text=True):
+        headers = subprocess.check_output(["arm-none-eabi-readelf", "-lW", build / "probex.elf"], text=True)
+        loads = [line for line in headers.splitlines() if line.lstrip().startswith("LOAD ")]
+        assert loads and all("RWE" not in line for line in loads), loads
         # On MCXN947 late sampling returned 0b100 instead of 0b001.
         # Require exactly one ALU instruction between the rising MPIN store
         # and each byte sample, including ACK, parity, and JTAG tails.

@@ -175,6 +175,8 @@ if(PROBEX_PA6_FAST_GPIO)
     string(REPLACE "  m_usb_sram " "  sramx (RX) : ORIGIN = 0x04000000, LENGTH = 32K\n  m_usb_sram " script "${script}")
     # Collect CPU1-only hot paths before the SDK's .text* wildcard.
     # Their flash load image precedes .text so SDK __etext stays intact.
+    # Give the NOLOAD slot its own SRAMX load address so it cannot
+    # inherit the flash offset and make the resident code segment RWX.
     string(REPLACE "  .text :" "  .pa6_fast : {
     __fast_begin = .;
     *(.pa6_fast) *(.pa6_fast.c)
@@ -190,7 +192,7 @@ if(PROBEX_PA6_FAST_GPIO)
     *(.text.tunnel_arm_handle .text.tunnel_arm_memory_queued .text.tunnel_arm_memory_kind)
     . = ALIGN(4);
   } > sramx AT> m_text
-  .pa6_slot (NOLOAD) : { . = ALIGN(4); KEEP(*(.pa6_slot)) } > sramx
+  .pa6_slot (NOLOAD) : AT(ADDR(.pa6_slot)) { . = ALIGN(4); KEEP(*(.pa6_slot)) } > sramx
   __fast_end = ADDR(.pa6_fast) + SIZEOF(.pa6_fast);
   __fast_flash = LOADADDR(.pa6_fast);
   .text :" script "${script}")
