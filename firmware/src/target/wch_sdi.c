@@ -122,11 +122,13 @@ static probex_status_t wch_sdi_acquire_wire(uint32_t reference_hz, uint32_t *cpb
         status = wch_sdi_interface_write(WCH_SDI_CFGR, WCH_SDI_OUTEN);
     if (status == PROBER_STATUS_OK)
         status = wch_sdi_interface_read(WCH_SDI_CPBR, cpbr);
-    /* Dual-mode targets can report divider 1 or 3. Check the reserved
+    /* OpenWCH's CH32V003 SingleLineDebugIint expects 0x00010403.
+     * Keep the existing divider-1 case as well. Check the reserved
      * low bits too: an interrupted reply can retain the entire version
      * prefix and read back all ones for the rest of the packet. */
     if (status == PROBER_STATUS_OK) {
-        const bool single = (*cpbr & 0xffff0403U) == (0x00010000U | WCH_SDI_OUTEN | 1U);
+        const bool single = *cpbr == 0x00010403U ||
+            (*cpbr & 0xffff0403U) == (0x00010000U | WCH_SDI_OUTEN | 1U);
         if ((*cpbr & 0xccU) || (!single && !wch_cpbr_matches_dual_mode(*cpbr)))
             status = PROBER_STATUS_IO_FAULT;
     }

@@ -9,6 +9,7 @@
 #define PROBER_ARM_DAP_H
 
 #include "probex_features.h"
+#include "probex_pal.h"
 #include "probex_protocol.h"
 
 #define ARM_DAP_MEMORY_MAX_WORDS ((PROBER_MAX_WIRE_PAYLOAD - 12U) / 4U)
@@ -25,22 +26,39 @@
 #define ARM_DAP_BATCH_EXT_MEM_CLOCKS  (27U * ARM_DAP_BATCH_TRANSFER_CLOCKS)
 #define ARM_DAP_BATCH_CLEAR_TAR_CLOCKS (16U * ARM_DAP_BATCH_TRANSFER_CLOCKS)
 
+/** Optional SWD failure slot. All fields are wire bytes. */
+typedef struct {
+    uint8_t version, stage, request, ack, retries, status;
+    uint8_t abort_status, abort_ack, restore_status;
+    uint8_t cleanup_stage, cleanup_status, cleanup_ack;
+} arm_dap_diag_t;
+
 /** Batch operation acknowledgement and fault continuation result. */
 typedef struct arm_dap_batch_result {
     uint8_t ack;
     bool continued;
+    arm_dap_diag_t *diag;
 } arm_dap_batch_result_t;
 
 /** One exclusive, request-local ADIv6 window. Close even after a failed open. */
 typedef struct {
     uint32_t saved_csw;
-    bool jtag, overrun, restore;
+    bool jtag, overrun, restore, long_address, failed;
 } arm_dap_apv2_window_t;
 
+/* Local to a single batch. asize == 0 invalidates both SELECT registers. */
+typedef struct {
+    uint64_t bank;
+    uint8_t asize;
+} arm_dap_apv2_cache_t;
+
+/* Exactly one buffer. JTAG and wide addresses require extended block support. */
+probex_status_t arm_dap_apv2_memory(uint32_t hz, bool jtag, uint64_t base, uint64_t address,
+                                    unsigned words, const uint8_t *write, uint8_t *read);
 probex_status_t arm_dap_apv2_open(arm_dap_apv2_window_t *window, bool jtag, uint64_t base);
 /** Aligned, incrementing APv2 SWD block read. Owns SELECT and CSW for this request. */
 probex_status_t arm_dap_apv2_read(uint32_t hz, uint64_t base, uint32_t address, unsigned words, uint8_t *data);
-probex_status_t arm_dap_apv2_word(const arm_dap_apv2_window_t *window, uint32_t address,
+probex_status_t arm_dap_apv2_word(arm_dap_apv2_window_t *window, uint32_t address,
                                   uint32_t *value, bool write);
 probex_status_t arm_dap_apv2_close(arm_dap_apv2_window_t *window);
 
@@ -90,6 +108,11 @@ probex_status_t arm_dap_batch_word(uint8_t request, uint32_t *value, uint8_t *ac
  */
 probex_status_t arm_dap_batch_register(bool jtag, uint8_t flags, uint8_t ap, uint8_t address,
                                       uint32_t *value, bool ignore_fault, arm_dap_batch_result_t *result);
+#ifdef PROBEX_ARM_REGION_LIMIT
+/* Only for a homogeneous, non-recoverable AP read run in one DFP command. */
+probex_status_t arm_dap_read_selected(bool jtag, uint8_t ap, uint8_t address, bool first,
+                                       bool *overrun, uint32_t *value, uint8_t *ack);
+#endif
 /** Select an SWD multidrop target and read its identity.
  * @param[in] targetsel TARGETSEL value to send on the open SWD link.
  * @param[in] wake Whether to issue the multidrop wake sequence before selection.
@@ -103,17 +126,21 @@ probex_status_t arm_dap_batch_select_target(uint32_t targetsel, bool wake, uint6
  * @param[in] read true for a read, false for a write.
  * @param[in] address ADIv6 AP component register byte address.
  * @param[in,out] value 32-bit write payload or read destination.
- * @param[out] ack Wire acknowledgement from the operation.
+ * @param[in,out] result Wire acknowledgement and optional diagnostic destination.
  * @return ProbeX status for the selected AP register access.
  */
-probex_status_t arm_dap_batch_apv2(bool jtag, bool read, uint64_t address, uint32_t *value, uint8_t *ack);
+probex_status_t arm_dap_batch_apv2_cached(bool jtag, bool read, uint64_t address, uint32_t *value, arm_dap_batch_result_t *result,
+                                         arm_dap_apv2_cache_t *cache);
+probex_status_t arm_dap_batch_apv2(bool jtag, bool read, uint64_t address, uint32_t *value, arm_dap_batch_result_t *result);
 /** Execute a single extended MEM-AP access.
  * @param[in] jtag true for JTAG, false for SWD. The caller owns the link.
  * @param[in] request MEM-AP address, target byte address, architecture, width and direction.
  * @param[in,out] value Write payload or read destination, sized to the requested access width.
+ * @param[in,out] result Wire acknowledgement and optional diagnostic destination.
  * @return ProbeX status for setup, transfer, and completion checks.
  */
-probex_status_t arm_dap_batch_extended_mem(bool jtag, const arm_dap_extended_mem_t *request, uint64_t *value);
+probex_status_t arm_dap_batch_extended_mem(bool jtag, const arm_dap_extended_mem_t *request,
+                                           uint64_t *value, arm_dap_batch_result_t *result);
 bool arm_dap_tar_high_needs_clear(uint8_t ap);
 probex_status_t arm_dap_prepare_legacy_tar_high(bool jtag, uint8_t ap);
 #ifdef PROBEX_ARM_MEM_PIPELINE
@@ -123,7 +150,10 @@ typedef struct {
     bool active;
     bool jtag;
     bool swd_overrun;
+    bool restore;
     bool tar_valid;
+    uint8_t failed_ack;
+    arm_dap_diag_t *diag;
 } arm_dap_mem_run_t;
 probex_status_t arm_dap_mem_run_begin(arm_dap_mem_run_t *run, bool jtag, uint8_t ap);
 probex_status_t arm_dap_mem_run_word(arm_dap_mem_run_t *run, uint32_t address, bool read, uint32_t *value);
@@ -190,6 +220,8 @@ probex_status_t arm_dap_window_read(unsigned offset, uint32_t *value, const uint
  * @return Status of the SELECT write.
  */
 probex_status_t arm_dap_window_end(void);
+/** End a standalone SWD transaction. Only drained managed operations may park SWCLK. */
+void arm_dap_end_swd(bool drained);
 /** Close the retained memory batch and release its link state. */
 void arm_dap_close_batch(void);
 /** Close a successful drained memory batch, allowing the board to briefly park the link. */

@@ -60,7 +60,7 @@ ProbeX 的 [USB 协议](docs/ProbeX-Protocol.zh-CN.md)定义主机和调试探�
 
 ### Arm Cortex-M 原语
 
-参见 [Cortex-M 调试原语的实现与验证清单](docs/Cortex-M-Debug-Primitives-Enhancement-Plan.md)。
+参见 [Cortex-M 调试能力与验证矩阵](docs/Cortex-M-validation.zh-CN.md)。
 
 | 原语能力 | 固件本地完成的工作 |
 |---|---|
@@ -97,6 +97,7 @@ USB 计时诊断默认关闭。构建时用 `-DPROBEX_USB_STOP_TRACE=ON` 开启�
 | **akaLink Lite** | Arm SWD/JTAG、RISC-V 四线 JTAG 与 cJTAG（OScan1）、Raw JTAG/cJTAG、WCH SDI 与 RVSWD | 20-pin `J103` 目标接口经 SN74LVC1T45 电平转换：A 侧固定 3.3 V，B 侧跟随目标 `VTref`；`PB10` ADC 采样 `VTref`（5.1k/5.1k 分压，`1.7–5.0 V`）并检测掉压；`PA26`/Q104 控制 `nSRST`；状态灯 `PB11`/`PB12`；UART2 CDC（`PA08`/`PA09`）与 TDI/TDO 共用。无可编程目标供电。 | .uf2 (TinyUF2) / `flash_xip` |
 | **akaLink Pro A.0** | 与 Lite 共用扫描引擎，增加 J103.3 nTRST | PB10 测量跟随电源 VEE。保留 UART2，新增 J103.17 UART3 RX。应用开启 J103.19 的 5 V | 同一份 TinyUF2 和应用 |
 | [**Raspberry Pi Pico 2 (RP2350)**](ports/rp2350/README.md) | Arm SWD / JTAG、RISC-V JTAG / cJTAG、WCH SDI / RVSWD | 固定 3.3 V，nRESET、UART0，USB 全速 | BOOTSEL，独立 UF2 |
+| [**MCU-Link Base PA6 (LPC55S69 双核)**](ports/lpc55s69/README.md) | Arm SWD / JTAG、RISC-V JTAG / cJTAG（OScan1）、Raw JTAG | VTref 电平转换，nRESET、UART、USB 高速 | J3 ISP，BIN / HEX / UF2（OScan1 仅离线验证） |
 | [**Raspberry Pi Pico 1 (RP2040)**](ports/rp2040/README.zh-CN.md) | Arm SWD / JTAG、RISC-V JTAG / cJTAG、WCH SDI（10 MHz）/ RVSWD（25 MHz） | 固定 3.3 V，nRESET、UART0，USB 全速 | BOOTSEL，独立 UF2 |
 | [**AGM AG32（`AG32VF303` / `VF407` / `VH407` L100, TCX 48/32-pin）**](ports/ag32/QUICKSTART.zh-CN.md) | Arm SWD / JTAG、RISC-V JTAG、WCH SDI / RVSWD | 固定 3.3 V，nRESET、UART0，USB 全速，旧版 8 脚 / **16 脚排针交叉开关 + 免 SDK 改脚与 DAP 烧录** + 0-LUT 降级 | 单文件 `.bin`（`L48`/`Q32`/`L100`，内嵌 FPGA 比特流） |
 

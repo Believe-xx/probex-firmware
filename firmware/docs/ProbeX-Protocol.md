@@ -366,7 +366,7 @@ On **akaLink Lite** (profile 6), J103 pin 1 supplies the SN74LVC1T45 B side dire
 
 Callable immediately after `HELLO` without attaching to a target. Bit `kind - 1` in `cortex_m_links` / `rv32_links` maps to transport `kind` (e.g., `bit 0`=RISC-V JTAG, `bit 1`=cJTAG, `bit 2`=Arm SWD, `bit 3`=Arm JTAG, `bit 4`=WCH SDI, `bit 5`=WCH RVSWD).
 
-- **`cortex_m_actions`**: `bits 1–11` correspond to `Arm 0x0E` actions `1–11`. Bit 12 advertises the APv2 extensions in Section 7.4.
+- **`cortex_m_actions`**: `bits 1–11` correspond to `Arm 0x0E` actions `1–11`. Bit 12 advertises the APv2 extensions in Section 7.4. See Section 7.4 for bits 14–16.
 - **`rv32_actions`**: `bits 0–6` correspond to `RISC-V 0x3A` actions `0–6`; `bits 7–11` correspond to base RISC-V opcodes `0x07` (hart status), `0x08` (halt), `0x09` (resume), `0x0A` (step), `0x0C` (wait stop). Bits 12–15 advertise STOP_SNAPSHOT (0x3C), WAIT_STOP_SNAPSHOT (0x3E), DM_READV (0x3B) and DM_WALK (0x3D), respectively. Only available JTAG, cJTAG and direct DM links qualify. Older firmware may omit these bits. Check the attached interface before using fused commands.
 
 ---
@@ -706,20 +706,20 @@ WCH hosts check the interface bits for native transactions and stop capture (bit
 |---:|---|---|---|
 | `0x01` | `PROBE_SWD` | `clock_hz:u32` (`0`=default) | `ack:u8, reserved:u8[3], dpidr:u32` (may return 1 B `ack` on failure) |
 | `0x02` | `TRANSFER_SWD` | `clock_hz:u32, flags:u8, reserved:u8[3][, data:u32]` | `ack:u8, reserved:u8[3][, data:u32]`; `flags`: bit 0=APnDP, bit 1=RnW, bits 3:2=A[3:2], bit 4=ORUNDETECT, bit 5=line select |
-| `0x03` / `0x04` | `MEM_READ` / `MEM_WRITE` | `clock_hz:u32, address:u32, words:u16, ap:u8, flags:u8[, base:u64 | data]` | 32-bit MEM-AP block R/W, max `2,042` words (`8,168 B`), 4-byte aligned |
+| `0x03` / `0x04` | `MEM_READ` / `MEM_WRITE` | `clock_hz:u32, address:u32, words:u16, ap:u8, flags:u8[, base:u64[, address_hi:u32]][, data]` | Aligned 32-bit MEM-AP words, up to 2,042 per request. See Section 7.3 for APv2 write limits |
 | `0x05` | `NRESET` | `operation:u8` (`0`=query, `1`=assert, `2`=release) | `asserted:u8` (gated by `ENUM_DEBUG_TRANSPORTS` feature `bit 3`) |
 | `0x06` | `ATTACH_JTAG` | `clock_hz:u32, bypass_ir_bits:u8, flags:u8, reserved:u8[2]` | `idcode:u32`; `flags=0` full attach + power-up, `bit 0=1` attach from known Run-Test/Idle |
 | `0x07` | `PERIODIC_DUMP` | 17 B+ with optional `[addr:u32, bytes:u16]` segments | Periodic memory read (Section 7.5, feature `bit 4`) |
 | `0x08` | `RTT` | 12 B header (down-write appends data) | 12 B header (up-read appends data), Section 7.5 (feature `bit 5`) |
 | `0x09` | `CORE_REGISTER_BATCH` | 6 B header + `1–16 (up to 32 read-only)` × 6 B items | Ordered Cortex-M core register batch (Section 7.2, feature `bit 7`) |
-| `0x0A` | `GET_DFP_CAPS` | Empty | 12 B DFP batch capabilities & time budget (Section 7.3) |
+| `0x0A` | `GET_DFP_CAPS` | Empty or one byte `0x02` | 12 B DFP batch capabilities & time budget (Section 7.3) |
 | `0x0B` | `EXECUTE_DAP_BATCH` | 8 B header + `1–16` variable-length ops | Bounded DFP wire batch execution (Section 7.3) |
 | `0x0C` | `ATTACH_JTAG_CHAIN` | `clock_hz:u32, active_tap:u8, flags:u8, tap_count:u8, reserved:u8, ir_lengths[tap_count]` | Explicit multi-TAP chain (TDO→TDI order, ≤ 16 TAPs, total IR ≤ 64 bits, selected Arm DAP IR=4), returns `idcode:u32` |
 | `0x0D` | `SWJ_PINS` | Empty to query; 8 B to drive & sample | Direct SWJ / nRESET pin control (Section 7.3) |
 | `0x0E` | `NATIVE_DEBUG` | `action=0` (1 B) or 16 B header + payload | Cortex-M native run-control, FPB breakpoints & DWT watchpoints (Section 7.4) |
 | `0x0F` | `STRICT_DUMP` | 13 B header + `1–16` × `[addr:u32, bytes:u16]` | Strict-deadline paced streaming capture (Section 7.5) |
-| `0x10` | `SAMPLE_STREAM` | ≥ 14 B: `clock_hz:u32, ap:u8, address:u32, count:u32, encoding:u8` + encoding args | Dual-core high-rate Arm sample stream (`PROBEX_ARM_WORKER` builds on Pico 1 and Pico 2); emits `STREAM` blocks + terminal counters (12 B body for encodings 0–2, 28 B for encodings ≥ 3) (see [ports/rp2350/README.md](../ports/rp2350/README.md)) |
-| `0x11` | `SWO` | `op:u8, arg:u32` | akaLink Lite profile 6 only. Capture header or independent RATES descriptor. |
+| `0x10` | `SAMPLE_STREAM` | ≥ 14 B: `clock_hz:u32, ap:u8, address:u32, count:u32, encoding:u8` + encoding args | Dual-core high-rate Arm sample stream (`PROBEX_ARM_WORKER` builds such as Pico 2); emits `STREAM` blocks + terminal counters (12 B body for encodings 0–2, 28 B for encodings ≥ 3) (see [ports/rp2350/README.md](../ports/rp2350/README.md)) |
+| `0x11` | `SWO` | `op:u8, arg:u32` | akaLink Lite profile 6 and MCU-Link PA6. Query RATES only when CAPS bit 7 is set. |
 
 #### SWO rate discovery (Arm `0x03/0x11`)
 
@@ -753,29 +753,37 @@ Requires a **halted** core. Supports `1–16` ordered mixed read/write items (`k
 
 #### `0x0A GET_DFP_CAPS` (12 B Response)
 
-Layout: `version:u8(1), max_ops:u8(16), reserved:u16(0), swd_flags:u16, jtag_flags:u16, max_batch_us:u32(20000)`. Both bitmaps share the same bit meanings:
+An empty request returns `version:u8(1), max_ops:u8(16), reserved:u16(0), swd_flags:u16, jtag_flags:u16, max_batch_us:u32(20000)`. The table describes the two transport bitmaps.
 
 | Bit | Capability | Bit | Capability |
 |---:|---|---:|---|
 | `0` | SWJ output (`kind 1`) | `8` | SWDv2 `TARGETSEL` (`kind 7`) |
 | `1` | SWD input sample (`kind 2`) | `9` | DPv3 APv2 register (`kind 8`) |
-| `2` | Raw JTAG shift (`kind 3`) | `10` | Explicit JTAG chain (`0x0C`) |
+| `2` | Raw JTAG shift (`kind 3`) | `10` | SWD recovery v2 / explicit JTAG chain (`0x0C`) |
 | `3` | Raw SWD DAP (`kind 4`) | `11` | Extended MEM-AP (`kind 9`) |
 | `4` | ADIv5 MEM-AP (`kind 5`) | `12` | Direct SWJ pin control (`0x0D`) |
-| `5` | JTAG attach from Run-Test/Idle | `13` | Cortex-M native debug (`0x0E`) |
+| `5` | SWD diagnostics / JTAG attach from Run-Test/Idle | `13` | Cortex-M native debug (`0x0E`) |
 | `6` | Full DP/AP access (`kind 6`) | `14` | 32-item read-only `CORE_REGISTER_BATCH` (`0x09`) |
 | `7` | Recoverable per-item target fault (`0x80` flag) | `15` | SWD APv2 block read / JTAG banked WAIT |
 
-> With bit 15 of `swd_flags`, SWD `MEM_READ` accepts a 20-byte request. Set `ap=0, flags=1` and append the 4 KiB-aligned APv2 component base as little-endian `u64`. The target address remains 32-bit. The probe preserves CSW protection attributes, restarts TAR across 1 KiB boundaries and returns exactly `words × 4` bytes on success. Use `flags=0` for APv1 and all writes. On older probes and JTAG, use extended MEM-AP operations for APv2.
+**APv2 block transfers**. Bit 15 of the empty query’s `swd_flags` still permits a 20-byte SWD `MEM_READ` request. To discover additional support, send one byte `0x02` to `0x0A`. Supporting builds such as MCU-Link PA6 r7 return `version=2` and little-endian `block_flags:u16` at offset 2 in place of the reserved field. Other fields retain their meanings. Bits 0 and 1 advertise SWD reads and writes, bits 2 and 3 advertise JTAG reads and writes, and bit 4 permits the extra target address word. On `LENGTH_MISMATCH`, use the empty query. For unsupported operations select `kind 9` before starting the transfer. Portable SWD builds support bits 0 and 1. Check JTAG and wide address bits independently. A failed write can have committed a prefix. Never replay it or retry over another path.
+
+| `flags` | Header | Use |
+|---|---|---|
+| `0` | 12 B | APv1 using the existing `ap` index |
+| `1` | 20 B | APv2 with `ap=0`, append `base:u64`. The entire target range must fit below 4 GiB |
+| `3` | 24 B | APv2 with `ap=0`, append `address_hi:u32` after `base` to extend `address` to a 64-bit byte address |
+
+The APv2 component `base` in DP address space must be 4 KiB aligned, below 2^52 and within `DPIDR1.ASIZE`. Target memory at or above 4 GiB requires `CFG.LA`. JTAG requires an attached protocol v1 JTAG-DP in Run-Test/Idle at the attached clock. Successful reads return `words × 4` bytes. Append that many little-endian data bytes to the header for a write. Successful writes return an empty body. With an 8,180-byte payload limit, reads allow 2,042 words and writes allow 2,040 or 2,039 words for the 20- or 24-byte header respectively. Address ranges must not wrap. Firmware drains the pipeline and checks status at each 1 KiB window. Errors return no partial read data. Earlier writes may already have taken effect, so hosts must avoid automatically replaying a failed block.
 
 > Bit 15 (`0x8000`) in `jtag_flags` indicates that banked core reads handle WAIT after a register selector write. Without it, use single reads for JTAG above 1 MHz. Bit 14 alone only describes packet capacity.
 
-> Bit 14 (`0x4000`) permits up to 32 read-only items per `0x09` request on that transport. Without this bit, or for any request containing writes, the limit remains 16. The `0x0B` `max_ops` field is unchanged. akaLink Lite, HSLink Pro, HPM5301EVK Lite and HPM5300EVK all enable this capability and report `swd_flags = 0xFBDB`, `jtag_flags = 0xFEF5` with native debug enabled (`0xDBDB` / `0xDEF5` without native debug).
-> Boards with full DFP and native debug but without bit 14 report `swd_flags = 0xBBDB`, `jtag_flags = 0x3EF5` (`0x9BDB` / `0x1EF5` without native debug).
+> Bit 14 (`0x4000`) permits up to 32 read-only items per `0x09` request on that transport. Without this bit, or for any request containing writes, the limit remains 16. The `0x0B` `max_ops` field is unchanged. akaLink Lite, HSLink Pro, HPM5301EVK Lite and HPM5300EVK all enable this capability and report `swd_flags = 0xFBFB`, `jtag_flags = 0xFEF5` with native debug enabled (`0xDBFB` / `0xDEF5` without native debug).
+> Boards with full DFP and native debug but without bit 14 report `swd_flags = 0xBFFB`, `jtag_flags = 0x3EF5` (`0x9FFB` / `0x1EF5` without native debug).
 
 #### `0x0B EXECUTE_DAP_BATCH`
 
-- **Request Header (8 B)**: `clock_hz:u32, transport:u8 (3=SWD, 4=JTAG), reserved:u8(0), op_count:u16 (1–16)`, followed by `op_count` variable-length records `[kind:u8, length:u8, data[length]]`.
+- **Request Header (8 B)**: `clock_hz:u32, transport:u8 (3=SWD, 4=JTAG), flags:u8, op_count:u16 (1–16)`, followed by `op_count` variable-length records `[kind:u8, length:u8, data[length]]`.
 - **Operation Kinds (`kind`)**:
 
 | `kind` | `data` Layout | Behavior & Result (`value:u64`) |
@@ -791,7 +799,15 @@ Layout: `version:u8(1), max_ops:u8(16), reserved:u16(0), swd_flags:u16, jtag_fla
 | `9` | `arch:u8 (5\|6), width:u8 (8\|16\|32\|64), read:u8, reserved:u8, ap:u64, addr:u64, value:u64` | Extended MEM-AP access (ADIv5 index or ADIv6 4 KiB base); 64-bit accesses handle dual DRW and restore `CSW`/high `TAR` |
 
 - **Response (8 B header + `completed` × 12 B)**:
-  - Header: `completed:u16, failed_index:u16 (0xFFFF=all ok), failed_ack:u8, reserved:u8[3]`.
+  - Header: `completed:u16, failed_index:u16 (0xFFFF=all ok), failed_ack:u8, diagnostic:u8, reserved:u8[2]`.
+  - On SWD, bit 5 permits flags=0x80 (v1). Bits 5 and 10 together also permit flags=0xC0 (v2). Send zero for JTAG or when diagnostics are unavailable. For a terminal wire failure in kind 5, 6, 8 or 9, diagnostic=1 appends exactly twelve bytes after the completed items. This replaces the failed item's unused slot. All other replies retain the v1 layout (diagnostic=0 when a header exists). Never replay on a malformed receipt.
+  `version, stage, request, ack, wait_retries, primary_status, abort_status, abort_ack, restore_status, cleanup_stage, cleanup_status, cleanup_ack`
+  - Versions 1 and 2. Stage low nibble 1–13 denotes DP, SELECT, CTRL/STAT, AP, IDR, CFG, CSW, TAR, TAR_HIGH, DRW, RDBUFF, sticky error or ABORT. For RDBUFF the high nibble identifies the posted AP register (4–10, zero if unknown). Request includes ORUNDETECT. ACK is the first failing exchange's sample before logical fault conversion. Zero can also indicate no usable sample.
+  - Version 2 retains the 12-byte slot. Bits 2:0 of abort_ack carry the first ACK. Bits 5:3 are reserved zero. Bits 7:6 are 00 when no second DAPABORT was issued, 10 if it failed, 11 if confirmed. A second abort can occur only after a successful first abort and another terminal AP WAIT during CSW restoration. A failed restore remains a failure even when the final abort succeeds.
+  - Version 2 stage 14 indicates batch exit with a live MEM-AP pipeline. The completed prefix identifies the owner. The next index was not issued on a deadline exit. Request and ACK are zero and retries are unknown. Primary status retains the interruption. CSW restoration, secondary failure and any abort are reported separately. Never replay the prefix.
+  - Retries exclude the initial attempt (255 unknown). First DAPABORT and CSW restore use 255 for unattempted, zero for success. Unused ACKs and absent secondary errors are zero. The original error survives cleanup. No target data is appended.
+  - On a failed SWD MEM-AP operation (kind 5 or 9), `failed_ack` reports the ACK of the failed transfer when available. Older firmware can return zero even on a target fault. A zero by itself does not identify the wire failure. The status remains authoritative, including when a data parity error follows ACK OK.
+  - MEM-AP kinds 5 and 9 check CTRL/STAT after saving CSW, verifying a changed mode and completing data. SWD drains the last posted result through RDBUFF. JTAG already completes APACC. A clean width rejection restores changed CSW without issuing DRW. An uncertain wire failure stops the batch without replay or blind restoration. Re-establish the AP configuration before resuming. Reserve up to 31 SWD transfers for kind 9, and 16 for kind 5 plus any recovery budget.
   - Per-item result: `ack:u8, status:u8, reserved:u8[2], value:u64` (`ack=0` for wire shifts & MEM-AP success; `ack=1` for `kind 6/7/8` success). Empty body on preflight or pin-acquire failure.
 - **Execution Semantics**:
   - All records, clock, estimated wire budget (≤ `20,000 µs`), reply size, pin ownership, and VTref are validated before acquiring the wire. On JTAG, `kind 5/6/8/9` require an attached session in Run-Test/Idle (`NOT_CONFIGURED` / `INVALID_STATE` otherwise).
@@ -808,7 +824,7 @@ Runs over powered Arm SWD or attached Arm JTAG (in Run-Test/Idle) via an APv1 or
 
 #### Capability Query (`action = 0`, 1 B Request Body)
 
-Returns fixed **8 B**: `version:u8(1), tracked_cores:u8(8), tracked_points:u8(16), max_wait_ms:u8(20), actions:u32` (`actions` sets bits by action number, currently `bits 1–11`). Bit 12 advertises the APv2 extensions in Section 7.4.
+Returns fixed **8 B**: `version:u8(1), tracked_cores:u8(8), tracked_points:u8(16), max_wait_ms:u8(20), actions:u32` (`actions` sets bits by action number, baseline `bits 1–11`). Bit 12 advertises the APv2 extensions in Section 7.4. See Section 7.4 for bits 14–16.
 
 #### Transaction Request Header (16 B, Actions `1–9`) & Preflight Rules
 
@@ -840,7 +856,16 @@ Returns fixed **8 B**: `version:u8(1), tracked_cores:u8(8), tracked_points:u8(16
 
 #### Register snapshots and APv2 core operations
 
-Native Arm debug builds advertise `0x00001FFE`. Bit 12 is an extension flag. Operation 12 remains nested under action 11 and requires only bit 11.
+Native Arm debug builds advertise `0x0001DFFE`. Bit 12 is an extension flag. Operation 12 remains nested under action 11 and requires only bit 11.
+
+Negotiate individual bits. Bit 13 is reserved. APv2 block writes use only DFP v2 `block_flags`.
+
+- Bit 14. Only an execution point install with `RESOURCE_CONFLICT`, successful cleanup and `detail=0xff00` indicates a completed FPB scan with no free slot and no comparator write. A full tracking table returns `OVERFLOW`.
+- Bit 15. WAIT stops polling on the first reset or lockup. Check `S_RESET_ST` and `S_LOCKUP` in a valid DHCSR receipt even on `TIMEOUT`.
+- Bit 16. Action 16 installs execution points on a halted core. Use the 16-byte APv1 header or the 24-byte APv2 envelope with bits 11 and 12. Set `option=0`, `argument=N`, then append N halfword-aligned little-endian u32 addresses. N ranges from 1 to `tracked_points`. Reserve N consecutive tokens starting at a fresh nonzero token without wrap. Handle i is token+i starting at i=0.
+- On success the 32-byte receipt reports the installed prefix length in `detail`. Only confirmed FPB exhaustion allows short success. Other errors trigger reverse rollback and report the retained prefix length and cleanup status. If the outcome is uncertain, query action 9 using the first token on the same route. Never replay. Use individual installs on older probes.
+
+After confirmed FPB exhaustion, the host may use Flash breakpoints for the remaining addresses if the target and user policy allow it. The host saves and restores the target context, runs the FLM algorithm and verifies the result. The probe does not store a snapshot of the target workspace.
 
 Native command 0x0E advertises APv2 core operations with action bit 11. Its 24-byte body is [11, operation, wait_ms:u16, hz:u32, token:u32, argument:u32, base:u64], little endian. Supply the active DP’s 4 KiB aligned component base below 2^52. Operations use the original token and argument rules for status (1), halt (2), resume (3), step (4), wait (5), result (9) and step with registers (10). Operation 12 reads R0–R15 and xPSR from a halted core with wait, token and argument zero. Replies identify the inner operation. Both register operations use the snapshot layout below. RESULT requires the original base and token.
 
@@ -956,6 +981,9 @@ The following **12 sub-MHz steps** map in order to `freq_bitmap` `bits 101–112
 | WCH SDI (HSLink Pro / akaLink Lite) | 1, 2, 5, 6, 9 | 7 (100 and 500 kHz below 1 MHz) |
 | WCH RVSWD (FGPIO reference EVK boards) | 1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 15, 18, 20, 24 | 26 |
 | WCH RVSWD (HSLink Pro / akaLink Lite) | 1, 2, 5, 10, 15, 20 | 8 (100 and 500 kHz below 1 MHz) |
+| SWD, Arm JTAG and four-wire JTAG (MCU-Link PA6 Fast GPIO, 150 MHz) | 1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 15, 18, 20, 25, 30 | 18 including 100, 200 and 500 kHz. Bit cycles round up to the next whole CPU cycle |
+| WCH SDI (MCU-Link PA6 r10, timing reference) | 1, 2, 4, 5, 8 (experimental) | 7 including 100 and 500 kHz |
+| WCH RVSWD (MCU-Link PA6 r10, short frame) | 1 | 3 including 100 and 500 kHz |
 | JTAG, Arm JTAG, cJTAG, Arm SWD (Pico 1) | 1–12, 15, 20, 25 | 17 (including 100 and 500 kHz) |
 | WCH SDI (Pico 1) | 1–10 | 22 |
 | WCH RVSWD (Pico 1) | 1–6, 8, 9, 10, 12, 15, 18, 20, 25 | 26 |
@@ -1005,6 +1033,7 @@ Each logical TAP bit expands to 3 `TCKC` cycles: cycle 1 drives inverted `TDI` (
 
 - T/BDT 004—2024 §6.3.2.2 defines normal 2X mode after reset. In units of the target debug interface period `Ts`, a one stays low for `(1,4)Ts` and a zero for `(6,64)Ts`. The high interval between bits must be in `(1,16)Ts`. A continuous high of `18Ts` generates STOP.
 - ProbeX sends MSB first and uses low pulses of about `1.125T` for one and `7T` for zero. Read slots issue a short pulse, release `SWIO` and normally sample at `5T`. Line reset holds the line low for about `512T`.
+- At the experimental 8 MHz setting, MCU-Link PA6 r10 samples at about `4T` plus GPIO latency and checks for a high level about `1T` after reset release. Other PA6 settings use `5T` and `3T`, respectively. See the [PA6 timing study](../ports/lpc55s69/WCH-validation.zh-CN.md).
 - HSLink Pro checks SWIO about `3T` after releasing line reset. If still low, the host drives high for about 100 ns after each transmit pulse, then releases the line. Read slots release immediately after the low pulse and sample at about `8.5T` in this mode. The standard header sends the start bit, seven address bits and the read/write bit in order.
 - Standard frame is `9` header slots + `32` data slots; Bypass Packet mode compresses the header to `1` slot.
 
@@ -1012,7 +1041,7 @@ Each logical TAP bit expands to 3 `TCKC` cycles: cycle 1 drives inverted `TDI` (
 
 ![WCH RVSWD timing](figures/rvswd-en.svg)
 
-`SWDIO` transitions while `SWCLK` is high mark `START` and `STOP`. Short frames are fixed at **52 bits** (MSB-first) with 1 trailing clock; 2-bit status `01`=OK, `11`=BUSY.
+`SWDIO` transitions while `SWCLK` is high mark `START` and `STOP`. Short frames are fixed at **52 bits** (MSB-first) with 1 trailing clock. ProbeX interprets `01` as OK and `11` as BUSY by default. A parity-checked dual-mode CPBR with a valid version and reserved bits allows `11` on short frames. The trailer has no universal ACK semantics across target families.
 
 | Bits | Short Read Frame (52 bits) | Short Write Frame (52 bits) |
 |---|---|---|
@@ -1042,5 +1071,6 @@ Hosts should always discover capabilities dynamically via `GET_FIRMWARE_INFO`, `
 | **ESP32-C6 Wi-Fi (`probex-firmware-esp`)** | `16` | ESP-IDF | All 6 (JTAG/SWD ≤ 20 MHz, cJTAG/WCH ≤ 10 MHz; TCP `:7799`, max payload `4,092 B`) | Native USB Serial/JTAG console | Fixed 3.3 V | Unsupported | SPI `0x11` (`x1`/`x2`), private GPIO/Reset `0x80` |
 | **ProbeX Pico 1 (RP2040)** | `8` | RP2040 BOOTSEL UF2 (`PXP1-`) | All 6 + `nRESET` (PIO up to 25 MHz; USB FS; `Arm 0x10`, `RISC-V 0x3F/0x40`) | UART0 (`GP0/GP1`) | Fixed 3.3 V (no VTref sense) | Unsupported | — |
 | **ProbeX Pico 2 (RP2350)** | `7` | RP2350 BOOTSEL UF2 (`PXP2-`) | All 6 + `nRESET` (PIO up to 30 MHz; USB FS; `Arm 0x10`, `RISC-V 0x3F/0x40`) | UART0 (`GP0/GP1`) | Fixed 3.3 V (no VTref sense) | Unsupported | — |
+| [**MCU-Link Base PA6**](../ports/lpc55s69/README.md) | `18` | BIN / HEX / [optional UF2](../ports/lpc55s69/uf2/README.md) (`PXML-`) | Arm SWD / JTAG, RISC-V JTAG, Raw JTAG, WCH RVSWD (100 / 500 / 1000 kHz), WCH SDI + `nRESET` | FC0 (`P0_24/P0_25`) | VTref level shifting, no sensing | USB configuration indicator only | — |
 
 akaLink Pro A.0, HPM5E00EVK and Pico 2 report profile ID `7` in their respective firmware builds. Use the USB product identity and reported capabilities to distinguish them.

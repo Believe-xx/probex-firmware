@@ -59,6 +59,34 @@ static uint64_t arm_monitor_ticks(void)
     return probex_pal_timer_ticks();
 }
 
+#ifdef PROBEX_ARM_REGION_LIMIT
+/* Compile the validated descriptor list once. Preserve order, repeated
+ * locations and exact widths. Never coalesce across the 1 KiB TAR wrap.
+ * Peripheral, external and system regions retain per-region checks. */
+static unsigned plan_regions(const uint8_t *p, unsigned length, probex_arm_region_t *runs)
+{
+    unsigned count = 0;
+    for (unsigned at = 5; at < length; at = at == 5 ? ARM_DUMP_REQUEST_SIZE : at + ARM_DUMP_REGION_SIZE) {
+        uint32_t address = probex_load_le32(p + at);
+        unsigned left = probex_load_le16(p + at + 4U);
+        if (address >= 0x40000000U || left > 0x40000000U - address) return 0;
+        while (left) {
+            unsigned span = MIN(left, 1024U - (address & 1023U));
+            if (count && (address & 1023U) &&
+                runs[count - 1U].address + 4U * runs[count - 1U].words == address) {
+                runs[count - 1U].words += span / 4U;
+            } else {
+                if (count == PROBEX_ARM_REGION_LIMIT) return 0;
+                runs[count++] = (probex_arm_region_t){address, span / 4U};
+            }
+            left -= span;
+            address += span;
+        }
+    }
+    return count;
+}
+#endif
+
 probex_status_t tunnel_arm_periodic_dump_handle(const probex_session_t *session, const tunnel_frame_t *request,
                                                 tunnel_reply_t *reply)
 {
@@ -130,6 +158,30 @@ probex_status_t tunnel_arm_periodic_dump_handle(const probex_session_t *session,
     uint64_t next = arm_monitor_ticks();
     uint8_t *record = reply->body + ARM_DUMP_REPLY_SIZE;
     unsigned completed = 0U;
+#ifdef PROBEX_JTAG_SAMPLE_RUN
+    /* sample_begin has validated the DP and selected APACC. Multi-TAP
+     * chains keep the generic scanner, including their BYPASS bits. */
+    if (fixed && arm_jtag_selected() && !arm_jtag_sample_bypass() &&
+        PROBEX_SWD_MONITOR_ACTIVE() && period <= UINT32_MAX) {
+        if (!PROBEX_JTAG_SAMPLE_RUN(record, samples, (uint32_t)period, next)) {
+            /* Leave JTAG selected but inactive until explicit reattach,
+             * as for a failed generic posted scan. */
+            debug_transport_release();
+            status = probex_usb_protocol_reset_pending() ? PROBER_STATUS_CANCELLED : PROBER_STATUS_IO_FAULT;
+        } else {
+            status = arm_jtag_sample_flush(record + samples * record_size - 4U);
+            if (status == PROBER_STATUS_OK) completed = samples;
+        }
+        goto done;
+    }
+#endif
+#ifdef PROBEX_SWD_SAMPLE_RUN
+    if (fixed && PROBEX_SWD_MONITOR_ACTIVE() && !arm_jtag_selected() && period <= UINT32_MAX) {
+        if (!PROBEX_SWD_SAMPLE_RUN(record, samples, (uint32_t)period, next, &completed))
+            status = probex_usb_protocol_reset_pending() ? PROBER_STATUS_CANCELLED : PROBER_STATUS_IO_FAULT;
+        goto done;
+    }
+#endif
     if (fixed) {
         /* Publish a group only after the last posted value and sticky
          * status have been checked. Time each access at its issue point. */
@@ -172,6 +224,13 @@ probex_status_t tunnel_arm_periodic_dump_handle(const probex_session_t *session,
             completed += count;
         }
     }
+#ifdef PROBEX_ARM_REGION_LIMIT
+    probex_arm_region_t runs[PROBEX_ARM_REGION_LIMIT];
+    const bool jtag = arm_jtag_selected();
+    const unsigned n = fixed || !PROBEX_SWD_MONITOR_ACTIVE() ||
+        (jtag && (arm_jtag_sample_bypass() || arm_jtag_uses_protocol_v1()))
+        ? 0 : plan_regions(p, request->body_length, runs);
+#endif
     for (; completed < samples; ++completed) {
         uint64_t now;
         do {
@@ -182,10 +241,27 @@ probex_status_t tunnel_arm_periodic_dump_handle(const probex_session_t *session,
             now = arm_monitor_ticks();
         } while (now < next);
         uint8_t *data = record + 8U;
+#ifdef PROBEX_ARM_REGION_LIMIT
+        if (n) {
+            if (jtag)
+                status = arm_jtag_read_regions(ap, runs, n, data);
+            else if (!PROBEX_SWD_REGIONS(runs, n, data))
+                status = probex_usb_protocol_reset_pending() ? PROBER_STATUS_CANCELLED : PROBER_STATUS_IO_FAULT;
+            if (status != PROBER_STATUS_OK) goto done;
+        } else
+#endif
         for (unsigned offset = 5U; offset < request->body_length;
              offset = offset == 5U ? ARM_DUMP_REQUEST_SIZE : offset + ARM_DUMP_REGION_SIZE) {
             const unsigned width = probex_load_le16(p + offset + 4U);
-            status = arm_dap_memory(hz, ap, probex_load_le32(p + offset), width / 4U, NULL, data, true);
+#ifdef PROBEX_SWD_READ_REGION
+            if (PROBEX_SWD_MONITOR_ACTIVE() && !arm_jtag_selected()) {
+                if (!PROBEX_SWD_READ_REGION(probex_load_le32(p + offset), width / 4U, data))
+                    status = probex_usb_protocol_reset_pending() ? PROBER_STATUS_CANCELLED : PROBER_STATUS_IO_FAULT;
+            } else
+#endif
+            {
+                status = arm_dap_memory(hz, ap, probex_load_le32(p + offset), width / 4U, NULL, data, true);
+            }
             if (status != PROBER_STATUS_OK)
                 goto done;
             data += width;
@@ -201,11 +277,8 @@ done:
         probex_pal_usb_defer_callbacks(false);
     }
 #endif
-    if (fixed) {
-        const probex_status_t cleanup = arm_dap_sample_end(ap, status == PROBER_STATUS_OK);
-        if (status == PROBER_STATUS_OK)
-            status = cleanup;
-    }
+    if (fixed && status == PROBER_STATUS_OK)
+        status = arm_dap_sample_end(ap, true);
     if (status == PROBER_STATUS_OK)
         arm_dap_finish_batch();
     else
@@ -224,6 +297,14 @@ static probex_status_t arm_rtt_memory(uint32_t hz, uint8_t ap, uint32_t address,
 #if defined(PROBEX_ENABLE_ARM_PACED_RTT) && PROBEX_ENABLE_ARM
     if (arm_paced_active())
         return arm_paced_rtt_memory(address, words, write, read);
+#endif
+#ifdef PROBEX_SWD_READ_REGION
+    /* Only borrow an already configured, matching SWD read session.
+     * A fresh request and any direction change go through the DAP layer. */
+    if (!write && read && PROBEX_SWD_MONITOR_ACTIVE() && !arm_jtag_selected() && arm_dap_read_batch_matches(hz, ap)) {
+        if (PROBEX_SWD_READ_REGION(address, words, read)) return PROBER_STATUS_OK;
+        return probex_usb_protocol_reset_pending() ? PROBER_STATUS_CANCELLED : PROBER_STATUS_IO_FAULT;
+    }
 #endif
     return arm_dap_rtt_memory(hz, ap, address, words, write, read);
 }

@@ -4,7 +4,7 @@
 
 int main(void)
 {
-    assert(tunnel_arm_native_actions() == 0x1ffeU);
+    assert(tunnel_arm_native_actions() == 0x1dffeU);
     uint8_t body[28] = {ARM_NATIVE_APV2, ARM_NATIVE_STEP_REGS};
     tunnel_frame_t frame = {.body = body, .body_length = 24U};
     probex_store_le64(body + 16, UINT64_C(0x100009000));
@@ -12,6 +12,23 @@ int main(void)
     assert(!valid_request(ARM_NATIVE_STEP_REGS, 0, 0, 0, &frame));
     assert(valid_request(ARM_NATIVE_READ_REGS, 0, 0, 0, &frame));
     assert(!valid_request(ARM_NATIVE_INSTALL, 0, 1, 0, &frame));
+    frame.body_length = 28U;
+    assert(valid_request(ARM_NATIVE_GROUP, 0, 1, 1, &frame));
+    assert(!valid_request(ARM_NATIVE_GROUP, 0, 1, 2, &frame));
+    assert(!valid_request(17, 0, 1, 1, &frame));
+    body[24] = 1U;
+    assert(!valid_request(ARM_NATIVE_GROUP, 0, 1, 1, &frame));
+    body[24] = 0U;
+    body[0] = ARM_NATIVE_GROUP;
+    probex_store_le32(body + 16, 0x2000U);
+    probex_store_le32(body + 20, 0x2002U);
+    frame.body_length = 24U;
+    assert(valid_request(ARM_NATIVE_GROUP, 0, UINT32_MAX - 1U, 2, &frame));
+    assert(!valid_request(ARM_NATIVE_GROUP, 0, UINT32_MAX, 2, &frame));
+    assert(!valid_request(ARM_NATIVE_GROUP, 1, 1, 2, &frame));
+    assert(!valid_request(ARM_NATIVE_GROUP, 0, 0, 2, &frame));
+    body[0] = ARM_NATIVE_APV2;
+    probex_store_le64(body + 16, UINT64_C(0x100009000));
     frame.body_length = 28U;
     body[24] = ARM_POINT_ACCESS;
     body[26] = 32;

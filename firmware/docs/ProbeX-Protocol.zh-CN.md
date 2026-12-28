@@ -362,7 +362,7 @@ stateDiagram-v2
 
 无需附接目标即可调用。`cortex_m_links` 与 `rv32_links` 的第 `kind - 1` 位对应 4.3 节传输编号（如 `bit 2`=Arm SWD、`bit 3`=Arm JTAG、`bit 0`=RISC-V JTAG、`bit 1`=RISC-V cJTAG、`bit 4`=WCH SDI、`bit 5`=WCH RVSWD）。
 
-- **`cortex_m_actions`**：`bits 1–11` 对应 `Arm 0x0E` 的 `action 1–11`（停机快照、停核、带 stop ID 校验恢复/单步、等待停机、FPB/DWT 查询、安装/清除点位、查最近回执、单步带快照与 APv2 核调试）。 位 12 表示支持 7.4 节的 APv2 扩展。
+- **`cortex_m_actions`**：`bits 1–11` 对应 `Arm 0x0E` 的 `action 1–11`（停机快照、停核、带 stop ID 校验恢复/单步、等待停机、FPB/DWT 查询、安装/清除点位、查最近回执、单步带快照与 APv2 核调试）。 位 12 表示支持 7.4 节的 APv2 扩展。 位 14–16 见 7.4 节。
 - **`rv32_actions`**：`bits 0–6` 对应 `RISC-V 0x3A` 的 `action 0–6`；`bits 7–11` 依次对应基础 RISC-V 命令 `0x07`（核心状态）、`0x08`（停核）、`0x09`（恢复）、`0x0A`（单步）、`0x0C`（等待停核）。 位 12–15 依次表示 STOP_SNAPSHOT (0x3C)、WAIT_STOP_SNAPSHOT (0x3E)、DM_READV (0x3B)、DM_WALK (0x3D)。仅列出可用的 JTAG、cJTAG 和支持直接 DM 的链路。旧固件可能省略这些位，使用融合命令前应检查已连接接口的能力。
 
 ---
@@ -702,20 +702,20 @@ WCH 主机按接口能力位启用原生事务和停机采集（位 60–63）�
 |---:|---|---|---|
 | `0x01` | `PROBE_SWD` | `clock_hz:u32`（`0` 选默认） | `ack:u8, reserved:u8[3], dpidr:u32`（失败可仅返回 1 B `ack`） |
 | `0x02` | `TRANSFER_SWD` | `clock_hz:u32, flags:u8, reserved:u8[3][, data:u32]` | `ack:u8, reserved:u8[3][, data:u32]`；`flags`: bit 0=APnDP、bit 1=RnW、bits 3:2=A[3:2]、bit 4=ORUNDETECT、bit 5=线路选择 |
-| `0x03` / `0x04` | `MEM_READ` / `MEM_WRITE` | `clock_hz:u32, address:u32, words:u16, ap:u8, flags:u8[, base:u64 | data]` | MEM-AP 32 位块读写，单笔最多 `2,042` 字（`8,168 B`），地址须 4 B 对齐 |
+| `0x03` / `0x04` | `MEM_READ` / `MEM_WRITE` | `clock_hz:u32, address:u32, words:u16, ap:u8, flags:u8[, base:u64[, address_hi:u32]][, data]` | MEM-AP 32 位块读写，地址须 4 B 对齐，单笔最多 2,042 字。APv2 写入上限见 7.3 节 |
 | `0x05` | `NRESET` | `operation:u8`（`0`=查询、`1`=拉低、`2`=释放） | `asserted:u8`（取决于 `ENUM_DEBUG_TRANSPORTS` 特性位 `bit 3`） |
 | `0x06` | `ATTACH_JTAG` | `clock_hz:u32, bypass_ir_bits:u8, flags:u8, reserved:u8[2]` | `idcode:u32`；`flags=0` 标准附接并确认电源，`bit 0=1` 从已知 Run-Test/Idle 附接 |
 | `0x07` | `PERIODIC_DUMP` | 17 B 起 + 可选多段 `[addr:u32, bytes:u16]` | 周期内存读取（见 7.5 节，特性位 `bit 4`） |
 | `0x08` | `RTT` | 12 B 头（下行附数据） | 12 B 头（上行附数据），见 7.5 节（特性位 `bit 5`） |
 | `0x09` | `CORE_REGISTER_BATCH` | 6 B 头 + `1–16（只读可达 32）` 项 6 B 描述 | 核心寄存器有序批量读写（见 7.2 节，特性位 `bit 7`） |
-| `0x0A` | `GET_DFP_CAPS` | 空 | 12 B DFP 批处理能力与预算（见 7.3 节） |
+| `0x0A` | `GET_DFP_CAPS` | 空或单字节 `0x02` | 12 B DFP 批处理能力与预算（见 7.3 节） |
 | `0x0B` | `EXECUTE_DAP_BATCH` | 8 B 头 + `1–16` 条变长操作 | 有界 DFP 线上操作批执行（见 7.3 节） |
 | `0x0C` | `ATTACH_JTAG_CHAIN` | `clock_hz:u32, active_tap:u8, flags:u8, tap_count:u8, reserved:u8, ir_lengths[tap_count]` | 指定多 TAP 链（TDO→TDI 顺序，最多 16 个 TAP、总 IR ≤ 64 位，所选 Arm DAP IR=4 位），返回 `idcode:u32` |
 | `0x0D` | `SWJ_PINS` | 空为查询；8 B 为驱动并等待采样 | SWJ / nRESET 引脚直接读写（见 7.3 节） |
 | `0x0E` | `NATIVE_DEBUG` | `action=0`（1 B）或 16 B 头 + 可选参数 | Cortex-M 原生运行控制、FPB 断点与 DWT 观察点（见 7.4 节） |
 | `0x0F` | `STRICT_DUMP` | 13 B 头 + `1–16` 段 `[addr:u32, bytes:u16]` | 严格定时周期流式采样（见 7.5 节） |
-| `0x10` | `SAMPLE_STREAM` | ≥ 14 B：`clock_hz:u32, ap:u8, address:u32, count:u32, encoding:u8` + 编码参数 | 双核高速 Arm 采样流（`PROBEX_ARM_WORKER` 构建，包括 Pico 1 和 Pico 2）；持续回传 `STREAM` 数据块，末尾附 12 B（编码 0–2）或 28 B（编码 ≥ 3）的终止帧载荷（详见 [ports/rp2350/README.md](../ports/rp2350/README.md)） |
-| `0x11` | `SWO` | `op:u8, arg:u32` | 仅 akaLink Lite profile 6。返回采集头或独立的 RATES 描述符。 |
+| `0x10` | `SAMPLE_STREAM` | ≥ 14 B：`clock_hz:u32, ap:u8, address:u32, count:u32, encoding:u8` + 编码参数 | 双核高速 Arm 采样流（`PROBEX_ARM_WORKER` 构建如 Pico 2）；持续回传 `STREAM` 数据块，末尾附 12 B（编码 0–2）或 28 B（编码 ≥ 3）的终止帧载荷（详见 [ports/rp2350/README.md](../ports/rp2350/README.md)） |
+| `0x11` | `SWO` | `op:u8, arg:u32` | akaLink Lite profile 6 和 MCU-Link PA6。仅在 CAPS 位 7 置位时查询 RATES。 |
 
 #### SWO 波特率查询（Arm `0x03/0x11`）
 
@@ -749,29 +749,37 @@ WCH 主机按接口能力位启用原生事务和停机采集（位 60–63）�
 
 #### `0x0A GET_DFP_CAPS`（12 B 响应）
 
-布局：`version:u8(1), max_ops:u8(16), reserved:u16(0), swd_flags:u16, jtag_flags:u16, max_batch_us:u32(20000)`。`swd_flags` 与 `jtag_flags` 共用位义：
+空请求返回 `version:u8(1), max_ops:u8(16), reserved:u16(0), swd_flags:u16, jtag_flags:u16, max_batch_us:u32(20000)`。下表列出 `swd_flags` 和 `jtag_flags` 的位义。
 
 | Bit | 能力 | Bit | 能力 |
 |---:|---|---:|---|
 | `0` | SWJ 输出（`kind 1`） | `8` | SWDv2 `TARGETSEL`（`kind 7`） |
 | `1` | SWD 输入采样（`kind 2`） | `9` | DPv3 APv2 寄存器（`kind 8`） |
-| `2` | 原始 JTAG 移位（`kind 3`） | `10` | 显式 JTAG 链（`0x0C`） |
+| `2` | 原始 JTAG 移位（`kind 3`） | `10` | SWD 恢复诊断 v2 / 显式 JTAG 链（`0x0C`） |
 | `3` | 原始 SWD DAP（`kind 4`） | `11` | 扩展 MEM-AP（`kind 9`） |
 | `4` | ADIv5 MEM-AP（`kind 5`） | `12` | SWJ 引脚直接控制（`0x0D`） |
-| `5` | 从 Run-Test/Idle 附接 JTAG | `13` | Cortex-M 原生调试（`0x0E`） |
+| `5` | SWD 故障诊断 / 从 Run-Test/Idle 附接 JTAG | `13` | Cortex-M 原生调试（`0x0E`） |
 | `6` | 完整 DP/AP 访问（`kind 6`） | `14` | `CORE_REGISTER_BATCH`（`0x09`）最多 32 项只读 |
 | `7` | 可恢复的逐项目标错误（`0x80` 标志） | `15` | SWD APv2 块读 / JTAG 核寄存器分组读 WAIT |
 
-> 当 `swd_flags` 位 15 置位时，SWD 的 `MEM_READ` 可发送 20 字节请求。设 `ap=0, flags=1`，在原请求后追加 4 KiB 对齐的 APv2 组件基址（小端 `u64`）。目标地址仍为 32 位。探针保留 CSW 保护属性，跨 1 KiB 边界时重设 TAR，成功时返回 `words × 4` 字节。APv1 和所有写请求仍用 `flags=0`。旧探针和 JTAG 继续使用扩展 MEM-AP 操作访问 APv2。
+**APv2 连续读写**　空查询的 `swd_flags` 位 15 仍表示支持 SWD 的 20 字节 `MEM_READ` 请求。要查询更多能力，向 `0x0A` 发送单字节 `0x02`。支持此扩展的固件（如 MCU-Link PA6 r7）返回 `version=2`，在偏移 2 处用小端 `block_flags:u16` 替代保留字段，其他字段不变。位 0、1 分别表示 SWD 读、写，位 2、3 分别表示 JTAG 读、写，位 4 允许追加目标地址高字。若返回 `LENGTH_MISMATCH`，主机可用空查询获取原有能力。缺少相应能力时，在发起传输前选用 `kind 9`。 通用 SWD 构建支持位 0、1。仅在实际支持时声明 JTAG 和高地址位。写入失败时可能已有部分数据生效，不得自动重发或改用另一条路径重写。
+
+| `flags` | 请求头 | 用途 |
+|---|---|---|
+| `0` | 12 B | APv1，沿用原 `ap` 索引 |
+| `1` | 20 B | APv2，`ap=0`，追加 `base:u64`，目标地址范围须完全在低 4 GiB |
+| `3` | 24 B | APv2，`ap=0`，在 `base` 后追加 `address_hi:u32`，与 `address` 组成 64 位字节地址 |
+
+`base` 是 DP 地址空间内 4 KiB 对齐且小于 2^52 的 APv2 组件基址，须满足 `DPIDR1.ASIZE`。访问 4 GiB 及以上的目标内存需要 `CFG.LA`。JTAG 需要附接到协议 v1 的 JTAG-DP，使用附接时的时钟并处于 Run-Test/Idle。成功读取返回 `words × 4` 字节。写入时在请求头后紧接等长的小端数据，成功响应体为空。有效载荷上限为 8,180 字节时，读最多 2,042 字，20 和 24 字节头分别可写 2,040 和 2,039 字。传输不能绕回地址零。固件在每个 1 KiB 窗口结束时排空流水并检查状态。错误响应不返回部分读取数据。此前的写入可能已生效，主机不得自动重放整块。
 
 > `jtag_flags` 位 15（`0x8000`）表示分组读取核寄存器时可以处理写选择器后返回的 WAIT。未公布该位时，JTAG 高于 1 MHz 应逐项读取。位 14 仅说明单包容量。
 
-> 位 14（`0x4000`）允许在对应链路的 `0x09` 请求中一次读取最多 32 个寄存器。未公布该位时，或请求中包含写操作时，最多 16 项。`0x0B` 的 `max_ops` 不变。akaLink Lite、HSLink Pro、HPM5301EVK Lite 和 HPM5300EVK 均启用此能力，在启用原生调试时公布 `swd_flags = 0xFBDB`、`jtag_flags = 0xFEF5`（未启用原生调试时为 `0xDBDB` / `0xDEF5`）。
-> 启用完整 DFP 与原生调试但未启用位 14 的板型公布 `swd_flags = 0xBBDB`、`jtag_flags = 0x3EF5`（未启用原生调试时为 `0x9BDB` / `0x1EF5`）。
+> 位 14（`0x4000`）允许在对应链路的 `0x09` 请求中一次读取最多 32 个寄存器。未公布该位时，或请求中包含写操作时，最多 16 项。`0x0B` 的 `max_ops` 不变。akaLink Lite、HSLink Pro、HPM5301EVK Lite 和 HPM5300EVK 均启用此能力，在启用原生调试时公布 `swd_flags = 0xFBFB`、`jtag_flags = 0xFEF5`（未启用原生调试时为 `0xDBFB` / `0xDEF5`）。
+> 启用完整 DFP 与原生调试但未启用位 14 的板型公布 `swd_flags = 0xBFFB`、`jtag_flags = 0x3EF5`（未启用原生调试时为 `0x9FFB` / `0x1EF5`）。
 
 #### `0x0B EXECUTE_DAP_BATCH`
 
-- **请求头（8 B）**：`clock_hz:u32, transport:u8 (3=SWD, 4=JTAG), reserved:u8(0), op_count:u16 (1–16)`，后接 `op_count` 条变长记录 `[kind:u8, length:u8, data[length]]`。
+- **请求头（8 B）**：`clock_hz:u32, transport:u8 (3=SWD, 4=JTAG), flags:u8, op_count:u16 (1–16)`，后接 `op_count` 条变长记录 `[kind:u8, length:u8, data[length]]`。
 - **操作类型（`kind`）**：
 
 | `kind` | `data` 布局 | 行为与返回值（`value:u64`） |
@@ -787,7 +795,15 @@ WCH 主机按接口能力位启用原生事务和停机采集（位 60–63）�
 | `9` | `arch:u8 (5\|6), width:u8 (8\|16\|32\|64), read:u8, reserved:u8, ap:u64, addr:u64, value:u64` | 扩展 MEM-AP 访问（ADIv5 AP 索引或 ADIv6 4 KiB 基址）；64 位访问自动处理双 DRW 并恢复 `CSW`/高字 `TAR` |
 
 - **响应格式（8 B 头 + `completed` × 12 B）**：
-  - 响应头：`completed:u16, failed_index:u16 (0xFFFF=全成), failed_ack:u8, reserved:u8[3]`；
+  - 响应头：`completed:u16, failed_index:u16 (0xFFFF=全成), failed_ack:u8, diagnostic:u8, reserved:u8[2]`；
+  - SWD 的 swd_flags 位 5 允许请求 flags=0x80（v1），位 5 和位 10 同时置位还允许请求 flags=0xC0（v2）。JTAG 和不支持诊断的固件填零。类型 5、6、8、9 遇到终止批次的总线错误时，diagnostic=1 表示在已完成项之后追加以下 12 个单字节字段，占用失败项空出的空间。其余应答保持 v1 格式，有头时 diagnostic=0。畸形回执不得重放。
+  `version, stage, request, ack, wait_retries, primary_status, abort_status, abort_ack, restore_status, cleanup_stage, cleanup_status, cleanup_ack`
+  - v1 和 v2 共用以下阶段。stage 低四位 1–13 依次为 DP、SELECT、CTRL/STAT、AP、IDR、CFG、CSW、TAR、TAR_HIGH、DRW、RDBUFF、粘性错误、ABORT。RDBUFF 的高四位标明前置 AP 寄存器（4–10，未知填零）。request 含 ORUNDETECT，ack 为首次出错时逻辑转换前的采样，零也可能表示采样无效。
+  - v2 保持 12 字节长度。abort_ack 位 2–0 表示首次 DAPABORT 的 ACK，位 5–3 保留为零，位 7–6 为 00 表示未执行第二次 DAPABORT，10 表示第二次失败，11 表示第二次已确认成功。仅在首次成功、恢复 CSW 时再次遇到 AP WAIT 超限才可能出现第二次 DAPABORT。即使第二次成功也不能将 CSW 恢复判为成功。
+  - v2 阶段 14 表示 MEM-AP 流水线在批次退出时清理。若在操作间超时，下一个索引尚未发出。request 和 ack 均填零，重试次数填 255，保留原中断状态，独立记录 CSW 恢复、清理故障和 DAPABORT 结果。不得重放已完成操作。
+  - WAIT 重试次数不含首次尝试，255 表示未知。首次 DAPABORT 和 CSW 恢复的状态为 255 表示未尝试，零表示成功。未用的 ACK 和不存在的次生错误填零。清理失败仍保留原始故障，不附带目标数据。
+  - SWD MEM-AP 操作（类型 5 或 9）失败时，固件有 ACK 信息就通过 `failed_ack` 返回。旧固件遇到目标 FAULT 也可能填零，不能仅凭零值判断总线故障。以状态码为准，即使 ACK 为 OK，后续数据校验仍可能失败。
+  - 类型 5 和 9 在保存 CSW、核验变更后的模式及完成数据传输时检查 CTRL/STAT。SWD 通过 RDBUFF 取回最后的挂起结果，JTAG 已完成 APACC。正常读回但位宽不支持时恢复已修改的 CSW，不发 DRW。链路结果不确定时立即停止，不重放、不盲写恢复值。继续前应重新建立 AP 配置。SWD 类型 9 最多预留 31 次传输，类型 5 预留 16 次并另计故障恢复预算。
   - 每项结果：`ack:u8, status:u8, reserved:u8[2], value:u64`（位流与 MEM-AP 成功 `ack=0`，`kind 6/7/8` 成功 `ack=1`）。前置校验或线端获取失败时 Body 为空。
 - **关键语义**：
   - **前置校验与预算**：执行前一次校验全部记录、频率、估算耗时（≤ `20,000 µs`）、响应容量、引脚与 VTref。JTAG 批中 `kind 5/6/8/9` 要求已附接且当前处于 Run-Test/Idle（否则返回 `NOT_CONFIGURED` / `INVALID_STATE`）。
@@ -804,7 +820,7 @@ WCH 主机按接口能力位启用原生事务和停机采集（位 60–63）�
 
 #### 能力查询（`action = 0`，请求 Body 1 B）
 
-返回固定 **8 B**：`version:u8(1), tracked_cores:u8(8), tracked_points:u8(16), max_wait_ms:u8(20), actions:u32`（`actions` 按动作编号置位，当前为 `bits 1–11`）。 位 12 表示支持 7.4 节的 APv2 扩展。
+返回固定 **8 B**：`version:u8(1), tracked_cores:u8(8), tracked_points:u8(16), max_wait_ms:u8(20), actions:u32`（`actions` 按动作编号置位，基础动作为 `bits 1–11`）。 位 12 表示支持 7.4 节的 APv2 扩展。 位 14–16 见 7.4 节。
 
 #### 事务请求头（16 B，动作 `1–9`）与外层校验
 
@@ -836,7 +852,16 @@ WCH 主机按接口能力位启用原生事务和停机采集（位 60–63）�
 
 #### 寄存器快照与 APv2 核调试
 
-启用 Arm 原生调试时，动作掩码为 `0x00001FFE`。位 12 表示扩展能力。操作 12 仍嵌套在动作 11 中，仅需位 11。
+启用 Arm 原生调试时，动作掩码为 `0x0001DFFE`。位 12 表示扩展能力。操作 12 仍嵌套在动作 11 中，仅需位 11。
+
+按位协商，保留位 13。APv2 块写只使用 DFP v2 的 `block_flags`。旧固件未声明的扩展不可用。
+
+- 位 14。仅当安装执行断点返回 `RESOURCE_CONFLICT`、清理成功且 `detail=0xff00`，才表示完成 FPB 扫描、没有可用槽位且未写入比较器。内部记录表满返回 `OVERFLOW`。
+- 位 15。WAIT 遇首次复位或锁死事件即停止轮询。即使返回 `TIMEOUT`，也应检查有效的 DHCSR 快照中 `S_RESET_ST` 和 `S_LOCKUP`。
+- 位 16。动作 16 用于已停核的执行断点组。使用 16 字节 APv1 头，或在支持位 11、12 时使用 24 字节 APv2 头。令 `option=0`，`argument=N`，头后紧跟 N 个小端、半字对齐的 32 位地址。N 从 1 到 `tracked_points`。从非零 token 开始连续预留 N 个编号，不允许回绕。第 i 项的句柄为 token+i（从 0 开始）。
+- 成功时，32 字节回执的 `detail` 是已安装的前缀长度。只有明确 FPB 满才允许短成功。其他错误按逆序尝试撤销，回执报告保留的前缀长度与清理状态。结果不确定时用首个 token 在原路由查询动作 9，切勿重放。旧固件使用逐个安装。
+
+确认 FPB 已满后，主机可按目标能力和用户策略为剩余地址安排 Flash 断点。主机负责保存和恢复目标现场、调度 FLM 并校验结果。探针不保存目标工作区快照。
 
 原生命令 0x0E 的动作能力位 11 表示支持 APv2 核调试。请求体为 24 字节小端格式 [11, 操作, wait_ms:u16, hz:u32, token:u32, argument:u32, base:u64]。基址属于当前 DP，按 4 KiB 对齐且小于 2^52。状态（1）、暂停（2）、恢复（3）、单步（4）、等待（5）、查询回执（9）和单步带快照（10）沿用原操作的令牌与参数规则。操作 12 在内核暂停时读取 R0–R15 和 xPSR，等待时间、令牌及参数均为零。回包标识内部操作，两种快照均使用下文格式。查询回执必须提供原基址与令牌。
 
@@ -952,6 +977,9 @@ ProbeX Lite／HSLink Pro FGPIO 在已连接的 Arm JTAG 上也支持 `0x0F`。�
 | WCH SDI（HSLink Pro / akaLink Lite） | 1、2、5、6、9 | 7 档（含 100 和 500 kHz） |
 | WCH RVSWD（FGPIO 参考 EVK 板卡） | 1、2、3、4、5、6、8、9、10、12、15、18、20、24 | 26 档 |
 | WCH RVSWD（HSLink Pro / akaLink Lite） | 1、2、5、10、15、20 | 8 档（含 100 和 500 kHz） |
+| SWD、Arm JTAG 和四线 JTAG（MCU-Link PA6 快速 GPIO，150 MHz） | 1、2、3、4、5、6、8、9、10、12、15、18、20、25、30 | 18 档，含 100、200、500 kHz。位周期按 CPU 拍数向上取整 |
+| WCH SDI（MCU-Link PA6 r10，时序参考） | 1、2、4、5、8（实验） | 7 档（含 100 和 500 kHz） |
+| WCH RVSWD（MCU-Link PA6 r10，短帧） | 1 | 3 档（含 100 和 500 kHz） |
 | JTAG、Arm JTAG、cJTAG、Arm SWD（Pico 1） | 1–12、15、20、25 | 17（含 100、500 kHz） |
 | WCH SDI（Pico 1） | 1–10 | 22 |
 | WCH RVSWD（Pico 1） | 1–6、8、9、10、12、15、18、20、25 | 26 |
@@ -1001,6 +1029,7 @@ ProbeX OB 使用 FGPIO 时，四线 JTAG 最高支持 30 MHz，cJTAG 最高支�
 
 - T/BDT 004—2024 §6.3.2.2 规定复位后为普通 2X 模式。以从机调试接口周期 `Ts` 计，数据 1 的低电平为 `(1,4)Ts`，数据 0 为 `(6,64)Ts`，位间高电平为 `(1,16)Ts`，连续高电平达到 `18Ts` 产生 STOP。
 - ProbeX 高位先行，用约 `1.125T` 和 `7T` 的低脉冲分别发送 1 和 0。读槽发短脉冲后释放 `SWIO`，通常在 `5T` 采样。线复位低脉冲约为 `512T`。
+- MCU-Link PA6 r10 的实验性 8 MHz 档在约 `4T` 加上 GPIO 读延迟处采样，复位释放后约 `1T` 检查回高。其余档位分别为 `5T` 和 `3T`。详见 [PA6 离线时序验证](../ports/lpc55s69/WCH-validation.zh-CN.md)。
 - HSLink Pro 释放线端复位脉冲后约 `3T` 检查 SWIO。若仍为低电平，主机在每个发送槽低脉冲结束时主动拉高约 100 ns 后释放，读槽则直接释放并在约 `8.5T` 采样。标准帧头按起始位、7 位地址、读写位发送。
 - 标准帧为 `9` 头槽 + `32` 数据槽；启用 Bypass Packet 后头部压缩为 `1` 槽。
 
@@ -1008,7 +1037,7 @@ ProbeX OB 使用 FGPIO 时，四线 JTAG 最高支持 30 MHz，cJTAG 最高支�
 
 ![WCH RVSWD 短帧方向与时序](figures/rvswd.svg)
 
-`SWCLK` 为高时 `SWDIO` 跳变标志 `START`/`STOP`；短帧固定 **52 位**（高位先行），末段附 1 拍时钟；状态码 `01`=成功、`11`=BUSY。
+`SWCLK` 为高时 `SWDIO` 跳变用于标识帧边界 `START`/`STOP`。短帧共 **52 位**（高位先行），末段附 1 拍时钟。ProbeX 默认将尾部两位 `01` 解释为成功，`11` 解释为 BUSY。短帧读到通过偶校验、版本和保留位检查的双模式 CPBR 后，允许 `11`。该规则是固件的兼容策略，不能据此认定所有型号都有 ACK。
 
 | 位号 | 短读帧（52 位） | 短写帧（52 位） |
 |---|---|---|
@@ -1038,5 +1067,6 @@ ProbeX OB 使用 FGPIO 时，四线 JTAG 最高支持 30 MHz，cJTAG 最高支�
 | **ESP32-C6 Wi-Fi（`probex-firmware-esp`）** | `16` | ESP-IDF | 全 6 种（JTAG/SWD ≤ 20 MHz、cJTAG/WCH ≤ 10 MHz；TCP `:7799`，载荷上限 `4,092 B`） | 原生 USB Serial/JTAG 控制台 | 固定 3.3 V | 不支持 | SPI `0x11`（`x1`/`x2`）、私有 GPIO/复位 `0x80` |
 | **ProbeX Pico 1（RP2040）** | `8` | RP2040 BOOTSEL UF2（`PXP1-`） | 全 6 种 + `nRESET`（PIO 最高 25 MHz；USB FS；支持 `Arm 0x10`、`RISC-V 0x3F/0x40`） | UART0（`GP0/GP1`） | 固定 3.3 V（无 VTref 测量） | 不支持 | — |
 | **ProbeX Pico 2（RP2350）** | `7` | RP2350 BOOTSEL UF2（`PXP2-`） | 全 6 种 + `nRESET`（PIO 最高 30 MHz；USB FS；支持 `Arm 0x10`、`RISC-V 0x3F/0x40`） | UART0（`GP0/GP1`） | 固定 3.3 V（无 VTref 测量） | 不支持 | — |
+| [**MCU-Link Base PA6**](../ports/lpc55s69/README.md) | `18` | BIN / HEX / [可选 UF2](../ports/lpc55s69/uf2/README.md) (`PXML-`) | Arm SWD / JTAG, RISC-V JTAG, Raw JTAG, WCH RVSWD (100 / 500 / 1000 kHz), WCH SDI + `nRESET` | FC0 (`P0_24/P0_25`) | VTref 电平转换，无电压测量 | 仅 USB 配置指示 | — |
 
 akaLink Pro A.0、HPM5E00EVK 和 Pico 2 的固件均报告板型 ID `7`。主机可通过 USB 产品标识和上报的能力区分。

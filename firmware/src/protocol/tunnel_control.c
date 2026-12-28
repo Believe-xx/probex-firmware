@@ -403,8 +403,13 @@ static probex_status_t handle_native_debug_caps(const probex_session_t *session,
     memset(reply->body, 0, length);
     reply->body[0] = 1U;
 #if PROBEX_ENABLE_ARM && defined(PROBEX_ENABLE_ARM_NATIVE_DEBUG)
-    reply->body[1] = (1U << (DEBUG_TRANSPORT_ARM_SWD - 1U)) | (1U << (DEBUG_TRANSPORT_ARM_JTAG - 1U));
-    probex_store_le32(reply->body + 4U, tunnel_arm_native_actions());
+    const probex_board_info_t *info = probex_board_info();
+    if (info->swd_max_clock_hz)
+        reply->body[1] |= 1U << (DEBUG_TRANSPORT_ARM_SWD - 1U);
+    if (info->arm_jtag_max_clock_hz)
+        reply->body[1] |= 1U << (DEBUG_TRANSPORT_ARM_JTAG - 1U);
+    if (reply->body[1])
+        probex_store_le32(reply->body + 4U, tunnel_arm_native_actions());
 #endif
 #ifdef PROBEX_ENABLE_RV32_NATIVE_DEBUG
     for (uint8_t kind = DEBUG_TRANSPORT_JTAG_GPIO; kind <= DEBUG_TRANSPORT_WCH_RVSWD; ++kind) {
@@ -438,7 +443,6 @@ static probex_status_t handle_enum_debug_transports(const probex_session_t *sess
     uint8_t *entry = reply->body + 4U;
     for (uint8_t kind = 1U; kind <= count; ++kind, entry += 24U) {
         const bool arm = kind == DEBUG_TRANSPORT_ARM_SWD || kind == DEBUG_TRANSPORT_ARM_JTAG;
-        const bool available = arm ? (PROBEX_ENABLE_ARM != 0) : debug_transport_type_available((debug_transport_type_t)kind);
         uint32_t maximum = info->swd_max_clock_hz;
         switch (kind) {
         case DEBUG_TRANSPORT_JTAG_GPIO:
@@ -459,6 +463,8 @@ static probex_status_t handle_enum_debug_transports(const probex_session_t *sess
         default:
             break;
         }
+        const bool available = arm ? (PROBEX_ENABLE_ARM && maximum != 0U)
+                                   : debug_transport_type_available((debug_transport_type_t)kind);
         entry[0] = kind;
         entry[1] = available;
         probex_store_le32(entry + 4U, available ? maximum : 0U);

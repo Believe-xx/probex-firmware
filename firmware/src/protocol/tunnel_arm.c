@@ -25,6 +25,7 @@
 
 #define ARM_DAP_MEMORY_BODY_SIZE 12U
 #define ARM_MEM_FLAG_APV2 1U
+#define ARM_MEM_FLAG_TAR_HIGH 2U
 #define ARM_CORE_BATCH_MAX       16U
 #define ARM_CORE_READ_MAX        32U
 #define ARM_CORE_DHCSR           0xe000edf0U
@@ -46,6 +47,11 @@
 #define ARM_DFP_CAP_JTAG          0x04U
 #define ARM_DFP_CAP_DAP           0x08U
 #define ARM_DFP_CAP_MEM_AP        0x10U
+#define ARM_DFP_CAP_SWD_DIAG      0x20U
+#define ARM_DFP_REQUEST_DIAG      0x80U
+#define ARM_DFP_REQUEST_RECOVERY  0xc0U
+#define ARM_DFP_CAP_SWD_RECOVERY  0x0400U
+#define ARM_DFP_BATCH_EXIT        14U
 #define ARM_DFP_CAP_JTAG_IDLE     0x20U
 #define ARM_DFP_CAP_REG_ACCESS    0x40U
 #define ARM_DFP_CAP_IGNORE_FAULT  0x80U
@@ -105,15 +111,16 @@ static probex_status_t handle_get_dfp_caps(const probex_session_t *session, cons
                                           tunnel_reply_t *reply)
 {
     const uint8_t opcode = request->opcode;
-    if (request->body_length != 0U)
+    /* The empty query stays byte-for-byte v1 for existing hosts. */
+    const bool extended = request->body_length == 1U && request->body[0] == 2U;
+    if (!extended && request->body_length != 0U)
         return reply_status(reply, opcode, PROBER_STATUS_LENGTH_MISMATCH);
     if (tunnel_response_limit(session) < 12U)
         return reply_status(reply, opcode, PROBER_STATUS_OVERFLOW);
 
     reply_status(reply, opcode, PROBER_STATUS_OK);
-    reply->body[0] = ARM_DFP_BATCH_VERSION;
+    reply->body[0] = extended ? 2U : ARM_DFP_BATCH_VERSION;
     reply->body[1] = ARM_DFP_BATCH_MAX_OPS;
-    probex_store_le16(reply->body + 2U, 0U);
     const probex_board_info_t *board = probex_board_info();
     const uint16_t logical = ARM_DFP_CAP_MEM_AP | ARM_DFP_CAP_REG_ACCESS | ARM_DFP_CAP_IGNORE_FAULT |
         ARM_DFP_CAP_APV2 | ARM_DFP_CAP_EXT_MEM | ARM_DFP_CAP_NATIVE |
@@ -121,12 +128,18 @@ static probex_status_t handle_get_dfp_caps(const probex_session_t *session, cons
     const bool gpio = probex_board_debug_gpio_available();
     const uint16_t swd = board->swd_max_clock_hz
         ? ARM_DFP_CAP_SWJ_OUT | ARM_DFP_CAP_SWD_IN | ARM_DFP_CAP_DAP | ARM_DFP_CAP_TARGET_SELECT |
-            ARM_DFP_CAP_SWD_APV2_READ |
+            ARM_DFP_CAP_SWD_APV2_READ | ARM_DFP_CAP_SWD_DIAG | ARM_DFP_CAP_SWD_RECOVERY |
             (gpio ? ARM_DFP_CAP_SWJ_PINS : 0U) | logical : 0U;
     const uint16_t jtag = board->arm_jtag_max_clock_hz && gpio
         ? ARM_DFP_CAP_SWJ_OUT | ARM_DFP_CAP_JTAG | ARM_DFP_CAP_JTAG_IDLE | ARM_DFP_CAP_JTAG_CHAIN |
             ARM_DFP_CAP_SWJ_PINS | logical |
             (board->arm_core_banked_reads ? ARM_DFP_CAP_JTAG_CORE_WAIT : 0U) : 0U;
+    /* v2 bits 0/1 SWD read/write, 2/3 JTAG read/write, 4 TAR high. */
+    uint16_t block = swd ? 3U : 0U;
+#ifdef PROBEX_ARM_APV2_BLOCK
+    block |= (jtag ? 12U : 0U) | ((swd || jtag) ? 16U : 0U);
+#endif
+    probex_store_le16(reply->body + 2U, extended ? block : 0U);
     probex_store_le16(reply->body + 4U, swd);
     probex_store_le16(reply->body + 6U, jtag);
     probex_store_le32(reply->body + 8U, ARM_DFP_BATCH_MAX_US);
@@ -134,7 +147,7 @@ static probex_status_t handle_get_dfp_caps(const probex_session_t *session, cons
     return PROBER_STATUS_OK;
 }
 
-static bool dfp_needs_jtag_dap(uint8_t kind)
+static bool dfp_logical_dap(uint8_t kind)
 {
     return kind == ARM_DFP_OP_MEM_AP || kind == ARM_DFP_OP_REG_ACCESS ||
         kind == ARM_DFP_OP_APV2 || kind == ARM_DFP_OP_EXT_MEM;
@@ -197,6 +210,7 @@ static probex_status_t parse_dfp_batch(const tunnel_frame_t *request, unsigned c
                 value > (UINT32_MAX >> (32U - width)))
                 return PROBER_STATUS_INVALID_ARGUMENT;
             op->clocks = op->ignore_fault ? ARM_DAP_BATCH_MEM_RECOVERY_CLOCKS : ARM_DAP_BATCH_MEM_CLOCKS;
+            op->clocks += 3U * ARM_DAP_BATCH_TRANSFER_CLOCKS;
             if (arm_dap_tar_high_needs_clear(at[0]))
                 op->clocks += ARM_DAP_BATCH_CLEAR_TAR_CLOCKS;
             break;
@@ -251,15 +265,15 @@ static probex_status_t parse_dfp_batch(const tunnel_frame_t *request, unsigned c
                 (address & (width / 8U - 1U)) || (at[2] && value) ||
                 value > (UINT64_MAX >> (64U - width)))
                 return PROBER_STATUS_INVALID_ARGUMENT;
-            op->clocks = ARM_DAP_BATCH_EXT_MEM_CLOCKS;
+            op->clocks = ARM_DAP_BATCH_EXT_MEM_CLOCKS + 3U * ARM_DAP_BATCH_TRANSFER_CLOCKS;
             break;
         }
         default:
             return PROBER_STATUS_INVALID_ARGUMENT;
         }
-        if (jtag && dfp_needs_jtag_dap(kind)) {
+        if (jtag && dfp_logical_dap(kind)) {
             op->clocks = (op->clocks / ARM_DAP_BATCH_TRANSFER_CLOCKS) * transfer_clocks;
-        } else if (!jtag && dfp_needs_jtag_dap(kind) &&
+        } else if (!jtag && dfp_logical_dap(kind) &&
                    (kind != ARM_DFP_OP_REG_ACCESS || (at[0] & 1U))) {
             op->clocks += ARM_DAP_BATCH_TRANSFER_CLOCKS;
         }
@@ -282,7 +296,7 @@ static probex_status_t dfp_wire_safety(void)
     return PROBER_STATUS_OK;
 }
 
-static probex_status_t execute_dfp_dap_op(const arm_dfp_op_t *op, bool jtag,
+static probex_status_t execute_dfp_dap_op(const arm_dfp_op_t *op, bool jtag, arm_dap_apv2_cache_t *cache,
                                          arm_dap_batch_result_t *result, uint64_t *value)
 {
     const uint8_t *data = op->data;
@@ -311,8 +325,8 @@ static probex_status_t execute_dfp_dap_op(const arm_dfp_op_t *op, bool jtag,
         return arm_dap_batch_select_target(probex_load_le32(data), data[4] != 0U, value, &result->ack);
     if (op->kind == ARM_DFP_OP_APV2) {
         uint32_t word = probex_load_le32(data + 12U);
-        const probex_status_t status = arm_dap_batch_apv2(jtag, data[0] != 0U, probex_load_le64(data + 4U),
-                                                         &word, &result->ack);
+        const probex_status_t status = arm_dap_batch_apv2_cached(jtag, data[0] != 0U,
+            probex_load_le64(data + 4U), &word, result, cache);
         *value = word;
         return status;
     }
@@ -325,7 +339,7 @@ static probex_status_t execute_dfp_dap_op(const arm_dfp_op_t *op, bool jtag,
             .read = data[2] != 0U,
         };
         *value = probex_load_le64(data + 20U);
-        return arm_dap_batch_extended_mem(jtag, &request, value);
+        return arm_dap_batch_extended_mem(jtag, &request, value, result);
     }
     const bool drive = op->kind == ARM_DFP_OP_SWJ_OUT;
     const uint64_t bits = drive ? probex_load_le64(data + 1U) : 0U;
@@ -345,7 +359,7 @@ static probex_status_t check_dfp_jtag_batch(const arm_dfp_op_t *ops, unsigned co
     jtag_tap_state_t state = arm_jtag_raw_state();
     for (unsigned i = 0U; i < count; ++i) {
         const arm_dfp_op_t *op = &ops[i];
-        if (dfp_needs_jtag_dap(op->kind)) {
+        if (dfp_logical_dap(op->kind)) {
             if (!attached)
                 return PROBER_STATUS_NOT_CONFIGURED;
             if (state != JTAG_TAP_RUN_TEST_IDLE)
@@ -586,7 +600,9 @@ static probex_status_t handle_execute_dap_batch(const probex_session_t *session,
     const uint32_t hz = probex_load_le32(request->body);
     const uint8_t transport = request->body[4];
     const unsigned count = probex_load_le16(request->body + 6U);
-    if (request->body[5] != 0U || count == 0U || count > ARM_DFP_BATCH_MAX_OPS)
+    const bool recovery = transport == ARM_DFP_TRANSPORT_SWD && request->body[5] == ARM_DFP_REQUEST_RECOVERY;
+    const bool diagnose = recovery || (transport == ARM_DFP_TRANSPORT_SWD && request->body[5] == ARM_DFP_REQUEST_DIAG);
+    if ((!diagnose && request->body[5] != 0U) || count == 0U || count > ARM_DFP_BATCH_MAX_OPS)
         return reply_status(reply, opcode, PROBER_STATUS_INVALID_ARGUMENT);
     const bool jtag = transport == ARM_DFP_TRANSPORT_JTAG;
     if (transport != ARM_DFP_TRANSPORT_SWD && !jtag)
@@ -638,6 +654,11 @@ static probex_status_t handle_execute_dap_batch(const probex_session_t *session,
     if (!jtag)
         arm_jtag_forget();
     const uint64_t started = probex_pal_cycles_now();
+    /* Raw transfers and SWJ sequences own their line state. Only a
+     * fully drained logical batch can use the board's bounded park. */
+    _Static_assert(sizeof(arm_dap_diag_t) == ARM_DFP_BATCH_RESULT_SIZE, "DFP failure slot");
+    arm_dap_diag_t diag;
+    bool drained = true;
     unsigned completed = 0U;
     uint8_t ack = 0U;
 #ifdef PROBEX_ARM_MEM_PIPELINE
@@ -648,24 +669,51 @@ static probex_status_t handle_execute_dap_batch(const probex_session_t *session,
         pipeline = ops[i].kind == ARM_DFP_OP_MEM_AP && !ops[i].ignore_fault &&
                    ops[i].data[1] == 32U && ops[i].data[0] == ops[0].data[0];
     arm_dap_mem_run_t run = {0};
+#ifdef PROBEX_ARM_REGION_LIMIT
+    bool overrun = false;
+    bool same_bank = !diagnose && count > 1 && PROBEX_SWD_MONITOR_ACTIVE() &&
+        (!jtag || (attached && !arm_jtag_uses_protocol_v1()));
+    for (unsigned i = 0; same_bank && i < count; ++i)
+        same_bank = ops[i].kind == ARM_DFP_OP_REG_ACCESS && !ops[i].ignore_fault &&
+            ops[i].data[0] == 3U && ops[i].data[1] == ops[0].data[1] &&
+            ((ops[i].data[2] ^ ops[0].data[2]) & 0xf0U) == 0;
+#endif
+#endif
+#ifdef PROBEX_ARM_APV2_BLOCK
+    arm_dap_apv2_cache_t selection = {0};
+    arm_dap_apv2_cache_t *const cache = &selection;
+#else
+    arm_dap_apv2_cache_t *const cache = NULL;
 #endif
     for (; completed < count; ++completed) {
+        if (diagnose)
+            diag = (arm_dap_diag_t){.version = recovery ? 2U : 1U, .abort_status = UINT8_MAX, .restore_status = UINT8_MAX};
         ack = 0U;
         status = dfp_wire_safety();
         if (status != PROBER_STATUS_OK)
             break;
         const arm_dfp_op_t *const op = &ops[completed];
+        if (cache && op->kind != ARM_DFP_OP_APV2) cache->asize = 0;
         const uint64_t elapsed = probex_pal_cycles_now() - started;
         if (elapsed >= cycle_limit || (uint64_t)op->clocks * cycle_hz > (cycle_limit - elapsed) * hz) {
             status = PROBER_STATUS_TIMEOUT;
             break;
         }
         uint64_t value = 0U;
-        arm_dap_batch_result_t receipt = {0U};
+        arm_dap_batch_result_t receipt = {.diag = diagnose ? &diag : NULL};
         if (op->kind == ARM_DFP_OP_TARGET_SELECT || (!jtag && op->kind == ARM_DFP_OP_SWJ_OUT))
             tunnel_arm_native_forget();
 #ifdef PROBEX_ARM_MEM_PIPELINE
+#ifdef PROBEX_ARM_REGION_LIMIT
+        if (same_bank) {
+            uint32_t word = 0;
+            status = arm_dap_read_selected(jtag, op->data[1], op->data[2], completed == 0,
+                                             &overrun, &word, &receipt.ack);
+            value = word;
+        } else
+#endif
         if (pipeline) {
+            run.diag = receipt.diag;
             const uint8_t *data = op->data;
             uint32_t word = probex_load_le32(data + 8U);
             if (!run.active)
@@ -676,12 +724,14 @@ static probex_status_t handle_execute_dap_batch(const probex_session_t *session,
                 status = dfp_wire_safety();
             if (status == PROBER_STATUS_OK && completed + 1U == count)
                 status = arm_dap_mem_run_end(&run);
+            receipt.ack = run.failed_ack;
             value = word;
         } else
 #endif
         status = jtag && (op->kind == ARM_DFP_OP_JTAG || op->kind == ARM_DFP_OP_SWJ_OUT)
             ? execute_dfp_jtag_op(op, hz, attached, &value)
-            : execute_dfp_dap_op(op, jtag, &receipt, &value);
+            : execute_dfp_dap_op(op, jtag, cache, &receipt, &value);
+        drained = drained && dfp_logical_dap(op->kind) && !receipt.continued;
         ack = receipt.ack;
         if (status != PROBER_STATUS_OK && !receipt.continued)
             break;
@@ -693,13 +743,24 @@ static probex_status_t handle_execute_dap_batch(const probex_session_t *session,
 
 #ifdef PROBEX_ARM_MEM_PIPELINE
     if (run.active) {
+        /* Do not attribute timeout cleanup to an unissued operation. */
+        if (status != PROBER_STATUS_OK) {
+            run.diag = recovery ? &diag : NULL;
+            if (run.diag) {
+                diag.stage = ARM_DFP_BATCH_EXIT;
+                diag.status = status;
+                diag.retries = UINT8_MAX;
+            }
+        }
         const probex_status_t cleanup = arm_dap_mem_run_end(&run);
-        if (cleanup != PROBER_STATUS_OK)
+        if (status == PROBER_STATUS_OK)
             status = cleanup;
     }
 #endif
-    if (!attached)
-        stop_dfp_wire(jtag);
+    if (!jtag)
+        arm_dap_end_swd(drained && status == PROBER_STATUS_OK);
+    else if (!attached)
+        stop_dfp_wire(true);
     else if (status != PROBER_STATUS_OK && status != PROBER_STATUS_TIMEOUT && status != PROBER_STATUS_UNAVAILABLE)
         debug_transport_release();
 
@@ -708,6 +769,11 @@ static probex_status_t handle_execute_dap_batch(const probex_session_t *session,
     probex_store_le16(reply->body + 2U, status == PROBER_STATUS_OK ? UINT16_MAX : (uint16_t)completed);
     probex_store_le32(reply->body + 4U, status == PROBER_STATUS_OK ? 0U : ack);
     reply->body_length = (uint16_t)(ARM_DFP_BATCH_HEADER_SIZE + ARM_DFP_BATCH_RESULT_SIZE * completed);
+    if (diagnose && completed < count && diag.stage) {
+        reply->body[5] = 1U;
+        memcpy(reply->body + reply->body_length, &diag, sizeof(diag));
+        reply->body_length += sizeof(diag);
+    }
     return status;
 }
 
@@ -957,15 +1023,20 @@ static probex_status_t handle_arm_dap_memory(const probex_session_t *session, co
     if (arm_jtag_selected() && !arm_jtag_active()) {
         return reply_status(reply, opcode, PROBER_STATUS_NOT_CONFIGURED);
     }
+    const bool apv2 = (body[11] & ARM_MEM_FLAG_APV2) != 0;
+    const bool high = body[11] == (ARM_MEM_FLAG_APV2 | ARM_MEM_FLAG_TAR_HIGH);
     if (!(arm_jtag_active() ? hz == transport.clock_hz : probex_swd_rate_supported(hz)) ||
-        !words || words > ARM_DAP_MEMORY_MAX_WORDS ||
-        (address & 3U) || address > UINT32_MAX - (words * 4U - 1U)) {
+        !words || words > ARM_DAP_MEMORY_MAX_WORDS || (address & 3U) ||
+        (!high && address > UINT32_MAX - (words * 4U - 1U)))
         return reply_status(reply, opcode, PROBER_STATUS_INVALID_ARGUMENT);
-    }
-    const bool apv2 = body[11] == ARM_MEM_FLAG_APV2;
-    if (body[11] && (!apv2 || !read || ap || arm_jtag_selected()))
+    if (body[11] && (ap || (!high && body[11] != ARM_MEM_FLAG_APV2)))
         return reply_status(reply, opcode, PROBER_STATUS_INVALID_ARGUMENT);
-    if (length != ARM_DAP_MEMORY_BODY_SIZE + (apv2 ? 8U : read ? 0U : words * 4U))
+#ifndef PROBEX_ARM_APV2_BLOCK
+    if (apv2 && (high || arm_jtag_selected()))
+        return reply_status(reply, opcode, PROBER_STATUS_INVALID_ARGUMENT);
+#endif
+    const unsigned header = ARM_DAP_MEMORY_BODY_SIZE + (apv2 ? 8U : 0U) + (high ? 4U : 0U);
+    if (length != header + (read ? 0U : words * 4U))
         return reply_status(reply, opcode, PROBER_STATUS_LENGTH_MISMATCH);
     const uint64_t base = apv2 ? probex_load_le64(body + ARM_DAP_MEMORY_BODY_SIZE) : 0U;
     if (apv2 && ((base & 0xfffU) || (base >> 52U)))
@@ -977,10 +1048,16 @@ static probex_status_t handle_arm_dap_memory(const probex_session_t *session, co
         return reply_status(reply, opcode, PROBER_STATUS_RESOURCE_CONFLICT);
     }
 
-    const uint8_t *write_data = read ? NULL : body + ARM_DAP_MEMORY_BODY_SIZE;
-    const probex_status_t status = apv2
-        ? arm_dap_apv2_read(hz, base, address, words, reply->body)
-        : arm_dap_memory(hz, ap, address, words, write_data, reply->body, session->arm_memory_queued);
+    const uint8_t *write_data = read ? NULL : body + header;
+    probex_status_t status;
+    if (apv2) {
+        uint64_t target = address;
+        if (high) target |= (uint64_t)probex_load_le32(body + ARM_DAP_MEMORY_BODY_SIZE + 8U) << 32U;
+        status = arm_dap_apv2_memory(hz, arm_jtag_active(), base, target, words,
+                                     write_data, read ? reply->body : NULL);
+    } else {
+        status = arm_dap_memory(hz, ap, address, words, write_data, reply->body, session->arm_memory_queued);
+    }
     reply_status(reply, opcode, status);
     if (read && status == PROBER_STATUS_OK) {
         reply->body_length = words * 4U;
@@ -1277,7 +1354,7 @@ close_batch:
         if (restore != PROBER_STATUS_OK)
             status = restore;
         if (!jtag)
-            probex_swd_stop();
+            arm_dap_end_swd(status == PROBER_STATUS_OK && !window.failed);
     }
     arm_dap_close_batch();
     reply->status = (uint8_t)status;

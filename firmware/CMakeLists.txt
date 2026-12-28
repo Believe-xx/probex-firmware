@@ -2,13 +2,18 @@
 # SPDX-License-Identifier: BSD-3-Clause
 cmake_minimum_required(VERSION 3.13)
 
-set(PROBEX_PORT "hpm" CACHE STRING "Target MCU port backend: hpm, rp2350, rp2040, cortex_m7, or template")
+set(PROBEX_PORT "hpm" CACHE STRING "Target MCU port backend: hpm, rp2350, rp2040, lpc55s69, ag32, cortex_m7, or template")
 set(APP_NAME probex)
 # Keep defaults out of the cache so an incremental build follows VERSION.
 # A version supplied by the release workflow still takes precedence.
 if(NOT DEFINED PROBEX_VERSION)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
     file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" PROBEX_VERSION LIMIT_COUNT 1)
+endif()
+
+if(PROBEX_PORT STREQUAL "lpc55s69")
+    include(ports/lpc55s69/mcu_link.cmake)
+    return()
 endif()
 
 if(PROBEX_PORT STREQUAL "rp2350")
@@ -124,7 +129,9 @@ endif()
 
 set(CUSTOM_GCC_LINKER_FILE "${CMAKE_CURRENT_BINARY_DIR}/generated/flash_xip.ld")
 include(cmake/evk_scan_overlay.cmake)
+set(PROBEX_RAM_RESERVE 1K)
 if(PROBEX_BOARD STREQUAL "akalink_lite")
+    set(PROBEX_RAM_RESERVE 0)
     file(READ "${CMAKE_CURRENT_SOURCE_DIR}/boards/akalink_lite/hot_sections.ld" PROBEX_HOT_SECTIONS)
     if(CUSTOM_TARGET_TRIPLET STREQUAL "riscv64-zephyr-elf")
         file(READ "${CMAKE_CURRENT_SOURCE_DIR}/boards/akalink_lite/gcc_sections.ld" gcc_sections)

@@ -13,7 +13,9 @@
 /* Shared SDI/RVSWD capability signature with target output enabled. */
 static inline bool wch_cpbr_matches_dual_mode(uint32_t cpbr)
 {
-    return (cpbr & 0xffff8401U) == 0x11538401U;
+    /* Reserved bits 7:6 and 3:2 also apply to RVSWD. A truncated
+     * response with a pulled-up tail must not qualify the ACK exception. */
+    return (cpbr & 0xffff84cdU) == 0x11538401U;
 }
 
 #define WCH_SDI_ADDRESS_BITS 7U

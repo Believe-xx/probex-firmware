@@ -376,9 +376,67 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  pa6:
+    name: Build MCU-Link Base PA6 Fast GPIO
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: nxp-mcuxpresso/mcux-sdk
+          ref: 6f3fd257cdcf978a4d26e7d6e9eed9240037422b
+          path: .mcux
+          sparse-checkout: |
+            devices/LPC55S69
+            boards/lpcxpresso55s69
+            drivers
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: ARM-software/CMSIS_6
+          ref: 840f74e17d601d0e3836faf2f054accddcd9c855
+          path: .cmsis
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: cherry-embedded/CherryUSB
+          ref: b6076abe8b1ebd38416ceed27b30d9533f870970
+          path: .cherryusb
+          persist-credentials: false
+      - name: Install Arm GNU 13.2.Rel1 and offline test dependencies
+        run: |
+          curl -fsSL --retry 3 -o arm.tar.xz https://developer.arm.com/-/media/Files/downloads/gnu/13.2.Rel1/binrel/arm-gnu-toolchain-13.2.Rel1-x86_64-arm-none-eabi.tar.xz
+          echo '6cd1bbc1d9ae57312bcd169ae283153a9572bd6a8e4eeae2fedfbc33b115fdbb  arm.tar.xz' | sha256sum -c -
+          tar xf arm.tar.xz
+          echo "$PWD/arm-gnu-toolchain-13.2.Rel1-x86_64-arm-none-eabi/bin" >> "$GITHUB_PATH"
+          python3 -m pip install ninja unicorn==2.1.4 pyusb==1.3.1
+      - name: Link both images and exercise dual-core firmware
+        run: |
+          version=$(<firmware/VERSION)
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "v$version" = "$GITHUB_REF_NAME"; fi
+          cmake -S firmware -B build -G Ninja -DPROBEX_PORT=lpc55s69 -DPROBEX_PA6_UF2=ON \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/firmware/ports/lpc55s69/arm-gcc.cmake" \
+            -DMCUX_SDK_DIR="$PWD/.mcux" -DCMSIS_DIR="$PWD/.cmsis" -DPROBEX_CHERRYUSB_DIR="$PWD/.cherryusb"
+          cmake --build build
+          for test in pa6_uf2_test pa6_gpio_timing pa6_swo_test mcu_link_pa6_test; do
+            python3 "firmware/tests/$test.py" build
+          done
+      - name: Package factory kit and application update
+        run: |
+          bash firmware/scripts/package_pa6.sh build dist
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ProbeX-MCU-Link-PA6
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
   release:
     name: Publish GitHub Release
-    needs: [build, pico2, pico1]
+    needs: [build, pico2, pico1, ag32, pa6]
     if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created == true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -401,12 +459,17 @@ jobs:
           gh run download "$GITHUB_RUN_ID" --name "$BUNDLE" --dir bundle
           gh run download "$GITHUB_RUN_ID" --name ProbeX-Pico2-RP2350 --dir bundle
           gh run download "$GITHUB_RUN_ID" --name ProbeX-Pico1-RP2040 --dir bundle
+          gh run download "$GITHUB_RUN_ID" --name ProbeX-MCU-Link-PA6 --dir bundle
           cd bundle
+          for file in ProbeX-MCU-Link-PA6.{uf2,zip}; do
+            sha256sum "$file" | diff - "$file.sha256"
+          done
           sha256sum ProbeX-Pico2-RP2350.uf2 | diff - ProbeX-Pico2-RP2350.uf2.sha256
           sha256sum ProbeX-Pico1-RP2040.uf2 | diff - ProbeX-Pico1-RP2040.uf2.sha256
           sha256sum "$BUNDLE.zip" | diff - "$BUNDLE.zip.sha256"
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
             --notes-file release-notes.md --title "ProbeX Firmware $GITHUB_REF_NAME" \
+            ProbeX-MCU-Link-PA6.{uf2,uf2.sha256,zip,zip.sha256} \
             "$BUNDLE.zip" "$BUNDLE.zip.sha256" \
             ProbeX-Pico2-RP2350.uf2 ProbeX-Pico2-RP2350.uf2.sha256 \
             ProbeX-Pico1-RP2040.uf2 ProbeX-Pico1-RP2040.uf2.sha256

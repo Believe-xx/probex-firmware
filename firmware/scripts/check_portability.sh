@@ -250,10 +250,10 @@ bool probex_swd_rate_supported(uint32_t hz) { return hz > 0U; }
 bool probex_swd_start(uint32_t hz) { (void)hz; return true; }
 bool probex_swd_start_sequence(uint32_t hz) { (void)hz; return true; }
 void probex_swd_stop(void) {}
-bool probex_swd_exchange(uint8_t r, uint32_t *d, uint8_t *a) { (void)r; (void)d; (void)a; return false; }
+bool probex_swd_exchange(uint8_t r, uint32_t *d, uint8_t *a, uint8_t *n) { (void)n; (void)r; (void)d; (void)a; return false; }
 bool probex_swd_sequence(unsigned bits, bool drive, uint64_t tx, uint64_t *rx) { (void)bits; (void)drive; (void)tx; (void)rx; return false; }
 bool probex_swd_transfer(uint32_t hz, bool s, uint8_t r, uint32_t *d, uint8_t *a) { (void)hz; (void)s; (void)r; (void)d; (void)a; return false; }
-bool probex_swd_mem_ap_burst(unsigned w, const uint8_t *wd, uint8_t *rd) { (void)w; (void)wd; (void)rd; return false; }
+bool probex_swd_mem_ap_burst(unsigned w, const uint8_t *wd, uint8_t *rd, bool *wait) { (void)w; (void)wd; (void)rd; *wait = false; return false; }
 bool probex_wire_arm_jtag_active(void) { return false; }
 bool probex_wire_arm_jtag_start(uint32_t hz) { (void)hz; return false; }
 void probex_wire_arm_jtag_stop(void) {}
@@ -362,6 +362,11 @@ for slots in 2 3 4 130; do
         src/usb/probex_usb_rx_queue.c tests/probex_usb_rx_queue_test.c -o "${WORK}/probex_usb_rx_queue_test"
     "${WORK}/probex_usb_rx_queue_test"
 done
+gcc -std=c11 -Wall -Wextra -Werror -DPROBER_USB_RX_QUEUE_BUFFER_COUNT=32 -DPROBEX_USB_JOIN_RX=1 \
+    "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" \
+    src/usb/probex_usb_rx_queue.c tests/pa6_usb_join_test.c -o "${WORK}/pa6_usb_join_test"
+"${WORK}/pa6_usb_join_test"
+echo "PA6 joined USB RX queue passed"
 mkdir -p "${WORK}/scan_overlay"
 printf '%s\n' '#include <stdbool.h>' 'bool probex_hpm_sampling_irq_active(void);' > "${WORK}/scan_overlay/hpm_board_hw.h"
 printf '%s\n' 'SCAN_IMAGE(SCAN_OVERLAY_SWD, 6, scan_arm_swd_6)' \
@@ -506,7 +511,7 @@ swo_host_functions() {
     shift
     for name in "$@"; do
         awk -v name="$name" '
-            $0 ~ "^(static )?(void|bool) " name "[(].*[)]$" {
+            $0 ~ "^(static )?(inline )?(void|bool) " name "[(].*[)]$" {
                 print "#line " NR " \"" FILENAME "\""
                 emit = 1
             }
@@ -522,7 +527,7 @@ swo_host_functions() {
 swo_host_functions ports/hpm/hpm_cdc_uart.c cdc_uart_bridge_reset cdc_uart_bridge_set_dtr \
     cdc_uart_bridge_is_open uart_discard_rx uart_session_reset uart_cdc_port_not_ready \
     cdc_uart_bridge_poll > "${WORK}/swo_cdc_foreground.inc"
-swo_host_functions src/usb/probex_usb.c usbd_cdc_acm_set_dtr invalidate_usb_session \
+swo_host_functions src/usb/probex_usb.c request_protocol_reset usbd_cdc_acm_set_dtr invalidate_usb_session \
     probex_usb_on_hw_bus_reset usb_event_handler probex_usb_is_configured \
     probex_usb_protocol_reset_pending probex_usb_take_protocol_reset_request > "${WORK}/swo_usb_events.inc"
 gcc "${swo_flags[@]}" -DPROBEX_USB_PORT_CONFIG_HEADER=\"probex_usb_port_config.h\" \
@@ -536,7 +541,7 @@ gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-
     src/jtag/jtag_tap.c -o "${WORK}/arm_dfp_batch_test"
 "${WORK}/arm_dfp_batch_test"
 gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
-    -DPROBEX_ARM_MEM_PIPELINE=1 -DPROBEX_ENABLE_ARM_NATIVE_DEBUG=1 "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" \
+    -DPROBEX_ARM_MEM_PIPELINE=1 -DPROBEX_SWD_WINDOW_30=1 -DPROBEX_ENABLE_ARM_NATIVE_DEBUG=1 "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" \
     tests/arm_dfp_batch_test.c src/target/arm_dap.c src/protocol/tunnel_arm_native.c src/jtag/jtag_tap.c -o "${WORK}/arm_core_apv2_test"
 "${WORK}/arm_core_apv2_test"
 gcc -DPROBEX_ENABLE_ARM=1 -DPROBEX_ENABLE_ARM_NATIVE_DEBUG=1 -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \

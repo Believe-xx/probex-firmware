@@ -60,6 +60,8 @@ Rather than forcing GDB servers, IDEs, or automation scripts to micromanage doze
 
 ### Arm Cortex-M Primitives
 
+See the [Cortex-M debug capabilities and validation matrix](docs/Cortex-M-validation.md).
+
 | Primitive | What It Does on the Probe |
 |---|---|
 | **Run Control & Halt Snapshots** | Halt, wait-for-halt, and `stop_id`-guarded resume/step (rejecting stale commands if the core already moved), returning `CPUID`, `DHCSR`, `DFSR`, `PC`, and `stop_id` in one reply. |
@@ -95,6 +97,7 @@ For USB timing diagnostics, build with `-DPROBEX_USB_STOP_TRACE=ON` (off by defa
 | **akaLink Lite** | Arm SWD/JTAG, RISC-V 4-wire JTAG & cJTAG (OScan1), raw JTAG/cJTAG, WCH SDI &amp; RVSWD | Target 20-pin `J103` via SN74LVC1T45 level translators: fixed 3.3 V A-side and target `VTref` B-side, `VTref` ADC sense (`PB10`, 5.1k/5.1k divider, `1.7–5.0 V`) with loss detection, `nSRST` via `PA26`/Q104, status LEDs (`PB11`/`PB12`), UART2 CDC (`PA08`/`PA09`) shared with TDI/TDO. No programmable target supply. | .uf2 (TinyUF2) / `flash_xip` |
 | **akaLink Pro A.0** | Lite scan engine plus nTRST on J103.3 | PB10 measures VEE. Shared UART2 plus UART3 RX on J103.17. The app enables 5 V on J103.19 | Same TinyUF2 and application |
 | [**Raspberry Pi Pico 2 (RP2350)**](ports/rp2350/README.md) | Arm SWD / JTAG, RISC-V JTAG / cJTAG, WCH SDI / RVSWD | Fixed 3.3 V, nRESET, UART0, USB Full Speed | BOOTSEL, standalone UF2 |
+| [**MCU-Link Base PA6 (dual-core LPC55S69)**](ports/lpc55s69/README.md) | Arm SWD / JTAG, RISC-V JTAG / cJTAG (OScan1), Raw JTAG | VTref level shifting, nRESET, UART, USB HS | J3 ISP, BIN / HEX / UF2 (OScan1 tested offline) |
 | [**Raspberry Pi Pico 1 (RP2040)**](ports/rp2040/README.md) | Arm SWD / JTAG, RISC-V JTAG / cJTAG, WCH SDI (10 MHz) / RVSWD (25 MHz) | Fixed 3.3 V, nRESET, UART0, USB Full Speed | BOOTSEL, standalone UF2 |
 | [**AGM AG32 (`AG32VF303` / `VF407` / `VH407` L100, TCX 48/32-pin)**](ports/ag32/QUICKSTART.md) | Arm SWD / JTAG, RISC-V JTAG, WCH SDI / RVSWD | Fixed 3.3 V, nRESET, UART0, USB Full Speed, 8-pad legacy / **16-pad header crossbar + zero-SDK remap & DAP flash** + 0-LUT fallback | Single-file `.bin` (`L48` / `Q32` / `L100`, embedded FPGA bitstream) |
 

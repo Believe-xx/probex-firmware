@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "board_hal.h"
+
 #include "cjtag_gpio.h"
 #include "jtag_gpio.h"
 #include "jtag_tap.h"
@@ -89,7 +90,10 @@ bool debug_transport_type_available(debug_transport_type_t type)
 static probex_status_t configure_transport(debug_transport_type_t type, uint32_t clock_hz,
                                            bool arm, bool long_frame, bool reset_tap)
 {
-#ifdef PROBEX_ENABLE_ARM_SWO
+#ifdef PROBEX_SWO_REQUIRES_SWD
+    /* These transports would release SWD before acquiring JTAG or WCH. */
+    if (probex_swo_held()) return PROBER_STATUS_RESOURCE_CONFLICT;
+#elif defined(PROBEX_ENABLE_ARM_SWO)
     /* SWD uses its own wire path. Do not switch transports while PA09
      * is leased, including while the host drains a stopped capture. */
     if (probex_swo_owned())

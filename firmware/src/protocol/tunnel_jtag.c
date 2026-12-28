@@ -60,7 +60,10 @@ static probex_status_t handle_get_interface_info(const tunnel_frame_t *request, 
     reply->body[0] = JTAG_TUNNEL_MAJOR;
     reply->body[1] = JTAG_TUNNEL_MINOR;
     probex_store_le16(&reply->body[2], (uint16_t)JTAG_MAX_CYCLES);
-    probex_store_le32(&reply->body[4], JTAG_CAP_PACKED_TMS_TDI | JTAG_CAP_SEQUENCE | JTAG_CAP_SEQUENCE_FREQUENCIES | JTAG_CAP_CJTAG_RAW);
+    uint32_t caps = JTAG_CAP_PACKED_TMS_TDI | JTAG_CAP_SEQUENCE | JTAG_CAP_SEQUENCE_FREQUENCIES;
+    if (debug_transport_type_available(DEBUG_TRANSPORT_CJTAG_GPIO))
+        caps |= JTAG_CAP_CJTAG_RAW;
+    probex_store_le32(&reply->body[4], caps);
     store_sequence_frequencies(&reply->body[8], DEBUG_TRANSPORT_JTAG_GPIO);
     store_sequence_frequencies(&reply->body[24], DEBUG_TRANSPORT_CJTAG_GPIO);
     reply->body_length = reply_size;
@@ -255,8 +258,13 @@ static probex_status_t handle_sequence(const tunnel_frame_t *request, tunnel_rep
         return reply_status(reply, JTAG_OP_SEQUENCE, PROBER_STATUS_LENGTH_MISMATCH);
     }
     sequence_count = request->body[0];
+#ifdef PROBEX_JTAG_DIRECT_SEQUENCE
+    /* Only the four-wire backend consumes constant-TMS records directly. */
+    const bool packed = request->tunnel_id == PROBER_TUNNEL_CJTAG;
+#else
     const debug_transport_status_t transport = debug_transport_get_status();
     const bool packed = transport.type != DEBUG_TRANSPORT_JTAG_GPIO || transport.clock_hz >= 1000000U;
+#endif
     if (packed && sequence_count != 0U && request->body_length == 1U + 9U * sequence_count &&
         8U * sequence_count <= response_limit &&
         pack_full_records(request->body + 1U, sequence_count)) {
@@ -311,7 +319,6 @@ static probex_status_t handle_sequence(const tunnel_frame_t *request, tunnel_rep
      * directly instead of expanding and re-reading every TMS:TDI symbol.
      * Records can form any IR/DR width, including scans split across USB
      * requests; every fragment is clocked before its reply is sent. */
-    /* From 1 MHz, clock the entire packet through the packed executor. */
     if (!packed) {
         offset = 1U;
         reply_size = 0U;

@@ -1,4 +1,22 @@
+## v0.6.1 · Cortex-M 调试 / Cortex-M debug
+
+- 支持 APv2 的 SWD 探针可通过 DFP v2 声明块写能力。旧版空查询保持兼容。写入失败时，部分数据可能已生效，请勿自动重发。
+- 停核后可批量设置 APv1、APv2 硬件执行断点。回执报告已安装或回滚后仍需清理的断点数，并区分 FPB 已满和访问故障。
+- 等待停核时保留首次复位或锁死状态。主机收到超时回执时也应检查有效的 DHCSR。
+
+SWD probes can advertise APv2 block writes through DFP v2. Legacy capability queries remain compatible. A failed write may have committed a prefix. Do not replay it.
+
+On halted APv1 and APv2 cores, grouped breakpoint receipts report the installed prefix or the points retained after rollback. Hosts can distinguish FPB exhaustion from access faults. WAIT preserves the first reset or lockup observation, including valid DHCSR evidence on timeout.
+
 ## 固件选择与升级 · Firmware guide
+
+### MCU-Link Base PA6 (LPC55S69)
+
+仅限 Base PA6。已安装 ProbeX PA6 UF2 启动器时使用 `ProbeX-MCU-Link-PA6.uf2`。首次安装使用 `ProbeX-MCU-Link-PA6.zip` 中的 `pa6-factory.bin`，请先阅读包内说明。两种下载均附同名 `.sha256` 文件。
+
+Base PA6 only. Verify the matching SHA-256 file before use. Use the standalone UF2 with the ProbeX PA6 loader. For initial installation, follow the guide in the ZIP before programming the factory image. Do not flash the relocated application at address zero.
+
+[初装和升级 / Installation and updates](@SOURCE@/firmware/ports/lpc55s69/uf2/README.md)
 
 ### Raspberry Pi Pico 1 (RP2040) · USB Full Speed
 
