@@ -362,6 +362,11 @@ for slots in 2 3 4 130; do
         src/usb/probex_usb_rx_queue.c tests/probex_usb_rx_queue_test.c -o "${WORK}/probex_usb_rx_queue_test"
     "${WORK}/probex_usb_rx_queue_test"
 done
+gcc -std=c11 -Wall -Wextra -Werror -DPROBER_USB_RX_QUEUE_BUFFER_COUNT=32 -DPROBEX_USB_JOIN_RX=1 \
+    "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" \
+    src/usb/probex_usb_rx_queue.c tests/pa6_usb_join_test.c -o "${WORK}/pa6_usb_join_test"
+"${WORK}/pa6_usb_join_test"
+echo "PA6 joined USB RX queue passed"
 mkdir -p "${WORK}/scan_overlay"
 printf '%s\n' '#include <stdbool.h>' 'bool probex_hpm_sampling_irq_active(void);' > "${WORK}/scan_overlay/hpm_board_hw.h"
 printf '%s\n' 'SCAN_IMAGE(SCAN_OVERLAY_SWD, 6, scan_arm_swd_6)' \
@@ -506,7 +511,7 @@ swo_host_functions() {
     shift
     for name in "$@"; do
         awk -v name="$name" '
-            $0 ~ "^(static )?(void|bool) " name "[(].*[)]$" {
+            $0 ~ "^(static )?(inline )?(void|bool) " name "[(].*[)]$" {
                 print "#line " NR " \"" FILENAME "\""
                 emit = 1
             }
@@ -522,7 +527,7 @@ swo_host_functions() {
 swo_host_functions ports/hpm/hpm_cdc_uart.c cdc_uart_bridge_reset cdc_uart_bridge_set_dtr \
     cdc_uart_bridge_is_open uart_discard_rx uart_session_reset uart_cdc_port_not_ready \
     cdc_uart_bridge_poll > "${WORK}/swo_cdc_foreground.inc"
-swo_host_functions src/usb/probex_usb.c usbd_cdc_acm_set_dtr invalidate_usb_session \
+swo_host_functions src/usb/probex_usb.c request_protocol_reset usbd_cdc_acm_set_dtr invalidate_usb_session \
     probex_usb_on_hw_bus_reset usb_event_handler probex_usb_is_configured \
     probex_usb_protocol_reset_pending probex_usb_take_protocol_reset_request > "${WORK}/swo_usb_events.inc"
 gcc "${swo_flags[@]}" -DPROBEX_USB_PORT_CONFIG_HEADER=\"probex_usb_port_config.h\" \

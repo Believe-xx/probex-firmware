@@ -133,6 +133,9 @@ bool jtag_gpio_sequence(const uint8_t *tdi, uint8_t *tdo, size_t bit_count, bool
     *handled = false;
     if (s_jtag.acquired) {
         *handled = true;
+#ifdef PROBEX_JTAG_DIRECT_SEQUENCE
+        return probex_board_jtag_sequence(tdi, tdo, bit_count, tms, s_jtag.profile_clock_hz);
+#else
         for (size_t offset = 0U; offset < bit_count; offset += 64U) {
             const size_t count = MIN(bit_count - offset, 64U);
             uint8_t cycles[16] = {0};
@@ -147,6 +150,7 @@ bool jtag_gpio_sequence(const uint8_t *tdi, uint8_t *tdo, size_t bit_count, bool
                 memcpy(tdo + offset/8U, samples, (count+7U)/8U);
         }
         return true;
+#endif
     }
     (void)tdi;
     (void)tdo;

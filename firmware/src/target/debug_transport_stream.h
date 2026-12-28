@@ -15,13 +15,33 @@
 #include "probex_protocol.h"
 #include "executor_abort.h"
 
+#ifdef PROBEX_JTAG_PACED_SAMPLES
+/* Owned by the synchronous sampling call, never retained by a backend. */
+typedef struct {
+    uint64_t *next_due;
+    bool (*yield_requested)(void);
+    uint16_t *sample_count;
+    bool *late;
+    uint32_t period;
+    bool stamp_on_completion; /* fixed-address records use response time */
+} debug_dmi_pacing_t;
+#endif
+
 /** Bound scan operations and opaque safety state. Obtain through debug_transport_dmi_stream_bind(). */
 typedef struct debug_transport_dmi_stream {
     jtag_dmi_stream_backend_t backend;
     uint32_t drive_generation;
     const volatile bool *emergency_disabled;
     const volatile uint32_t *drive_generation_source;
+#ifdef PROBEX_JTAG_PACED_SAMPLES
+    const debug_dmi_pacing_t *pacing;
+#endif
 } debug_transport_dmi_stream_t;
+
+#ifdef PROBEX_JTAG_PACED_SAMPLES
+/* Return 1 after timestamping a record, 0 on a clean yield, -1 on reset. */
+int debug_dmi_sample_start(const debug_dmi_pacing_t *pacing, uint16_t index, uint8_t *record);
+#endif
 
 /** A 32-bit SBA byte address and its count of accesses at the selected width. */
 typedef struct debug_dmi_sample_region {

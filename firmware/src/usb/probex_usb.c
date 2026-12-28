@@ -36,7 +36,14 @@ _Static_assert((PROBER_USB_VENDOR_OUT_BUFFER_SIZE % 4U) == 0U, "vendor OUT buffe
 /* Keep several DMA-visible buffers in flight by ownership, rather than
  * copying every completed transfer into a second CPU ring. The parser borrows
  * each READY buffer until probex_usb_vendor_rx_consume() releases it. */
+#ifdef PROBEX_USB_JOIN_RX
+/* A single array permits a borrow across adjacent completed packets. */
+USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX static uint8_t s_vendor_rx_storage[PROBER_USB_RX_QUEUE_BUFFER_COUNT * PROBER_USB_VENDOR_OUT_BUFFER_SIZE];
+#define OUT_BUFFER(i) (s_vendor_rx_storage + (i) * PROBER_USB_VENDOR_OUT_BUFFER_SIZE)
+#else
 USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX static uint8_t s_vendor_out_buffers[PROBER_USB_RX_QUEUE_BUFFER_COUNT][PROBER_USB_VENDOR_OUT_BUFFER_SIZE];
+#define OUT_BUFFER(i) s_vendor_out_buffers[i]
+#endif
 #ifndef PROBEX_CDC_TX_ZERO_COPY
 USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX static uint8_t s_cdc_out_buffer[CDC_OUT_BUFFER_SIZE];
 #endif
@@ -52,7 +59,7 @@ static uint8_t *s_vendor_out_buffer_ptrs[PROBER_USB_RX_QUEUE_BUFFER_COUNT];
  * publication. On HPM a GPTMR sampler can still preempt USB work. */
 static probex_usb_rx_queue_t s_vendor_rx_queue;
 static volatile uint8_t s_vendor_out_active_index = VENDOR_OUT_ACTIVE_INVALID;
-static volatile bool s_vendor_rx_overflow;
+static probex_usb_reset_flag_t s_vendor_rx_overflow;
 /* Lifecycle IRQs must not rearm a buffer still borrowed by foreground dispatch.
  * The next USB poll is a foreground safe point, after that borrow is returned. */
 static volatile bool s_vendor_rx_reset_pending;
@@ -127,9 +134,19 @@ static void note_reset_cause(void)
     s_diagnostics.reset_flags = probex_pal_take_reset_flags();
 }
 static volatile bool s_configured;
-static volatile bool s_protocol_reset_requested;
+static probex_usb_reset_flag_t s_protocol_reset_requested;
 static volatile probex_bootloader_t s_reboot_after_vendor_tx;
 static volatile probex_bootloader_t s_reboot_requested;
+
+static inline void request_protocol_reset(void)
+{
+    s_protocol_reset_requested = true;
+#ifdef PROBEX_USB_REMOTE_ENGINE
+    /* Errors such as CLEAR_FEATURE on an active vendor IN can occur
+     * during a scan, just like a bus reset. Wake the engine in both cases. */
+    probex_remote_engine_abort();
+#endif
+}
 
 /* During short-period HPM capture, foreground owns these queues and all
  * completion callbacks. Other modes still synchronize with the USB ISR.
@@ -208,6 +225,27 @@ static __attribute__((always_inline)) inline bool usb_transfer_requires_zlp(uint
 }
 
 
+#if defined(PROBEX_USB_PACKET_PREFETCH) && PROBEX_USB_PACKET_PREFETCH
+PROBER_DEBUG_RAMFUNC
+bool probex_usb_only_packet(const uint8_t *data, unsigned n)
+{
+    const probex_usb_rx_queue_slot_t *slot = s_vendor_rx_queue.ready_slot;
+    return !s_vendor_rx_reset_pending && slot && slot->data == data && !slot->offset && slot->length == n;
+}
+
+/* Called in USB IRQ with one active RX slot. Reserve a successor only
+ * if the ready ring leaves at least one other slot free. */
+PROBER_DEBUG_RAMFUNC
+bool probex_usb_can_prime(void)
+{
+    const probex_usb_rx_queue_t *q = &s_vendor_rx_queue;
+    unsigned n = q->ready_head + PROBER_USB_RX_QUEUE_INDEX_COUNT - q->ready_tail;
+    if (n >= PROBER_USB_RX_QUEUE_INDEX_COUNT) n -= PROBER_USB_RX_QUEUE_INDEX_COUNT;
+    return n + 1 < PROBER_USB_RX_QUEUE_BUFFER_COUNT && s_configured && !s_vendor_rx_reset_pending &&
+           s_vendor_out_active_index != VENDOR_OUT_ACTIVE_INVALID;
+}
+#endif
+
 PROBER_DEBUG_RAMFUNC
 static bool arm_vendor_out(uint8_t busid)
 {
@@ -234,7 +272,7 @@ static bool arm_vendor_out(uint8_t busid)
         }
         s_vendor_out_arm_pending = true;
         s_vendor_out_start_failed = true;
-        s_protocol_reset_requested = true;
+        request_protocol_reset();
         ++s_diagnostics.vendor_out_retries;
         schedule_endpoint_retry();
         return false;
@@ -279,12 +317,15 @@ static void vendor_out_callback(uint8_t busid, uint8_t ep, uint32_t nbytes)
     }
 #ifdef PROBEX_USB_LATENCY_TRACE
     if (index < PROBER_USB_RX_QUEUE_BUFFER_COUNT && nbytes >= PROBER_FRAME_HEADER_SIZE) {
-        probex_usb_latency_mark(PROBEX_USB_OUT, s_vendor_out_buffers[index]);
+        probex_usb_latency_mark(PROBEX_USB_OUT, OUT_BUFFER(index));
     }
 #endif
     s_vendor_out_active_index = VENDOR_OUT_ACTIVE_INVALID;
     if ((index >= PROBER_USB_RX_QUEUE_BUFFER_COUNT) || !probex_usb_rx_queue_complete_usb(&s_vendor_rx_queue, index, nbytes, &truncated) || truncated) {
         s_vendor_rx_overflow = true;
+#ifdef PROBEX_USB_REMOTE_ENGINE
+        probex_remote_engine_abort();
+#endif
     }
     /* Re-arm with a different FREE buffer. If all buffers are currently
      * READY/borrowed, poll() will retry after the parser releases one. */
@@ -312,7 +353,7 @@ static void vendor_in_callback(uint8_t busid, uint8_t ep, uint32_t nbytes)
         s_vendor_tx_deadline = usb_deadline_after_ms(USB_TX_WATCHDOG_MS);
         if (usbd_ep_start_write(busid, ep, NULL, 0U) < 0) {
             s_vendor_zlp_pending = true;
-            s_protocol_reset_requested = true;
+            request_protocol_reset();
             ++s_diagnostics.vendor_zlp_retries;
             schedule_endpoint_retry();
         }
@@ -517,11 +558,13 @@ static void invalidate_usb_session(void)
     s_reboot_after_vendor_tx = PROBEX_BOOTLOADER_NONE;
     /* A completed reboot ACK still belongs to the main loop. */
     /* Park the pins now. The engine releases the old session in the foreground. */
-    s_protocol_reset_requested = true;
+    request_protocol_reset();
+#ifndef PROBEX_USB_REMOTE_ENGINE
 #ifdef PROBEX_ARM_WORKER
     if (!arm_worker_abort())
 #endif
         debug_transport_emergency_disable();
+#endif
     cdc_uart_bridge_reset();
 }
 
@@ -540,7 +583,7 @@ void probex_usb_vendor_in_aborted(void)
     s_vendor_zlp_pending = false;
     s_vendor_tx_timed_out = false;
     s_reboot_after_vendor_tx = PROBEX_BOOTLOADER_NONE;
-    s_protocol_reset_requested = true;
+    request_protocol_reset();
 }
 
 void probex_usb_on_hw_bus_reset(void)
@@ -605,7 +648,7 @@ static void usb_event_handler(uint8_t busid, uint8_t event)
         if (s_usb_session == USB_SESSION_UNCONFIGURED) {
             s_usb_session = USB_SESSION_CONFIGURED;
             s_vendor_rx_reset_pending = true;
-            s_protocol_reset_requested = true;
+            request_protocol_reset();
         } else {
             /* Reconfiguration alone gives no proof of DMA quiescence. */
             s_usb_session = USB_SESSION_QUARANTINED;
@@ -667,7 +710,7 @@ static void reset_usb_transfers(void)
 void probex_usb_init(uint8_t busid, uintptr_t reg_base)
 {
     for (size_t i = 0U; i < PROBER_USB_RX_QUEUE_BUFFER_COUNT; ++i) {
-        s_vendor_out_buffer_ptrs[i] = s_vendor_out_buffers[i];
+        s_vendor_out_buffer_ptrs[i] = OUT_BUFFER(i);
     }
     probex_usb_rx_queue_init(&s_vendor_rx_queue, s_vendor_out_buffer_ptrs, PROBER_USB_VENDOR_OUT_BUFFER_SIZE);
     reset_usb_transfers();
@@ -686,6 +729,10 @@ void probex_usb_init(uint8_t busid, uintptr_t reg_base)
 
     probex_usb_init_identity();
     usbd_desc_register(busid, &probex_usb_descriptor);
+#ifdef PROBEX_USB_VENDOR_HANDLER
+    extern int PROBEX_USB_VENDOR_HANDLER(uint8_t, struct usb_setup_packet *, uint8_t **, uint32_t *);
+    s_vendor_interface.vendor_handler = PROBEX_USB_VENDOR_HANDLER;
+#endif
     usbd_add_interface(busid, &s_vendor_interface);
     usbd_add_endpoint(busid, &s_vendor_out_ep);
     usbd_add_endpoint(busid, &s_vendor_in_ep);
@@ -1037,7 +1084,7 @@ static PROBER_DEBUG_RAMFUNC bool start_vendor_in_transfer(probex_vendor_tx_usb_t
         (void)probex_vendor_tx_slot_release_usb_hw(s_vendor_tx_slot);
         s_vendor_tx_slot = NULL;
         s_vendor_tx_faulted = true;
-        s_protocol_reset_requested = true;
+        request_protocol_reset();
         s_reboot_after_vendor_tx = PROBEX_BOOTLOADER_NONE;
         return false;
     }

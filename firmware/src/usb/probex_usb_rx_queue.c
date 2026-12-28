@@ -75,6 +75,13 @@ bool probex_usb_rx_queue_acquire_usb(probex_usb_rx_queue_t *queue, uint8_t *inde
     if (PROBER_USB_RX_QUEUE_BUFFER_COUNT > 8U && queue->ready_head != queue->ready_tail) {
         unsigned last = queue->ready_head ? queue->ready_head - 1U : PROBER_USB_RX_QUEUE_BUFFER_COUNT;
         candidate = queue->ready_indices[last] + 1U;
+#ifdef PROBEX_USB_JOIN_RX
+        /* A short packet terminates the USB transfer, not necessarily a
+         * protocol frame. Prefer a new half, still search all FREE slots. */
+        if (queue->slots[candidate - 1U].length < queue->buffer_size)
+            candidate = candidate <= PROBER_USB_RX_QUEUE_BUFFER_COUNT / 2 ?
+                        PROBER_USB_RX_QUEUE_BUFFER_COUNT / 2 : 0;
+#endif
     }
     for (unsigned i = 0; i < PROBER_USB_RX_QUEUE_BUFFER_COUNT; ++i, ++candidate) {
         if (candidate == PROBER_USB_RX_QUEUE_BUFFER_COUNT)
@@ -175,7 +182,18 @@ size_t probex_usb_rx_queue_peek(const probex_usb_rx_queue_t *queue, uint8_t **da
         return 0U;
     }
     *data = &slot->data[slot->offset];
-    return (size_t)(slot->length - slot->offset);
+    size_t span = slot->length - slot->offset;
+#ifdef PROBEX_USB_JOIN_RX
+    /* Only lend contiguous READY bytes. A short packet or wrap ends
+     * the span. The producer cannot recycle any part until consume. */
+    for (uint8_t i = next_index(queue->ready_tail); i != queue->ready_head; i = next_index(i)) {
+        slot = &queue->slots[queue->ready_indices[i]];
+        if (slot->state != PROBER_USB_RX_QUEUE_READY || slot->offset || slot->data != *data + span)
+            break;
+        span += slot->length;
+    }
+#endif
+    return span;
 }
 
 PROBER_DEBUG_RAMFUNC
@@ -187,22 +205,25 @@ void probex_usb_rx_queue_consume(probex_usb_rx_queue_t *queue, size_t length)
     if ((queue == NULL) || (queue->ready_tail == queue->ready_head)) {
         return;
     }
-    slot = queue->ready_slot;
-    if ((slot->state != PROBER_USB_RX_QUEUE_READY) || (slot->offset >= slot->length)) {
-        return;
-    }
-    available = (size_t)(slot->length - slot->offset);
-    if (length > available) {
-        length = available;
-    }
-    slot->offset = (uint16_t)(slot->offset + length);
-    if (slot->offset == slot->length) {
-        slot->length = 0U;
-        slot->offset = 0U;
+    do {
+        slot = queue->ready_slot;
+        if (slot->state != PROBER_USB_RX_QUEUE_READY || slot->offset >= slot->length)
+            return;
+        available = slot->length - slot->offset;
+        if (length < available) {
+            slot->offset += (uint16_t)length;
+            return;
+        }
+        length -= available;
+        slot->length = slot->offset = 0U;
         slot->state = PROBER_USB_RX_QUEUE_FREE;
         queue->ready_tail = next_index(queue->ready_tail);
-        queue->ready_slot = (queue->ready_tail == queue->ready_head) ? NULL : &queue->slots[queue->ready_indices[queue->ready_tail]];
-    }
+        queue->ready_slot = (queue->ready_tail == queue->ready_head) ? NULL :
+                             &queue->slots[queue->ready_indices[queue->ready_tail]];
+#ifndef PROBEX_USB_JOIN_RX
+        break;
+#endif
+    } while (length && queue->ready_slot);
 }
 
 PROBER_DEBUG_RAMFUNC

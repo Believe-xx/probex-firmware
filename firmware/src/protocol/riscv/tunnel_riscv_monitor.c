@@ -910,6 +910,20 @@ probex_status_t trv_handle_periodic_memory_region_dump(const tunnel_frame_t *req
          * streams return the first sample immediately. */
         samples_per_frame = fits_paced_batch || fits_fixed_word ? (uint16_t)sample_count :
             (period_us == 0U ? (uint16_t)maximum_per_frame : 1U);
+#ifdef PROBEX_JTAG_PACED_SAMPLES
+        /* The first reply is still immediate. Size subsequent default
+         * batches for about 1 ms at nominal TCK (two scans per datum).
+         * Leave explicit host limits and slower or mixed-width plans alone. */
+        if (period_us && period_us <= RISCV_DEBUG_PACED_BATCH_PERIOD_US &&
+            transport.type == DEBUG_TRANSPORT_JTAG_GPIO &&
+            (stream_access_size == 1U || stream_access_size == 2U || stream_access_size == 4U) &&
+            sample_bytes >= stream_access_size && !fits_paced_batch && !fits_fixed_word) {
+            const uint32_t clocks = 128U * (sample_bytes / stream_access_size);
+            const uint32_t sets = MIN(transport.clock_hz / 1000U / clocks, 1000U / period_us);
+            if (sets > 1U)
+                samples_per_frame = (uint16_t)MIN(maximum_per_frame, MIN(sets, 8U));
+        }
+#endif
 #ifdef PROBEX_SBA_REGION_INCREMENT
         /* Keep the immediate first reply. Amortize setup over about 1 ms
          * thereafter, subject to the negotiated frame and USB yield. */

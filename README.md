@@ -52,6 +52,7 @@ These measurements use reference hardware and report USB payload throughput. Res
 | **akaLink Lite** | All six transports, nRESET, UART | UART shares TDI/TDO pins, TinyUF2 |
 | **akaLink Pro A.0** | Lite features plus nTRST and a receive-only log UART | Shares the Lite loader and app. The app enables 5 V on J103.19 |
 | [**Raspberry Pi Pico 2 (RP2350)**](firmware/ports/rp2350/README.md) | Arm SWD / JTAG, RISC-V JTAG / cJTAG, WCH SDI / RVSWD | Fixed 3.3 V, nRESET, UART0, USB Full Speed · BOOTSEL, standalone UF2 |
+| [**MCU-Link Base PA6 (dual-core LPC55S69)**](firmware/ports/lpc55s69/README.md) | Arm SWD / JTAG, RISC-V JTAG / cJTAG (OScan1), Raw JTAG | VTref level shifting, nRESET, UART, USB HS · J3 ISP, BIN / HEX / UF2 (OScan1 tested offline) |
 | [**Raspberry Pi Pico 1 (RP2040)**](firmware/ports/rp2040/README.md) ([简体中文](firmware/ports/rp2040/README.zh-CN.md)) | Arm SWD / JTAG, RISC-V JTAG / cJTAG, WCH SDI (10 MHz) / RVSWD (25 MHz) | Fixed 3.3 V, nRESET, UART0, USB Full Speed · BOOTSEL, standalone UF2 |
 | [**AGM AG32 (`AG32VF303` / `VF407` / `VH407`)**](firmware/ports/ag32/README.md) | Arm SWD / JTAG, RISC-V JTAG, WCH SDI / RVSWD | Fixed 3.3 V, nRESET, UART0, I2C0, USB Full Speed · 2K-LUT on-chip FPGA (or 0-LUT GPIO fallback), `L100` / `L48` / `Q32` single-file `.bin` |
 

@@ -5,6 +5,9 @@
 #include "probex_pin_arbiter.h"
 
 #include "debug_transport.h"
+#ifdef PROBEX_SWO_REQUIRES_SWD
+#include "swo.h"
+#endif
 #ifdef PROBEX_ENABLE_SPI0_DMA
 #include "spi0_dma.h"
 #endif
@@ -17,6 +20,9 @@ unsigned probex_pin_current_owner(void)
 #ifdef PROBEX_ENABLE_SPI0_DMA
     if (probex_spi_clock_hz(0U) != 0U)
         return PROBEX_PIN_SPI;
+#endif
+#ifdef PROBEX_SWO_REQUIRES_SWD
+    if (probex_swo_held()) return PROBEX_PIN_SWD;
 #endif
     const debug_transport_status_t transport = debug_transport_get_status();
     if (!transport.configured)

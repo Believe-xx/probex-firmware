@@ -987,6 +987,14 @@ probex_status_t trv_handle_memory(const tunnel_frame_t *request, tunnel_reply_t 
             }
         }
 #endif
+#if defined(PROBEX_RISCV_DMI_STREAM) && PROBEX_RISCV_DMI_STREAM
+        /* Scope the checked DMI binding to this one explicit read. */
+        const debug_transport_status_t link = debug_transport_get_status();
+        const bool bind = (sba || (progbuf && data_length >= 32U)) && width == 4U &&
+                          link.type == DEBUG_TRANSPORT_JTAG_GPIO && link.clock_hz == 30000000U &&
+                          !riscv_dtm_packed_scope_active();
+        if (bind) riscv_dtm_packed_scope_begin(true);
+#endif
         if (progbuf) {
             status = riscv_debug_read_memory_progbuf(address, width, data, data_length);
         } else if (abstract) {
@@ -1000,6 +1008,9 @@ probex_status_t trv_handle_memory(const tunnel_frame_t *request, tunnel_reply_t 
         } else {
             status = riscv_debug_read_memory(address, width, data, data_length);
         }
+#if defined(PROBEX_RISCV_DMI_STREAM) && PROBEX_RISCV_DMI_STREAM
+        if (bind) riscv_dtm_packed_scope_end();
+#endif
         if (status != PROBER_STATUS_OK) {
             return trv_reply_status(reply, opcode, status);
         }

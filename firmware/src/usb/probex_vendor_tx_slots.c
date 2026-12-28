@@ -19,7 +19,11 @@ _Static_assert(PROBER_VENDOR_TX_SLOT_COUNT >= 1U, "vendor TX pool requires at le
 #define PROBER_VENDOR_TX_SLOT_ALIGNMENT \
     ((PROBER_VENDOR_TX_DMA_ALIGNMENT < 8U) ? 8U : PROBER_VENDOR_TX_DMA_ALIGNMENT)
 
+#ifdef PROBEX_USB_REMOTE_ENGINE
+typedef _Atomic uint8_t probex_vendor_tx_slot_state_t;
+#else
 typedef uint8_t probex_vendor_tx_slot_state_t;
+#endif
 
 enum {
     PROBER_VENDOR_TX_SLOT_FREE = 0U,
@@ -124,12 +128,13 @@ static void release_slot(probex_vendor_tx_slot_t *slot)
 #if defined(PROBEX_ENABLE_ARM_STRICT_DUMP) && PROBEX_ENABLE_ARM
     slot->bound_frame = NULL;
 #endif
-    slot->state = PROBER_VENDOR_TX_SLOT_FREE;
     slot->trailing_length = 0U;
 #ifdef PROBEX_ARM_WORKER
     slot->stream_extra = 0;
     slot->stream_bytes = 0;
 #endif
+    /* A remote engine can reuse the slot as soon as it observes FREE. */
+    slot->state = PROBER_VENDOR_TX_SLOT_FREE;
 }
 
 void probex_vendor_tx_slots_init(void)

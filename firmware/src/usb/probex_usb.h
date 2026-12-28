@@ -109,9 +109,14 @@ bool probex_usb_protocol_reset_pending(void);
 
 /** Read-only views of the same live flags used by protocol dispatch. The
  * sampler binds them once and checks them before every scan. */
+#ifdef PROBEX_USB_REMOTE_ENGINE
+typedef _Atomic bool probex_usb_reset_flag_t;
+#else
+typedef volatile bool probex_usb_reset_flag_t;
+#endif
 typedef struct {
-    const volatile bool *requested;
-    const volatile bool *rx_overflow;
+    const probex_usb_reset_flag_t *requested;
+    const probex_usb_reset_flag_t *rx_overflow;
 } probex_usb_reset_guard_t;
 
 /** Bind the live reset and RX overflow flags for polling from the sample path.

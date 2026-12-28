@@ -417,12 +417,23 @@ static void build_data_window_program_buffer(uint32_t words[7], bool write, uint
         words[4] = 0xC04CC008UL; /* c.sw a0,0(s0);  c.sw a1,4(s0) */
         words[5] = 0xC454C410UL; /* c.sw a2,8(s0);  c.sw a3,12(s0) */
     } else {
+#if defined(PROBEX_RISCV_DMI_STREAM) && PROBEX_RISCV_DMI_STREAM
+        /* Reuse a0/a1 for the second pair. Both loads in each pair
+         * precede its stores to the debug module's DATA window. */
+        words[0] = 0x404C4008UL; /* c.lw a0,0(s0); c.lw a1,4(s0) */
+        words[1] = encode_sw_x0(10U, data_base);
+        words[2] = encode_sw_x0(11U, data_base + 4U);
+        words[3] = 0x444C4408UL; /* c.lw a0,8(s0); c.lw a1,12(s0) */
+        words[4] = encode_sw_x0(10U, data_base + 8U);
+        words[5] = encode_sw_x0(11U, data_base + 12U);
+#else
         words[0] = 0x404C4008UL; /* c.lw a0,0(s0);  c.lw a1,4(s0) */
         words[1] = 0x44544410UL; /* c.lw a2,8(s0);  c.lw a3,12(s0) */
         words[2] = encode_sw_x0(10U, data_base);
         words[3] = encode_sw_x0(11U, data_base + 4U);
         words[4] = encode_sw_x0(12U, data_base + 8U);
         words[5] = encode_sw_x0(13U, data_base + 12U);
+#endif
     }
     words[6] = 0x90020441UL; /* c.addi s0,16; c.ebreak */
 }
@@ -840,7 +851,15 @@ static probex_status_t program_buffer_data_window_read(uint64_t address, uint8_t
         }
 
         if ((status == PROBER_STATUS_OK) && (chunk_count > 1U)) {
-            riscv_dtm_set_idle_override(riscv_debug_progbuf_stream_idle_cycles());
+#if defined(PROBEX_RISCV_DMI_STREAM) && PROBEX_RISCV_DMI_STREAM
+            /* The PA6 reader schedules extra idle only after DATA3.
+             * Retain the DTM minimum, clock guard and BUSY backoff. */
+            const debug_transport_status_t link = debug_transport_get_status();
+            if (link.type == DEBUG_TRANSPORT_JTAG_GPIO && link.clock_hz == 30000000U)
+                riscv_dtm_set_idle_override(0U);
+            else
+#endif
+                riscv_dtm_set_idle_override(riscv_debug_progbuf_stream_idle_cycles());
             status = riscv_dtm_dmi_stream_read_data4_polled(DMI_DM_DATA0, data, chunk_count - 1U, DMI_DM_ABSTRACTCS, ABSTRACTCS_BUSY, ABSTRACTCS_CMDERR_MASK,
                                                             PROGBUF_FAST_STREAM_POLL_LIMIT, true, riscv_debug_progbuf_trigger_delay_us(),
                                                             bulk < length, NULL);
@@ -2625,8 +2644,20 @@ probex_status_t riscv_debug_read_memory_progbuf(uint64_t address, uint8_t access
 #endif
     {
         burst = program_buffer_stream_available(access_size, length);
+#if defined(PROBEX_RISCV_DMI_STREAM) && PROBEX_RISCV_DMI_STREAM
+        data_window_candidate = program_buffer_data_window_candidate(access_size, length, xlen_bytes, &data_base);
+        /* A qualified full window needs neither a DATA0 trigger nor
+         * a second MISA read. Keep the scalar fallback if DATA3 is unavailable. */
+        if (data_window_candidate && !(length % PROGBUF_DATA_WINDOW_LENGTH) &&
+            program_buffer_data_window_cached_available(data_base)) {
+            fast_stream = burst = false;
+        } else {
+            fast_stream = program_buffer_fast_stream_available(access_size, length, xlen_bytes, &compressed);
+        }
+#else
         fast_stream = program_buffer_fast_stream_available(access_size, length, xlen_bytes, &compressed);
         data_window_candidate = program_buffer_data_window_candidate(access_size, length, xlen_bytes, &data_base);
+#endif
         status = qualify_program_buffer_streams(length, &burst, &fast_stream, &data_window_candidate);
     }
     data_window_full = data_window_candidate && ((length & (PROGBUF_DATA_WINDOW_LENGTH - 1U)) == 0U);
@@ -2641,7 +2672,12 @@ probex_status_t riscv_debug_read_memory_progbuf(uint64_t address, uint8_t access
         status = rd_abstract_read_register_raw(GPR_S1_ABSTRACT_REGNO, xlen_bytes, &saved_s1);
         saved_s1_valid = (status == PROBER_STATUS_OK);
     }
-    for (index = 0U; data_window_candidate && (status == PROBER_STATUS_OK) && (index < 4U); ++index) {
+    unsigned scratch_count = 4U;
+#if defined(PROBEX_RISCV_DMI_STREAM) && PROBEX_RISCV_DMI_STREAM
+    /* First-time window qualification still writes all four registers. */
+    if (data_window_cached) scratch_count = 2U;
+#endif
+    for (index = 0U; data_window_candidate && (status == PROBER_STATUS_OK) && (index < scratch_count); ++index) {
         status = rd_abstract_read_register_raw(a_regs[index], xlen_bytes, &saved_a[index]);
         saved_a_valid[index] = (status == PROBER_STATUS_OK);
     }

@@ -58,7 +58,8 @@ typedef uint64_t (*jtag_dmi_scan_data_packed_fn_t)(uint32_t request_low, uint32_
 typedef uint32_t (*jtag_dmi_scan_status_packed_fn_t)(uint32_t request_low, uint32_t request_high, uint32_t additional_idle_cycles);
 
 /** Shift an SBA write specialized for a source word in probe memory.
- * @param[in] data Four-byte-aligned pointer to one little-endian 32-bit word.
+ * @param[in] data One little-endian 32-bit word. Four-byte alignment is
+ * required unless PROBEX_JTAG_UNALIGNED_WRITE_BURST is enabled.
  * @param[in] request_high Prepacked high request word containing the invariant DMI address bits.
  * @param[in] additional_idle_cycles Extra Run-Test/Idle clocks after the scan.
  * @return Two-bit DMI status with bit 2 set on completion, or zero if no scan completed.
