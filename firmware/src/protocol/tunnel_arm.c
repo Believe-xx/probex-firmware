@@ -112,10 +112,7 @@ static probex_status_t handle_get_dfp_caps(const probex_session_t *session, cons
 {
     const uint8_t opcode = request->opcode;
     /* The empty query stays byte-for-byte v1 for existing hosts. */
-    bool extended = false;
-#ifdef PROBEX_ARM_APV2_BLOCK
-    extended = request->body_length == 1U && request->body[0] == 2U;
-#endif
+    const bool extended = request->body_length == 1U && request->body[0] == 2U;
     if (!extended && request->body_length != 0U)
         return reply_status(reply, opcode, PROBER_STATUS_LENGTH_MISMATCH);
     if (tunnel_response_limit(session) < 12U)
@@ -138,7 +135,10 @@ static probex_status_t handle_get_dfp_caps(const probex_session_t *session, cons
             ARM_DFP_CAP_SWJ_PINS | logical |
             (board->arm_core_banked_reads ? ARM_DFP_CAP_JTAG_CORE_WAIT : 0U) : 0U;
     /* v2 bits 0/1 SWD read/write, 2/3 JTAG read/write, 4 TAR high. */
-    const uint16_t block = (swd ? 3U : 0U) | (jtag ? 12U : 0U) | ((swd || jtag) ? 16U : 0U);
+    uint16_t block = swd ? 3U : 0U;
+#ifdef PROBEX_ARM_APV2_BLOCK
+    block |= (jtag ? 12U : 0U) | ((swd || jtag) ? 16U : 0U);
+#endif
     probex_store_le16(reply->body + 2U, extended ? block : 0U);
     probex_store_le16(reply->body + 4U, swd);
     probex_store_le16(reply->body + 6U, jtag);
@@ -1032,7 +1032,7 @@ static probex_status_t handle_arm_dap_memory(const probex_session_t *session, co
     if (body[11] && (ap || (!high && body[11] != ARM_MEM_FLAG_APV2)))
         return reply_status(reply, opcode, PROBER_STATUS_INVALID_ARGUMENT);
 #ifndef PROBEX_ARM_APV2_BLOCK
-    if (apv2 && (high || !read || arm_jtag_selected()))
+    if (apv2 && (high || arm_jtag_selected()))
         return reply_status(reply, opcode, PROBER_STATUS_INVALID_ARGUMENT);
 #endif
     const unsigned header = ARM_DAP_MEMORY_BODY_SIZE + (apv2 ? 8U : 0U) + (high ? 4U : 0U);
@@ -1051,14 +1051,10 @@ static probex_status_t handle_arm_dap_memory(const probex_session_t *session, co
     const uint8_t *write_data = read ? NULL : body + header;
     probex_status_t status;
     if (apv2) {
-#ifdef PROBEX_ARM_APV2_BLOCK
         uint64_t target = address;
         if (high) target |= (uint64_t)probex_load_le32(body + ARM_DAP_MEMORY_BODY_SIZE + 8U) << 32U;
         status = arm_dap_apv2_memory(hz, arm_jtag_active(), base, target, words,
                                      write_data, read ? reply->body : NULL);
-#else
-        status = arm_dap_apv2_read(hz, base, address, words, reply->body);
-#endif
     } else {
         status = arm_dap_memory(hz, ap, address, words, write_data, reply->body, session->arm_memory_queued);
     }

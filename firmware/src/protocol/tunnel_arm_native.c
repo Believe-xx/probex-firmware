@@ -20,6 +20,8 @@ enum {
     ARM_NATIVE_STEP, ARM_NATIVE_WAIT, ARM_NATIVE_INVENTORY, ARM_NATIVE_INSTALL,
     ARM_NATIVE_REMOVE, ARM_NATIVE_RESULT, ARM_NATIVE_STEP_REGS,
     ARM_NATIVE_APV2, ARM_NATIVE_READ_REGS,
+    ARM_NATIVE_FPB_FULL = 14, ARM_NATIVE_WAIT_EVENT,
+    ARM_NATIVE_GROUP, ARM_FPB_FULL_DETAIL = 0xff00U,
     ARM_NATIVE_APV2_SIZE = 24U,
     ARM_NATIVE_REG_COUNT = 17U, ARM_NATIVE_REG_BYTES = ARM_NATIVE_REG_COUNT * 4U,
     ARM_NATIVE_HEADER_SIZE = 16U, ARM_NATIVE_RECEIPT_SIZE = 32U,
@@ -48,6 +50,7 @@ enum {
 #define C_MASKINTS          (1U << 3U)
 #define S_REGRDY            (1U << 16U)
 #define S_HALT              (1U << 17U)
+#define S_LOCKUP            (1U << 19U)
 #define S_RETIRE_ST         (1U << 24U)
 #define S_RESET_ST          (1U << 25U)
 #define TRCENA              (1U << 24U)
@@ -91,8 +94,10 @@ typedef struct {
     uint32_t deadline;
     arm_native_core_t *core;
     uint8_t ap;
+    bool fpb_full;
     uint16_t observed_matches;
     uint8_t flags;
+    uint8_t next_fpb;
     probex_status_t cleanup;
 } arm_native_access_t;
 
@@ -628,7 +633,7 @@ static probex_status_t install_point(arm_native_access_t *access, arm_native_poi
     bool previous_free = false;
     const bool v8 = !fpb && dwt_architecture(access->core->cpuid) == DWT_ARCH_V8M;
     const unsigned inspect = count + (fpb && borrow ? fp_literal_count(config) : 0U);
-    for (unsigned i = 0U; i < inspect && status == PROBER_STATUS_OK; ++i) {
+    for (unsigned i = fpb && !borrow ? access->next_fpb : 0U; i < inspect && status == PROBER_STATUS_OK; ++i) {
         if (!in_budget(access)) {
             status = PROBER_STATUS_TIMEOUT;
             break;
@@ -691,6 +696,8 @@ static probex_status_t install_point(arm_native_access_t *access, arm_native_poi
         }
     }
     if (status != PROBER_STATUS_OK || free_slot < 0) {
+        /* Only a completed scan with no write permits automatic fallback. */
+        access->fpb_full = fpb && status == PROBER_STATUS_OK && free_slot < 0;
         if (borrow && !fpb) {
             set_cleanup(access, checked_write(access, DEMCR, shared, TRCENA));
             if (access->cleanup != PROBER_STATUS_OK)
@@ -800,6 +807,7 @@ static probex_status_t handle_point(arm_native_access_t *access, uint8_t action,
 {
     arm_native_core_t *const core = access->core;
     access->observed_matches = 0U;
+    access->fpb_full = false;
     const dwt_arch_t arch = dwt_architecture(core->cpuid);
     if (action == ARM_NATIVE_INSTALL && kind != ARM_POINT_EXECUTE &&
         arch == DWT_ARCH_UNKNOWN)
@@ -846,6 +854,8 @@ static probex_status_t handle_point(arm_native_access_t *access, uint8_t action,
     }
     if (status == PROBER_STATUS_OK || point->dirty)
         *detail = (uint32_t)point->kind | ((uint32_t)point->slot << 8U);
+    if (access->fpb_full && !point->dirty)
+        *detail = ARM_FPB_FULL_DETAIL; /* no kind, no handle, no slot */
     *detail |= (uint32_t)access->observed_matches << 16U;
     if (point->dirty)
         core->point_dirty = true;
@@ -876,21 +886,69 @@ static probex_status_t inventory(arm_native_access_t *access, uint32_t *detail)
     return status;
 }
 
+static probex_status_t install_group(arm_native_access_t *a, uint32_t token,
+                                     const uint8_t *pcs, unsigned count, uint32_t *installed)
+{
+    if ((a->core->dhcsr & (S_HALT | S_RESET_ST | S_LOCKUP)) != S_HALT)
+        return PROBER_STATUS_INVALID_STATE;
+    for (unsigned i = 0; i < count; ++i) {
+        uint32_t detail = 0;
+        const uint32_t pc = probex_load_le32(pcs + 4U * i);
+        const probex_status_t status = handle_point(a, ARM_NATIVE_INSTALL, token + i, pc,
+                                                     ARM_POINT_EXECUTE, 2U, &detail);
+        if (status == PROBER_STATUS_RESOURCE_CONFLICT && detail == ARM_FPB_FULL_DETAIL &&
+            a->cleanup == PROBER_STATUS_OK)
+            break;
+        if (status != PROBER_STATUS_OK || a->cleanup != PROBER_STATUS_OK) {
+            /* Include an incompletely installed slot in rollback. */
+            if ((detail & 255U) == ARM_POINT_EXECUTE)
+                ++*installed;
+            while (*installed) {
+                const uint32_t id = token + *installed - 1U;
+                const probex_status_t undo = handle_point(a, ARM_NATIVE_REMOVE, 0, id, 0, 0, &detail);
+                if (undo != PROBER_STATUS_OK) {
+                    set_cleanup(a, undo);
+                    break;
+                }
+                --*installed;
+            }
+            return status;
+        }
+        /* Only within this halted group: lower slots were already occupied. */
+        a->next_fpb = (uint8_t)((detail >> 8U) + 1U);
+        ++*installed;
+    }
+    return PROBER_STATUS_OK;
+}
+
 static bool valid_request(uint8_t action, uint16_t option, uint32_t token, uint32_t argument,
                           const tunnel_frame_t *request)
 {
     const uint16_t length = request->body_length;
     const bool apv2 = request->body[0] == ARM_NATIVE_APV2;
     const unsigned header = apv2 ? ARM_NATIVE_APV2_SIZE : ARM_NATIVE_HEADER_SIZE;
-    if (length != header + (action == ARM_NATIVE_INSTALL ? 4U : 0U))
+    if (length < header)
         return false;
     if (apv2) {
         const uint64_t base = probex_load_le64(request->body + ARM_NATIVE_HEADER_SIZE);
         if ((base & 0xfffU) || (base >> 52U))
             return false;
-        if (action == ARM_NATIVE_READ_REGS)
-            return !option && !token && !argument;
     }
+    if (action == ARM_NATIVE_GROUP) {
+        if (option || !token)
+            return false;
+        if (!argument || argument > ARM_NATIVE_POINT_LIMIT || token > UINT32_MAX - (argument - 1U)
+            || length != header + 4U * argument)
+            return false;
+        for (unsigned i = 0; i < argument; ++i)
+            if (probex_load_le32(request->body + header + 4U * i) & 1U)
+                return false;
+        return true;
+    }
+    if (length != header + (action == ARM_NATIVE_INSTALL ? 4U : 0U))
+        return false;
+    if (apv2 && action == ARM_NATIVE_READ_REGS)
+        return !option && !token && !argument;
     if (action == ARM_NATIVE_INSTALL) {
         const uint8_t *point = request->body + header;
         const uint8_t kind = point[0];
@@ -938,8 +996,9 @@ PROBER_DEBUG_RAMFUNC
 #endif
 uint32_t tunnel_arm_native_actions(void)
 {
-    /* Bit 12 extends the APv2 envelope with points and 0x09 batches. */
-    return (1UL << (ARM_NATIVE_READ_REGS + 1U)) - 2U;
+    /* Memory transfers are negotiated through DFP block_flags. */
+    return ((1UL << (ARM_NATIVE_READ_REGS + 1U)) - 2U) |
+        (1UL << ARM_NATIVE_FPB_FULL) | (1UL << ARM_NATIVE_WAIT_EVENT) | (1UL << ARM_NATIVE_GROUP);
 }
 
 probex_status_t tunnel_arm_native_handle(const probex_session_t *session,
@@ -1007,11 +1066,12 @@ probex_status_t tunnel_arm_native_handle(const probex_session_t *session,
     if (!hz)
         return finish(reply, PROBER_STATUS_INVALID_ARGUMENT);
     uint32_t budget_ms = native_budget_ms(action, option, hz, jtag);
-    if (apv2 || snapshot) {
+    if (apv2 || snapshot || action == ARM_NATIVE_GROUP) {
         /* Reserve wire time separately from the control wait window. */
         /* Allow a full FPB bank scan, verification and rollback. */
         const bool point = action == ARM_NATIVE_INSTALL || action == ARM_NATIVE_REMOVE;
-        const uint32_t words = point ? 192U : snapshot ? 68U : 16U;
+        const uint32_t words = action == ARM_NATIVE_GROUP ? 192U + (argument - 1U) * 24U :
+                               point ? 192U : snapshot ? 68U : 16U;
         const uint32_t clocks = apv2 ? ARM_DAP_BATCH_EXT_MEM_CLOCKS +
             words * ARM_DAP_BATCH_REG_CLOCKS : words * ARM_DAP_BATCH_MEM_CLOCKS;
         const uint32_t wire_ms = (uint32_t)(((uint64_t)clocks * 1000U + hz - 1U) / hz);
@@ -1039,6 +1099,10 @@ probex_status_t tunnel_arm_native_handle(const probex_session_t *session,
         status = poll_core(&access, false);
     if (status == PROBER_STATUS_OK) {
         switch (action) {
+        case ARM_NATIVE_GROUP:
+            status = install_group(&access, token, body + (apv2 ? ARM_NATIVE_APV2_SIZE : ARM_NATIVE_HEADER_SIZE),
+                                   argument, &detail);
+            break;
         case ARM_NATIVE_SNAPSHOT:
             status = arm_capture_stop(&access);
             break;
@@ -1058,12 +1122,17 @@ probex_status_t tunnel_arm_native_handle(const probex_session_t *session,
             status = step_registers(&access, argument, reply->body + ARM_NATIVE_RECEIPT_SIZE);
             break;
         case ARM_NATIVE_WAIT:
-            while ((access.core->stop_id == 0U || access.core->stop_id == argument) && in_budget(&access)) {
+            /* DHCSR.S_RESET_ST is read-to-clear. Preserve the first reset
+             * or lockup observation for the caller instead of polling past it. */
+            while ((access.core->stop_id == 0U || access.core->stop_id == argument) &&
+                   !(access.core->dhcsr & (S_RESET_ST | S_LOCKUP)) && in_budget(&access)) {
                 status = poll_core(&access, false);
                 if (status != PROBER_STATUS_OK)
                     break;
             }
-            if (status == PROBER_STATUS_OK) {
+            if (status == PROBER_STATUS_OK && (access.core->dhcsr & (S_RESET_ST | S_LOCKUP))) {
+                status = PROBER_STATUS_TIMEOUT;
+            } else if (status == PROBER_STATUS_OK) {
                 status = access.core->stop_id != 0U && access.core->stop_id != argument
                     ? arm_capture_stop(&access) : PROBER_STATUS_TIMEOUT;
             }
@@ -1113,7 +1182,7 @@ probex_status_t tunnel_arm_native_handle(const probex_session_t *session,
     if (snapshot && status == PROBER_STATUS_OK && access.cleanup == PROBER_STATUS_OK)
         reply->body_length += ARM_NATIVE_REG_BYTES;
     if (token != 0U) {
-        s_token_watermark = token;
+        s_token_watermark = action == ARM_NATIVE_GROUP ? token + argument - 1U : token;
         s_last.token = token;
         s_last.route = route;
         memcpy(s_last.body, response, ARM_NATIVE_RECEIPT_SIZE);
