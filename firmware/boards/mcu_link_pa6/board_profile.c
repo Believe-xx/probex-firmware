@@ -34,6 +34,12 @@ int pa6_image_info(uint8_t bus, struct usb_setup_packet *s, uint8_t **data, uint
     }
 #endif
 #if PROBEX_PA6_FAST_GPIO
+    if (s->bmRequestType == 0xc0 && s->bRequest == 0x5a && s->wValue == 0x5041 &&
+        s->wIndex == 6 && s->wLength == sizeof(pa6_rv_ticks)) {
+        memcpy(*data, pa6_rv_ticks, sizeof(pa6_rv_ticks));
+        *len = sizeof(pa6_rv_ticks);
+        return 0;
+    }
     if (s->bmRequestType == 0xc0 && s->bRequest == 0x59 && s->wValue == 0x5041 &&
         s->wIndex == 6 && s->wLength == sizeof(pa6_periods)) {
         memcpy(*data, pa6_periods, sizeof(pa6_periods));

@@ -59,7 +59,20 @@ def check_core_boundary(build):
                 assert len(samples) == count, (name, op, samples)
                 for i in samples:
                     assert ops[i-2:i] == ["str", "lsrs" if op == "fast_jtag" else "orr"], (name, op, i)
-        print("PASS  GPIO all kernel images sample before high-phase delay")
+        print("PASS  Arm GPIO kernels sample before high-phase delay")
+        for cycles in (5, 6, 8, 9):
+            code = subprocess.check_output(["arm-none-eabi-objdump", "-d", "--no-show-raw-insn",
+                f"--disassemble=rv{cycles}_fast_jtag", build / "probex.elf"], text=True)
+            ops = re.findall(r"^\s*[0-9a-f]+:\s+(\w+)", code, re.M)
+            start = ops.index("str")
+            samples = [i-start for i, insn in enumerate(ops) if insn == "ldrb"]
+            if cycles <= 6:
+                assert samples[:8] == [cycles*i+2 for i in range(8)]
+                assert len(samples) == 9 and samples[-1] >= 8*cycles
+            else:
+                assert samples == [cycles*i-1 for i in range(1, 9)]
+            assert ops.count("str") == 16
+        print("PASS  RV JTAG sample offsets, final drain and clock count")
     print("PASS  inline SWD parity, no out-of-line parity or popcount helper")
     print("PASS  shared Armv8-M Mainline image, no FP/DSP requirement or direct engine USB/CDC access")
 
@@ -372,7 +385,8 @@ class Probe:
             self.put(addr, self.word(addr) | 0x10)  # USARTPRESENT is read-only.
         else:
             if addr in (GPIO+2, GPIO+3):
-                # The fast loop samples the byte alias after the rising edge.
+                # A pipelined RV read before the next rising edge still
+                # belongs to the previous bit. Its first sample is discarded.
                 index = len(self.trace) - 1
                 value = self.samples[index] if 0 <= index < len(self.samples) else 0
                 cpu.mem_write(addr, bytes([(value >> (addr-GPIO)) & 1]))
@@ -705,6 +719,26 @@ class Probe:
         self.call("probex_board_debug_pins_release")
         parked()
         print("PASS  EZH SRAMX corruption, boot timeout, stalled write, CLK demux first, release nRESET, no replay, restart")
+
+    def rv_phase_test(self):
+        # Switch at identical rates. Check every suffix including the
+        # pipelined last bit, with no extra TCK to drain it.
+        for hz in (18000000, 20000000, 25000000, 30000000):
+            for arm in (False, True, False):
+                start = "probex_wire_arm_jtag_start" if arm else "probex_board_debug_pins_acquire"
+                assert self.call(start, hz)
+                for n in range(1, 17):
+                    self.trace = []
+                    self.samples = [v << 3 for v in bits(0xa6d5, n)]
+                    self.cpu.mem_write(BUF, b"\xe4" * 4)
+                    assert self.call("probex_board_jtag_execute", BUF, BUF+8, n, 0, hz)
+                    assert self.trace == [(i % 4, True) for i in range(n)]
+                    assert int.from_bytes(self.cpu.mem_read(BUF+8, (n+7)//8), "little") == 0xa6d5 % (1 << n)
+            assert self.call("probex_swd_start", hz)
+            self.trace, self.samples = [], [b << 2 for b in bits(0xa5, 8)]
+            assert self.call("probex_swd_sequence", 8, 0, 0, 0, BUF)
+            assert self.word(BUF) == 0xa5
+        print("PASS  RV JTAG delayed TDO, 1..16-bit tails and same-rate Arm JTAG/SWD transitions")
 
     def gpio30_test(self):
         from random import Random
@@ -1962,6 +1996,7 @@ if __name__ == "__main__":
         fast = Probe(build, revision=1)
         fast.wire_test()
         fast = Probe(build, revision=1)
+        Probe(build, revision=1).rv_phase_test()
         Probe(build, revision=1).gpio30_test()
         Probe(build, revision=1).gpio_monitor_test()
         Probe(build, revision=1).gpio_jtag_monitor_test()

@@ -13,7 +13,9 @@ RATES_KHZ = (100, 200, 500, 1000, 2000, 3000, 4000, 5000, 6000, 8000, 9000,
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True)
-    dev = find(parser.parse_args().serial, pid=NORMAL)
+    parser.add_argument("--rv", action="store_true", help="Include delayed RISC-V JTAG kernel measurements")
+    args = parser.parse_args()
+    dev = find(args.serial, pid=NORMAL)
     raw = bytes(dev.ctrl_transfer(0xc0, 0x59, 0x5041, 6, 8 * len(RATES_KHZ), timeout=2000))
     if len(raw) != 8 * len(RATES_KHZ) or not any(raw):
         raise SystemExit("No active 150 MHz GPIO timing table")
@@ -22,6 +24,10 @@ def main():
         if period != (150000 + khz - 1) // khz:
             raise SystemExit(f"Unexpected clock table at {khz} kHz")
         print(f"{khz},{period},{150 / period:.6f},{tx / 30:.3f},{rx / 30:.3f},{jt / 6:.3f}")
+    if args.rv:
+        rv = struct.unpack("<4H", dev.ctrl_transfer(0xc0, 0x5a, 0x5041, 6, 8, timeout=2000))
+        for khz, ticks in zip(RATES_KHZ[-4:], rv):
+            print(f"# RV JTAG {khz} kHz: {ticks / 6:.3f} cycles per bit")
     cpu0, cpu1 = struct.unpack("<II", dev.ctrl_transfer(0xc0, 0x58, 0x5041, 6, 8, timeout=2000))
     print(f"# Untouched stack bytes CPU0={cpu0} CPU1={cpu1}")
 

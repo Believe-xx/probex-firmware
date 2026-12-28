@@ -251,6 +251,15 @@ r4 的 P0_0 至 P0_3 均为 `SLEW=0`。标准输出脚上升时间为 1.2 至 11
 
 `tests/pa6_apv2.py` 通过全速和高速 USB 模型核对请求、回复、方向、每个线上位及 JTAG 提交次数。测试包含 1 至 3 个 TAP、三档时钟设置（EZH Fast 增加 2、4 MHz）、跨 1 KiB 和 4 GiB、TAR 高字回读不符、WAIT、FAULT、粘滞错误及写入中途的 USB 复位。8,180 字节载荷下，已覆盖读 2,042 字、20 字节头写 2,040 字、24 字节头写 2,039 字。仍需在真实 ADIv6 目标上确认。
 
+## RISC-V 四线 JTAG 的 TDO 采样
+
+快速 GPIO 版在 LPC55S69 1B 上为通用四线 JTAG（含 RV DMI 和 Raw JTAG）单独选择 SRAMX 内核。Arm SWD、Arm JTAG-DP 和 cJTAG 沿用原时序。同频切换接口时也要重新选择内核。其他 Raw JTAG 目标若不适配延后采样，可先选 15 MHz 或以下。
+
+- 18 和 20 MHz 请求档在高电平末尾采样。25 和 30 MHz 在下一下降沿之后读前一位，丢弃第一次采样，末位在 TCK 保持高电平时读回。每组 1 至 8 位均不增加时钟。
+- 用 `python3 pa6_gpio_rates.py --serial SERIAL --rv` 读取屏蔽引脚输出时的启动自检。150 MHz CPU 在这四档分别测得每位 9、8、6、5 拍。组间有拆包和调用开销，段内时钟不代表 USB 有效吞吐。
+- HPM5300EVK（IDCODE `0x1000563d`，DTMCS `0x7071`）在 30 MHz 档通过 901,120 次 IDCODE 和 524,288 次交替 DMSTATUS / DMCONTROL 读取。Raw 测试每包 512 次读取，最后用 NOP 排空，每次扫描回到 Idle 后追加 12 个空闲时钟。仅追加 7 个时目标会返回 BUSY。Raw 请求的空闲时钟由主机提供，固件不改写用户位流。
+- 上述验证仅涉及调试寄存器读取，未测试目标内存读写或其他电压、线缆和目标板。
+
 ## RISC-V cJTAG（OScan1）
 
 单 TAP，使用与 Pico 2 相同的长激活序列。J6-1 接目标 VTref，J6-3 或 5 接地，J6-4 接 TCKC，J6-2 接双向 TMSC。只用两线时不要接 TDI、TDO。四线 JTAG 的频率和驱动路径保持独立。

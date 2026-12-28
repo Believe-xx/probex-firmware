@@ -48,8 +48,10 @@ typedef struct {
 } gpio_kernel_t;
 static gpio_kernel_t kernel;
 static unsigned loaded;
+static bool loaded_rv;
 __attribute__((section(".pa6_slot"), aligned(4))) static uint8_t rate_slot[8000];
 uint16_t pa6_periods[18][4];
+uint16_t pa6_rv_ticks[4];
 
 static bool copy_checked(uint8_t *dst, const void *src, size_t bytes)
 {
@@ -67,11 +69,23 @@ static bool delay_half(uint8_t *dst, unsigned extra)
     return copy_checked(dst, pa6_wait_code + 750 - moves, 2 * (moves + 1));
 }
 
-static bool select_period(unsigned cycles)
+static bool select_period(unsigned cycles, bool rv)
 {
-    if (cycles == loaded) return true;
+    /* Separate cache keys even when switching transports at the same Hz.
+     * Only the generic JTAG path uses the delayed TDO slot. */
+    bool late = rv && (cycles == 5 || cycles == 6 || cycles == 8 || cycles == 9);
+    if (cycles == loaded && late == loaded_rv) return true;
     loaded = 0;
-    if (cycles == 5) {
+    if (late) {
+        extern const struct { const uint8_t *source; unsigned size; } pa6_rv_images[4];
+        unsigned i = cycles <= 6 ? cycles - 5 : cycles - 6;
+        unsigned size = pa6_rv_images[i].size;
+        if (size > sizeof(rate_slot) || !copy_checked(rate_slot, pa6_rv_images[i].source, size))
+            return false;
+        __DSB();
+        __ISB();
+        kernel = (gpio_kernel_t){.jt = (pa6_gpio_fn *)((uintptr_t)rate_slot | 1U)};
+    } else if (cycles == 5) {
         kernel = (gpio_kernel_t){pa6_fast_tx, pa6_fast_rx, pa6_fast_jtag,
                                 pa6_drw_read, pa6_drw_write, pa6_jtag_drw};
     } else {
@@ -94,6 +108,7 @@ static bool select_period(unsigned cycles)
             (__typeof__(kernel.write))(base + image->write),
             (__typeof__(kernel.jtag_drw))(base + image->jtag_drw)};
     }
+    loaded_rv = late;
     loaded = cycles;
     return true;
 }
@@ -121,11 +136,17 @@ static void measure_periods(void)
                                        19, 17, 15, 13, 10, 9, 8, 6, 5};
     _Static_assert(sizeof(periods) == sizeof(pa6_periods) / 4, "clock diagnostic");
     for (unsigned i = 0; i < sizeof(periods)/sizeof(periods[0]); ++i) {
-        if (!select_period(periods[i])) probex_fatal_reset(0x52415445, i, 0);
+        if (!select_period(periods[i], false)) probex_fatal_reset(0x52415445, i, 0);
         pa6_periods[i][0] = periods[i];
         pa6_periods[i][1] = elapsed(kernel.tx, 32, DIO_IN) - elapsed(kernel.tx, 2, DIO_IN);
         pa6_periods[i][2] = elapsed(kernel.rx, 32, DIO_IN) - elapsed(kernel.rx, 2, DIO_IN);
         pa6_periods[i][3] = elapsed(kernel.jt, 8, TDO_IN) - elapsed(kernel.jt, 2, TDO_IN);
+    }
+    /* Keep the existing Arm timing table intact. Measure the delayed
+     * RV kernels independently with MPIN still masked. */
+    for (unsigned i = 0; i < 4; ++i) {
+        if (!select_period(periods[14 + i], true)) probex_fatal_reset(0x52565444, i, 0);
+        pa6_rv_ticks[i] = elapsed(kernel.jt, 8, TDO_IN) - elapsed(kernel.jt, 2, TDO_IN);
     }
 }
 
@@ -298,7 +319,7 @@ static bool acquire(enum link mode, uint32_t hz)
 #if PROBEX_PA6_FAST_GPIO
     /* CPU1 alone uses this slot. Keep mailbox cancellation enabled while
      * copying. The IRQ handler only parks pins and cannot call a kernel. */
-    if (half && accelerated && !select_period((150000000U + hz - 1U) / hz)) {
+    if (half && accelerated && !select_period((150000000U + hz - 1U) / hz, mode == JTAG)) {
         probex_board_debug_pins_release();
         return false;
     }

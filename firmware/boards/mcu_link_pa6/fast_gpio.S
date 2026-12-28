@@ -287,6 +287,85 @@
 .endif
 .endm
 
+.macro jtag_kernel prefix,rv
+// Eight 3-bit symbols (0,TDI,TMS). Save samples in registers so no
+// stack or lookup-table access competes with GPIO during the burst.
+.balign 4
+.L\prefix\()_fast_jtag:
+entry \prefix\()_fast_jtag
+    .if slow
+    push {r4-r11,lr}
+    .else
+    push {r4-r11}
+    .endif
+    suffix 8,(12+extra),97f
+    mov ip,r3
+    movs r5,#0
+    movs r6,#0
+    movs r7,#0
+    mov r8,r5
+    mov r9,r5
+    mov r10,r5
+    mov r11,r5
+    mov r3,r4
+    movs r4,#0
+    bx r3
+.balign 4
+97:
+    .if !\rv
+        jt8
+    .elseif period <= 6
+        // Pipeline TDO one bit behind TCK. The next falling store
+        // launches a new bit, but the input path still holds the old one.
+        // The first load is discarded, even for a one-bit suffix.
+        .irp dst,r4,r5,r6,r7,r8,r9,r10,r11
+            str.n r2,[r0]
+            adds.n r3,r2,#1
+            ldrb.w \dst,[r1]
+            str.n r3,[r0]
+            lsrs.n r2,#3
+            .if period == 6
+                mov r8,r8
+            .endif
+        .endr
+    .else
+        // At 8 or 9 cycles the last high-phase slot is late enough.
+        .irp dst,r4,r5,r6,r7,r8,r9,r10,r11
+            str.n r2,[r0]
+            adds.n r3,r2,#1
+            low
+            str.n r3,[r0]
+            lsrs.n r2,#3
+            high
+            ldrb.w \dst,[r1]
+        .endr
+    .endif
+.if (. - 97b) != 8*(12+extra)
+.error "JTAG stride"
+.endif
+    orr.w r0,r4,r5,lsl #1
+    orr.w r0,r0,r6,lsl #2
+    orr.w r0,r0,r7,lsl #3
+    orr.w r0,r0,r8,lsl #4
+    orr.w r0,r0,r9,lsl #5
+    orr.w r0,r0,r10,lsl #6
+    orr.w r0,r0,r11,lsl #7
+    .if \rv && period <= 6
+        // Drain the final TDO while TCK stays high, without a dummy clock.
+        ldrb.n r3,[r1]
+        orr.w r0,r0,r3,lsl #8
+        add.w ip,ip,#1
+    .endif
+    lsr.w r0,r0,ip
+    .if slow
+    pop {r4-r11,pc}
+    .else
+    pop {r4-r11}
+    bx lr
+    .endif
+.size \prefix\()_fast_jtag,.-\prefix\()_fast_jtag
+.endm
+
 .macro image prefix,cycles
 .set period,\cycles
 .set slow,0
@@ -349,49 +428,8 @@ entry \prefix\()_fast_rx
     .endif
 .size \prefix\()_fast_rx,.-\prefix\()_fast_rx
 
-// Eight 3-bit symbols (0,TDI,TMS). Save samples in registers so no
-// stack or lookup-table access competes with GPIO during the burst.
-.balign 4
-.L\prefix\()_fast_jtag:
-entry \prefix\()_fast_jtag
-    .if slow
-    push {r4-r11,lr}
-    .else
-    push {r4-r11}
-    .endif
-    suffix 8,(12+extra),97f
-    mov ip,r3
-    movs r5,#0
-    movs r6,#0
-    movs r7,#0
-    mov r8,r5
-    mov r9,r5
-    mov r10,r5
-    mov r11,r5
-    mov r3,r4
-    movs r4,#0
-    bx r3
-.balign 4
-97:
-    jt8
-.if (. - 97b) != 8*(12+extra)
-.error "JTAG stride"
-.endif
-    orr.w r0,r4,r5,lsl #1
-    orr.w r0,r0,r6,lsl #2
-    orr.w r0,r0,r7,lsl #3
-    orr.w r0,r0,r8,lsl #4
-    orr.w r0,r0,r9,lsl #5
-    orr.w r0,r0,r10,lsl #6
-    orr.w r0,r0,r11,lsl #7
-    lsr.w r0,r0,ip
-    .if slow
-    pop {r4-r11,pc}
-    .else
-    pop {r4-r11}
-    bx lr
-    .endif
-.size \prefix\()_fast_jtag,.-\prefix\()_fast_jtag
+    jtag_kernel \prefix,0
+
 
 .balign 4
 .L\prefix\()_drw_read:
@@ -562,3 +600,21 @@ pa6_wait_code:
     mov r8,r8
 .endr
     bx lr
+
+// Relocatable RV-only suffix kernels, copied to the normal rate slot.
+// The Arm SWD and JTAG images above retain their original byte layout.
+.section .rodata.pa6_rv,"a",%progbits
+.balign 4
+.global pa6_rv_images
+pa6_rv_images:
+.irp n,5,6,8,9
+    .word .Lrv\n\()_fast_jtag, .Lrv\n\()_end - .Lrv\n\()_fast_jtag
+.endr
+.section .text.pa6_rv,"ax",%progbits
+.set slow,0
+.irp n,5,6,8,9
+    .set period,\n
+    .set extra,2*(period-5)
+    jtag_kernel rv\n,1
+.Lrv\n\()_end:
+.endr
