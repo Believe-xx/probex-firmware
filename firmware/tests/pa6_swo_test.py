@@ -219,8 +219,6 @@ class Concurrent(Capture):
         if self.ezh:
             a = self.ezh.base + 8
             self.worker.hook_add(UC_HOOK_MEM_WRITE, self.job, begin=a, end=a)
-        self.cpu.hook_add(UC_HOOK_MEM_READ, self.receive, begin=UART+0xe30, end=UART+0xe30)
-        self.cpu.hook_add(UC_HOOK_MEM_WRITE, self.transmit, begin=UART+0xe20, end=UART+0xe20)
         self.cpu.ctl_flush_tb()
         self.worker.ctl_flush_tb()
         self.epoch = self.ticks
@@ -270,15 +268,9 @@ class Concurrent(Capture):
         super().service(*args)
         self.ticks += (self.busy-before)*3//2
 
-    def transmit(self, c, a, addr, n, v, u):
-        self.tx.append(v & 255)
-        self.put(UART+0xe04, 0)
-
-    def receive(self, *_):
-        self.put(UART+0xe04, 0x20)
-
     def drain_cdc(self):
-        self.call("cdc_uart_bridge_poll", 0)
+        for _ in range(16):
+            self.call("cdc_uart_bridge_poll", 0)
         if self.word(self.sym["list"]+7*8) & (1 << 31):
             self.rx.extend(self.transfer(7))
 
@@ -294,9 +286,13 @@ class Concurrent(Capture):
             if i % 128 == 0:
                 self.drain_cdc()
                 self.transfer(8, bytes((j ^ 85) & 255 for j in range(i, i+128)))
-            self.put(UART+0xe30, i & 255)
-            self.put(UART+0xe04, 0x60)
-            self.call("FLEXCOMM0_IRQHandler")
+                self.call("cdc_uart_bridge_poll", 0)
+                self.packet = self.cdc_tx_data()
+                assert len(self.packet) == 128
+            self.tx.append(self.packet[i%128])
+            self.cdc_rx_byte(i, i & 255)
+            if i%128 == 127:
+                self.cdc_marker(5)
             self.uart_bytes += 1
         self.next_byte = self.epoch + ((self.uart_bytes+1)*self.hz+299999)//300000
 
@@ -329,7 +325,8 @@ class Concurrent(Capture):
             while self.drain():
                 pass
             assert self.pos == self.returned == duration*self.baud//(10*self.hz)
-            for _ in range(3):
+            self.ticks += 100000
+            for _ in range(6):
                 self.drain_cdc()
             assert self.rx == bytes(i & 255 for i in range(self.uart_bytes))
             assert self.tx == bytes((i ^ 85) & 255 for i in range(self.uart_bytes))

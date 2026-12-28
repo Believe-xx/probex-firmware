@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: BSD-3-Clause
-/* PA6 J6-6, asynchronous NRZ 8N1. CPU0 owns FC3 and DMA0. Only the
- * completion counter runs in an IRQ. SWD and FC0 never take that IRQ. */
+/* PA6 J6-6, asynchronous NRZ 8N1. CPU0 owns FC3 and DMA0. FC0 shares
+ * the interrupt but has separate descriptors and completion state. */
 #include "engine_ipc.h"
 #include "probex_pal.h"
-#include "fsl_dma.h"
+#include "pa6_dma.h"
 #include "fsl_reset.h"
 #include "fsl_usart.h"
 
 enum { FC_HZ = 48000000, RX = 8, MASK = 1U << RX, BLOCK = 512, SIZE = 32768 };
 #define COMMON DMA0->COMMON[0]
 #define CH DMA0->CHANNEL[RX]
-static dma_descriptor_t table[FSL_FEATURE_DMA_NUMBER_OF_CHANNELS]
+dma_descriptor_t pa6_dma_table[FSL_FEATURE_DMA_NUMBER_OF_CHANNELS]
     __attribute__((aligned(FSL_FEATURE_DMA_DESCRIPTOR_ALIGN_SIZE)));
 static dma_descriptor_t links[SIZE / BLOCK] __attribute__((aligned(16)));
 static uint8_t ring[SIZE];
@@ -20,6 +20,20 @@ static volatile uint32_t completed;
 static volatile bool dma_fault, lapped;
 _Static_assert(SIZE % (2 * BLOCK) == 0 && !(SIZE & (SIZE - 1)) && BLOCK < 1024,
                "DMA needs alternating markers and an unambiguous terminal count");
+
+void pa6_dma_init(void)
+{
+    /* Preserve the CPU1 GPIO sampling window under simultaneous FC0 and FC3 DMA. */
+    SYSCON->AHBMATPRIO |= SYSCON_AHBMATPRIO_PRI_CPU1_CBUS(3) | SYSCON_AHBMATPRIO_PRI_CPU1_SBUS(3);
+    CLOCK_EnableClock(kCLOCK_InputMux);
+    CLOCK_EnableClock(kCLOCK_Dma0);
+    RESET_PeripheralReset(kDMA0_RST_SHIFT_RSTn);
+    DMA0->SRAMBASE = (uintptr_t)pa6_dma_table;
+    DMA0->CTRL = DMA_CTRL_ENABLE_MASK;
+    NVIC_ClearPendingIRQ(DMA0_IRQn);
+    NVIC_SetPriority(DMA0_IRQn, 3);
+    NVIC_EnableIRQ(DMA0_IRQn);
+}
 
 static uint32_t marker(uint32_t offset)
 {
@@ -43,6 +57,7 @@ void DMA0_IRQHandler(void)
     }
     if (a) COMMON.INTA = MASK;
     if (b) COMMON.INTB = MASK;
+    pa6_cdc_dma_irq();
     __DSB();
 }
 
@@ -74,10 +89,12 @@ static probex_status_t start(uint32_t baud)
 
     /* FC3 RX is the fixed request on DMA0 channel 8. No timer trigger.
      * Single-byte FIFO reads, incrementing destination, continuous reload. */
-    CLOCK_EnableClock(kCLOCK_InputMux);
     INPUTMUX->DMA0_REQ_ENA_SET = MASK;
-    CLOCK_EnableClock(kCLOCK_Dma0);
-    RESET_PeripheralReset(kDMA0_RST_SHIFT_RSTn);
+    if (COMMON.BUSY & MASK) return PROBER_STATUS_BUSY;
+    COMMON.ABORT = MASK;
+    COMMON.INTA = MASK;
+    COMMON.INTB = MASK;
+    COMMON.ERRINT = MASK;
     for (unsigned i = 0; i < SIZE / BLOCK; ++i) {
         links[i] = (dma_descriptor_t){
             .xfercfg = DMA_CHANNEL_XFERCFG_CFGVALID_MASK | DMA_CHANNEL_XFERCFG_RELOAD_MASK |
@@ -88,20 +105,15 @@ static probex_status_t start(uint32_t baud)
             .linkToNextDesc = &links[(i + 1) % (SIZE / BLOCK)]
         };
     }
-    table[RX] = links[0];
+    pa6_dma_table[RX] = links[0];
     consumed = completed = 0;
     dma_fault = lapped = false;
     uint32_t next = capture.id + 1U;
     capture = (swo_capture_t){.id = next ? next : 1U, .state = 1, .baud = actual};
     __DSB();
-    DMA0->SRAMBASE = (uintptr_t)table;
-    DMA0->CTRL = DMA_CTRL_ENABLE_MASK;
     CH.CFG = DMA_CHANNEL_CFG_PERIPHREQEN_MASK;
-    CH.XFERCFG = table[RX].xfercfg;
+    CH.XFERCFG = pa6_dma_table[RX].xfercfg;
     COMMON.INTENSET = MASK;
-    NVIC_ClearPendingIRQ(DMA0_IRQn);
-    NVIC_SetPriority(DMA0_IRQn, 3);
-    NVIC_EnableIRQ(DMA0_IRQn);
     COMMON.ENABLESET = MASK;
     CH.XFERCFG |= DMA_CHANNEL_XFERCFG_SWTRIG_MASK;
     USART3->FIFOCFG |= USART_FIFOCFG_DMARX_MASK;
@@ -156,10 +168,11 @@ static void stop(void)
         capture.flags |= SWO_DMA_ERROR | SWO_GAP;
         consumed = capture.end;
     }
-    NVIC_DisableIRQ(DMA0_IRQn);
     COMMON.INTENCLR = MASK;
     if (limit) COMMON.ABORT = MASK;
-    else RESET_PeripheralReset(kDMA0_RST_SHIFT_RSTn);
+    COMMON.INTA = MASK;
+    COMMON.INTB = MASK;
+    COMMON.ERRINT = MASK;
     INPUTMUX->DMA0_REQ_ENA_CLR = MASK;
     capture.state = 2;
 }

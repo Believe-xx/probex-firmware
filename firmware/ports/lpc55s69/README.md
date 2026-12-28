@@ -60,7 +60,7 @@
 - 两颗 Cortex-M33 默认共用 100 MHz 系统时钟。快速 GPIO、EZH 30 和 EZH 50 在 1B 版芯片上切换至 150 MHz，其他芯片版本保持 100 MHz。外部晶振 16 MHz。CPU0 负责 USB 和串口，CPU1 运行调试引擎。支持 Arm SWD、Arm JTAG-DP、RISC-V 四线 JTAG、双线 cJTAG（OScan1）、Raw JTAG和目标 nRESET。
 - 默认构建的 SWD 和 JTAG 可选 100 kHz、500 kHz、1 MHz 三档。快速 GPIO 在 1B 上开放 100 kHz 至 30 MHz 共 18 档。EZH Fast、EZH 30 和 EZH 50 另开放 2、4 MHz 请求档，后两者在 1B 上分别增加 30 和 50 MHz 实验档。默认 GPIO 版以 CTIMER0 逐边沿计时，快速 GPIO 版在 150 MHz 下使用 SRAMX 汇编内核，EZH 常规档用引擎的 heartbeat 计数器。档位是时钟上限，指令、总线和字段交接开销会拉长周期。首次验证建议选 100 kHz。时钟请求值仍需仪器确认。
 - J1 使用 USB1 HS 控制器和 CherryUSB。固件自带 IP3511 设备驱动，支持高速和全速、WinUSB 描述符、ProbeX Bulk 和 CDC ACM。设备名为 `ProbeX MCU-Link PA6`，序列号前缀为 `PXML-`，板型 ID 为 `18`。沿用仓库的原型 VID/PID `34B7:8003`，仅供开发验证。对外发布前应配置获授权的 USB 标识。
-- J7 使用 FLEXCOMM0 USART，默认 115200 8N1。主机需置 DTR。支持 7/8 位、无/奇/偶校验、1/2 个停止位。请求范围为 300 至 3000000 baud，具体取决于 SDK 能否配置对应分频。无硬件流控。
+- J7 使用 FLEXCOMM0 USART，默认 115200 8N1。主机需置 DTR。支持 7/8 位、无/奇/偶校验、1/2 个停止位。请求范围为 300 至 3000000 baud，具体取决于 SDK 能否配置对应分频。无硬件流控。 TX 使用 DMA0 通道 5 和两块 512 B 缓冲，RX 使用通道 4 和四块 512 B 环形缓冲，交替使用 A/B 完成标记。
 - J6-6 支持 [SWO NRZ 8N1](SWO.zh-CN.md)，FLEXCOMM3 RX 配合 DMA0 通道 8，标称上限 9.6 Mbps。可与 SWD、J7 VCOM 并用。JTAG、cJTAG 需先释放 SWO。
 - 本版禁用 WCH SDI 和 RVSWD。未实现外设隧道、软件跳转 ISP 或 SCT 触发的通用 DMA 扫描。板上电平转换跟随 VTref，固件没有电压测量、欠压联锁或目标供电功能。
 
@@ -70,7 +70,7 @@
 
 | 资源 | 运行时归属 |
 |---|---|
-| J1、J7、LED1 | CPU0 运行 CherryUSB、USB1 和 FLEXCOMM0 中断、端点和串口队列，处理主机收发和统计快照 |
+| J1、J7、LED1 | CPU0 运行 CherryUSB、USB1 和 DMA0 中断、端点和串口队列，处理主机收发和统计快照 |
 | ProbeX 协议与调试 | CPU1 解析请求，管理会话、目标状态和应答，执行 Arm SWD / JTAG-DP、RISC-V JTAG / cJTAG DMI、Raw JTAG、nRESET、采样与 RTT |
 | J6-6 SWO | CPU1 管理 P0_3 复用，CPU0 运行 FC3、DMA0 完成中断与 32 KiB 接收环 |
 | J6 调试 GPIO | GPIO 版由 CPU1 在 SRAM 中执行位循环。EZH 版的 SWD 和 JTAG 由 CPU1 提交扫描，EZH-B 直连 P0_0 至 P0_3，采集 SWO 时 P0_3 归 FC3。所有版本的 OScan1 均由 CPU1 使用 GPIO 执行。USB 和串口中断只进 CPU0。CPU1 只启用用于启动握手和紧急停机的 MAILBOX 外设中断 |

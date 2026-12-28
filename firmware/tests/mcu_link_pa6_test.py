@@ -100,6 +100,10 @@ class Probe:
         nm = subprocess.check_output(["arm-none-eabi-nm", str(build / "probex.elf")], text=True)
         self.sym = {name: int(addr, 16) for addr, _, name in
                     (row.split() for row in nm.splitlines() if len(row.split()) == 3)}
+        # Select the 16-byte boot fault record, not the CDC channel fault flag.
+        sized = subprocess.check_output(["arm-none-eabi-nm", "-S", str(build / "probex.elf")], text=True)
+        self.sym["fault"], = [int(row[0], 16) for row in map(str.split, sized.splitlines())
+                              if len(row) == 4 and row[3] == "fault" and int(row[1], 16) == 16]
         origin = self.sym["__Vectors"]
         assert origin in (0, 0x10000)
         image = (build / "probex-mcu-link-pa6.bin").read_bytes()
@@ -154,7 +158,7 @@ class Probe:
             self.ezh = Ezh(self)
         assert self.word(origin) == s["__StackTop"] and self.word(origin + 4) == s["Reset_Handler"] | 1
         assert self.word(origin + 63 * 4) == s["USB1_IRQHandler"] | 1
-        assert self.word(origin + 30 * 4) == s["FLEXCOMM0_IRQHandler"] | 1
+        assert self.word(origin + 17 * 4) == s["DMA0_IRQHandler"] | 1
         assert not any(self.word(origin + offset) for offset in (0x20, 0x24, 0x28, 0x34))
         assert s["__DATA_END"] == origin + len(image) <= (0x4fe00 if origin else 0x72000)
         assert s["__StackTop"] - s["__StackLimit"] >= 16384 and s["__StackTop"] <= 0x20040000
@@ -1736,6 +1740,34 @@ class Probe:
         self.control(0x23)
         assert not self.dir & 7
 
+    def cdc_marker(self, channel, second=False):
+        status = 0x40082060 if second else 0x40082058
+        if hasattr(self, "flags") and isinstance(self.flags, dict):
+            self.flags[status] |= 1 << channel
+        else:
+            for addr in (0x40082040, 0x40082058, 0x40082060):
+                self.put(addr, (1 << channel) if addr == status else 0)
+        self.call("DMA0_IRQHandler")
+        if not hasattr(self, "flags"):
+            self.put(status, 0)
+
+    def cdc_tx_data(self):
+        desc = self.word(0x40082008) + 5*16
+        assert self.word(desc+8) == UART+0xe20
+        count = 1 + ((self.word(desc) >> 16) & 1023)
+        return bytes(self.cpu.mem_read(self.word(desc+4)+1-count, count))
+
+    def cdc_rx_byte(self, pos, value):
+        desc = self.word(0x40082008) + 4*16
+        for _ in range((pos // 512) % 4):
+            desc = self.word(desc+12)
+        assert self.word(desc+4) == UART+0xe30
+        self.cpu.mem_write(self.word(desc+8)-511+pos%512, bytes([value]))
+        remaining = (510-pos%512) & 1023
+        self.put(0x40082448, (self.word(desc) & ~(1023 << 16)) | remaining << 16)
+        if pos % 512 == 511:
+            self.cdc_marker(4, bool(pos & 512))
+
     def concurrent_scan(self, hello):
         # Keep the body in one OUT packet so the engine borrows it in place.
         assert self.control(0x21, struct.pack("<II", 1, 1000000))[0] == 1
@@ -1747,17 +1779,16 @@ class Probe:
 
         def pump_uart():
             self.transfer(8, b"concurrent")
-            self.put(UART + 0xe04, 0x20)
-            self.call("FLEXCOMM0_IRQHandler")
             self.call("cpu0_poll")
-            assert self.word(UART + 0xe20) == ord("t") and self.dir & 1
+            assert self.cdc_tx_data() == b"concurrent" and self.dir & 1
+            self.cdc_marker(5)
             assert len(self.trace) == 17
 
         self.call("cpu1_poll", interrupt_at=17, during_scan=pump_uart)
         self.poll()
         assert [x for x, _ in self.trace] == [i % 4 for i in range(128)]
         assert self.transfer(3) == struct.pack("<BBHHBBH", 2, 1, 7, 18, 2, 0, 128) + b"\xff" * 16
-        assert struct.unpack_from("<II", self.control(0x0c)) == (13, 1)
+        assert struct.unpack_from("<II", self.control(0x0c)) == (17, 1)
         assert struct.unpack_from("<I", self.control(0x08), 28)[0] >= 1
 
         # Reset and reconfigure before returning the borrowed buffer. CPU0
@@ -1918,16 +1949,18 @@ class Probe:
         self.transfer(1)
         assert self.cpu.mem_read(self.sym["opened"], 1)[0]
         self.transfer(8, b"ABC")
-        self.put(UART + 0xe04, 0x20)  # TX FIFO has room
-        self.call("FLEXCOMM0_IRQHandler")
-        assert self.word(UART + 0xe20) == ord("C")
-        self.put(UART + 0xe04, 0x40)
-        self.put(UART + 0xe30, ord("D"))
-        hook = self.cpu.hook_add(UC_HOOK_MEM_READ, lambda *_: self.put(UART + 0xe04, 0),
-                                 begin=UART + 0xe30, end=UART + 0xe30)
-        self.call("FLEXCOMM0_IRQHandler")
-        self.cpu.hook_del(hook)
-        self.call("cdc_uart_bridge_poll", 0)
+        self.call("cpu0_poll")
+        assert self.cdc_tx_data() == b"ABC"
+        self.transfer(8, b"next")
+        self.call("cpu0_poll")
+        assert self.cdc_tx_data() == b"ABC"
+        self.cdc_marker(5)
+        assert self.cdc_tx_data() == b"next"
+        self.cdc_marker(5)
+        self.cdc_rx_byte(0, ord("D"))
+        self.ticks += 100000
+        for _ in range(16):
+            self.call("cdc_uart_bridge_poll", 0)
         assert self.transfer(7) == b"D"
         # A full CDC batch must be sent as one or eight packets, plus exactly one ZLP.
         data = bytes(range(256))*2
