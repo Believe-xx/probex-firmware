@@ -1,4 +1,20 @@
+## v0.6.0 · 调试与采样 / Debug and capture
+
+- MCU-Link Base PA6 新增双核 Fast GPIO 固件。CPU1 执行 SWD/JTAG，CPU0 处理 USB、VCOM 和 SWO。请按探针报告的时钟档位选速。
+- DAP 事务在退出时处理未完成的访问并按状态恢复 CSW。DFP recovery v2 可报告原始 ACK 和终止结果，同时保留旧版响应。
+- ProbeX OB 优化 30 MHz 连续采样和停止响应。akaLink Lite 支持只读 SWO 速率查询。
+
+MCU-Link Base PA6 now runs Fast GPIO on CPU1 while CPU0 handles USB, VCOM and SWO. Select clock rates advertised by the probe. DAP teardown handles outstanding transfers and conditional CSW restoration. DFP recovery v2 reports the original ACK and abort outcome while retaining legacy replies. This release also improves OB continuous capture and cancellation at 30 MHz and adds read-only SWO rate discovery on akaLink Lite.
+
 ## 固件选择与升级 · Firmware guide
+
+### MCU-Link Base PA6 (LPC55S69)
+
+仅限 Base PA6。已安装 ProbeX PA6 UF2 启动器时使用 `ProbeX-MCU-Link-PA6.uf2`。首次安装使用 `ProbeX-MCU-Link-PA6.zip` 中的 `pa6-factory.bin`，请先阅读包内说明。两种下载均附同名 `.sha256` 文件。
+
+Base PA6 only. Verify the matching SHA-256 file before use. Use the standalone UF2 with the ProbeX PA6 loader. For initial installation, follow the guide in the ZIP before programming the factory image. Do not flash the relocated application at address zero.
+
+[初装和升级 / Installation and updates](@SOURCE@/firmware/ports/lpc55s69/uf2/README.md)
 
 ### Raspberry Pi Pico 1 (RP2040) · USB Full Speed
 

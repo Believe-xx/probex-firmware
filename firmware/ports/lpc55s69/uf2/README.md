@@ -16,7 +16,7 @@
 
 ```sh
 serial=PXML-XXXXXXXX
-image=gpio-regions.uf2
+image=pa6-app.uf2
 python3 pa6_uf2.py check "$image"
 python3 pa6_uf2.py update --serial "$serial" "$image"
 python3 pa6_uf2.py verify --serial "$serial" "$image"
