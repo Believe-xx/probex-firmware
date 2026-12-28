@@ -720,6 +720,56 @@ class Probe:
         parked()
         print("PASS  EZH SRAMX corruption, boot timeout, stalled write, CLK demux first, release nRESET, no replay, restart")
 
+    def rv_batch_test(self):
+        self.speed = 2
+        data, stream = BUF+1, BUF+128
+        values = [0xdeadbeef, 0x80000001, 0x55aa55aa]
+        raw = struct.pack("<3I", *values)
+        for mhz in (15, 18, 20, 25, 30):
+            assert self.call("debug_transport_configure", 1, mhz*1000000) == 0
+            assert self.call("debug_transport_dmi_stream_bind", stream) == 0
+            for idle in (0, 7, 12, 32, 33):
+                for write in (False, True):
+                    self.cpu.mem_write(data, raw if write else b"!"*12)
+                    self.dr_script(41, idle, [values[0] << 2, values[1] << 2, 3])
+                    got = self.call("probex_wire_jtag_sba_burst", data if write else 0,
+                                    0 if write else data, 4, 0xf0, idle, stream, 0, 0)
+                    assert (got, self.worker.reg_read(UC_ARM_REG_R1)) == (2, 3)
+                    self.check_dr(41, idle, [(0xf0 << 32) | ((v << 2) | 2 if write else 1)
+                                             for v in values])
+                    assert self.cpu.mem_read(data, 12) == (raw if write else raw[:8]+b"!"*4)
+        # At 30 MHz, exercise all seven address bits, the final drain,
+        # and error termination at each position including the prime.
+        lo, hi, out = BUF+256, BUF+272, BUF+288
+        tx = [(a << 34) | 1 for a in (0, 0x7f, 0x55, 0x2a)] + [0]
+        rx = [0] + [(a << 34) | (v << 2) for a, v in
+                    zip((0x7f, 0x55, 0x2a, 1), (0, 0xffffffff, 0x80000001, 0x12345678))]
+        self.cpu.mem_write(lo, struct.pack("<4I", *[v & 0xffffffff for v in tx[:-1]]))
+        self.cpu.mem_write(hi, struct.pack("<4I", *[v >> 32 for v in tx[:-1]]))
+        for stop in range(6):
+            self.dr_script(41, 12, rx[:stop] + [3])
+            self.cpu.mem_write(out, b"!"*32)
+            assert self.call("dmi_job", stream, lo, hi, 4, 12, out) == (stop != 0)
+            self.check_dr(41, 12, tx[:stop+1])
+            expected = b"".join(struct.pack("<Q", v) for v in (rx[:stop]+[3])[1:5])
+            assert self.cpu.mem_read(out, 32) == expected.ljust(32, b"!")
+        words = [i * 0x1020304 for i in range(66)]
+        self.dr_script(41, 12, [v << 2 for v in words] + [2])
+        assert self.call("probex_wire_jtag_sba_burst", 0, BUF+513, 68, 0xf0, 12, stream, 0, 0) == 66
+        assert self.worker.reg_read(UC_ARM_REG_R1) == 2
+        self.check_dr(41, 12, [(0xf0 << 32) | 1]*67)
+        assert self.cpu.mem_read(BUF+513, 264) == struct.pack("<66I", *words)
+        # An asynchronous disconnect inside a group must not publish
+        # the interrupted word or clock any later request.
+        self.cpu.mem_write(data, b"!"*32)
+        self.dr_script(41, 12, [v << 2 for v in words[:8]])
+        assert self.call("probex_wire_jtag_sba_burst", 0, data, 8, 0xf0, 12, stream, 0, 0,
+                         interrupt_at=3*58+12) == 3
+        assert self.worker.reg_read(UC_ARM_REG_R1) == 4
+        assert self.cpu.mem_read(data, 32) == struct.pack("<3I", *words[:3]).ljust(32, b"!")
+        assert not self.dir & 7
+        print("PASS  RV 41-bit batch, five rates, idle boundaries and BUSY prefix")
+
     def rv_phase_test(self):
         # Switch at identical rates. Check every suffix including the
         # pipelined last bit, with no extra TCK to drain it.
@@ -1143,18 +1193,18 @@ class Probe:
         assert not self.dir & 7
         print("PASS  guarded 35/36/41-bit reads and writes, first/middle/last errors, batch boundaries, generation and reset")
 
-    def bind_dtm(self):
+    def bind_dtm(self, hz=1000000):
         # Attach a discovered 7-bit DTM already in DMI/RTI, matching the
         # public riscv_dtm_info_t layout and riscv_dtm_context_t IR cache.
-        assert self.call("debug_transport_configure", 1, self.burst_hz if self.burst else 1000000) == 0
+        assert self.call("debug_transport_configure", 1, self.burst_hz if self.burst else hz) == 0
         assert self.call("dtm_synchronize_transport", 0) == 0
         self.cpu.mem_write(self.sym["g_dtm"]+16, bytes([1, 1, 7, 1, 0, 0, 8, 0, 1, 0, 17, 0]))
-        self.idle = {30000000: 6, 50000000: 14}[self.burst_hz] if self.burst else 0
+        self.idle = {30000000: 6, 50000000: 14}[self.burst_hz] if self.burst else (6 if hz == 30000000 else 0)
         self.frame = 46 + self.idle
         assert self.call("dtm_dmi_additional_idle_cycles") == self.idle
 
-    def progbuf_test(self):
-        self.bind_dtm()
+    def progbuf_test(self, hz=1000000):
+        self.bind_dtm(hz)
         data, polls, final = BUF+1, BUF+80, BUF+84
         words = [0x87654321, 0x55555555, 0xffffffff, 0x80000000, 0, 1, 2, 3]
         poll = (0x16 << 34) | 1
@@ -1201,6 +1251,19 @@ class Probe:
                              BUF+96, BUF+100, final, polls)
             assert not self.word(BUF+96) and self.cpu.mem_read(BUF+100, 1) == bytes([3])
             assert len(self.trace) == (pos+1)*48 and self.cpu.mem_read(data, 32) == b"!"*32
+        if hz == 30000000:
+            # One extra status pair after BUSY, then extra idle only
+            # on DATA3 of the second group, never on DATA0..2.
+            gaps = [12]*14
+            gaps[11] += 16
+            tx = [((4+j) << 34) | 1 for j in range(4)] + [poll, 0]
+            self.dr_script(41, gaps, [0] + [v << 2 for v in words[:4]] + [4096 << 2, 0, 0, 0] +
+                           [v << 2 for v in words[4:]] + [0])
+            assert self.call("probex_board_jtag_progbuf_batch", 0, data, 8, 4, 12, 4,
+                             BUF+96, BUF+100, final, polls)
+            self.check_dr(41, gaps, tx + [poll, 0] + tx)
+            assert self.word(BUF+96) == 8 and self.word(polls) == 3
+            assert self.cpu.mem_read(data, 32) == struct.pack("<8I", *words)
         print("PASS  DTM DATA0/DATA3 read and write, checked groups, BUSY polls, CMDERR, timeout and each DMI failure position")
         if self.ezh and not self.burst:
             print("COUNT EZH Program Buffer at idle=15: DATA0 3 frames or DATA0-3 6 frames in one scan, BUSY adds one poll pair")
@@ -1261,15 +1324,24 @@ class Probe:
             assert [v & 1 for v, _ in self.trace[i*self.frame+3:i*self.frame+44]] == bits(t, 41)
         print("PASS  DTM 1-4 request jobs, prime/drain alignment and no continuation after BUSY")
 
-    def stream_test(self):
-        self.bind_dtm()
+    def stream_test(self, hz=1000000):
+        self.bind_dtm(hz)
         data, accepted = BUF+1, BUF+96
         values = [0x80000000 + i for i in range(16)]
         raw = struct.pack("<16I", *values)
         read, write = "riscv_dtm_dmi_stream_read32", "riscv_dtm_dmi_stream_write32_progress"
+        if hz == 30000000:
+            # SBA keeps one prefetched word for the final non-triggering read.
+            # For 8..16 B the bulk NOP itself is still a protected response.
+            for n in (1, 2, 3, 4):
+                gaps = [self.idle] + [self.idle + 2]*min(n-1, 3) + [2 if n <= 3 else 0]
+                self.dr_script(41, gaps, [0] + [v << 2 for v in values[:n]])
+                assert self.call(read, 0x3c, data, n, 0) == 0
+                self.check_dr(41, gaps, [(0x3c << 34) | 1]*n + [0])
+                assert self.cpu.mem_read(data, n*4) == raw[:n*4]
         # First three protected reads have two extra clocks. The NOP
         # drains a pending result without launching another operation.
-        read_gaps = [self.idle] + [self.idle + 2*int(self.burst)]*3 + [self.idle]*12 + [0]
+        read_gaps = [self.idle] + [self.idle + 2*int(self.burst or hz == 30000000)]*3 + [self.idle]*12 + [0]
         write_gaps = [self.idle]*16 + [0]
         self.dr_script(41, read_gaps, [0] + [v << 2 for v in values])
         assert self.call(read, 0x3c, data, 16, 0) == 0
@@ -1997,6 +2069,9 @@ if __name__ == "__main__":
         fast.wire_test()
         fast = Probe(build, revision=1)
         Probe(build, revision=1).rv_phase_test()
+        Probe(build, revision=1).rv_batch_test()
+        Probe(build, revision=1).stream_test(30000000)
+        Probe(build, revision=1).progbuf_test(30000000)
         Probe(build, revision=1).gpio30_test()
         Probe(build, revision=1).gpio_monitor_test()
         Probe(build, revision=1).gpio_jtag_monitor_test()

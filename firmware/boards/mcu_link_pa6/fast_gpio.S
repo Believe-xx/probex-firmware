@@ -287,31 +287,7 @@
 .endif
 .endm
 
-.macro jtag_kernel prefix,rv
-// Eight 3-bit symbols (0,TDI,TMS). Save samples in registers so no
-// stack or lookup-table access competes with GPIO during the burst.
-.balign 4
-.L\prefix\()_fast_jtag:
-entry \prefix\()_fast_jtag
-    .if slow
-    push {r4-r11,lr}
-    .else
-    push {r4-r11}
-    .endif
-    suffix 8,(12+extra),97f
-    mov ip,r3
-    movs r5,#0
-    movs r6,#0
-    movs r7,#0
-    mov r8,r5
-    mov r9,r5
-    mov r10,r5
-    mov r11,r5
-    mov r3,r4
-    movs r4,#0
-    bx r3
-.balign 4
-97:
+.macro jt_group rv
     .if !\rv
         jt8
     .elseif period <= 6
@@ -340,6 +316,34 @@ entry \prefix\()_fast_jtag
             ldrb.w \dst,[r1]
         .endr
     .endif
+.endm
+
+.macro jtag_kernel prefix,rv
+// Eight 3-bit symbols (0,TDI,TMS). Save samples in registers so no
+// stack or lookup-table access competes with GPIO during the burst.
+.balign 4
+.L\prefix\()_fast_jtag:
+entry \prefix\()_fast_jtag
+    .if slow
+    push {r4-r11,lr}
+    .else
+    push {r4-r11}
+    .endif
+    suffix 8,(12+extra),97f
+    mov ip,r3
+    movs r5,#0
+    movs r6,#0
+    movs r7,#0
+    mov r8,r5
+    mov r9,r5
+    mov r10,r5
+    mov r11,r5
+    mov r3,r4
+    movs r4,#0
+    bx r3
+.balign 4
+97:
+    jt_group \rv
 .if (. - 97b) != 8*(12+extra)
 .error "JTAG stride"
 .endif
@@ -601,20 +605,239 @@ pa6_wait_code:
 .endr
     bx lr
 
+// A complete DMI scan starts in RTI. Six pre-expanded groups encode
+// 3 entry clocks, 41 DR bits and 2 exit clocks. Replace consumed groups
+// with response bytes. All branches are relative within the rate slot.
+// r0 MPIN, r1 TDO byte alias, r2 groups, r3 additional Idle clocks.
+.macro rv_frame prefix,late
+.balign 4
+.L\prefix\()_frame:
+entry \prefix\()_frame
+    push {r3-r11,lr}
+    mov ip,r2
+    .irp off,0,4,8,12,16
+        ldr.w r2,[ip,#\off]
+        bl 90f
+        strb.w r4,[ip,#(\off/4)]
+    .endr
+    ldr.w r2,[ip,#20]
+    movs r4,#0
+    movs r5,#0
+    bl .L\prefix\()_six
+    lsrs r4,#2
+    strb.w r4,[ip,#5]
+    ldr r3,[sp]
+    movs r2,#0
+    movs r4,#1
+    cbz r3,93f
+92:
+    str r2,[r0]
+    subs r3,#1
+    low
+    str r4,[r0]
+    high
+    bne 92b
+93:
+    str r2,[r0]
+    pop {r3-r11,pc}
+.balign 4
+90:
+    jt_group \late
+    // Six-clock tail enters after the two unused sample registers.
+    .set  .L\prefix\()_six,90b + 2*(12+extra)
+    orr.w r4,r4,r5,lsl #1
+    orr.w r4,r4,r6,lsl #2
+    orr.w r4,r4,r7,lsl #3
+    orr.w r4,r4,r8,lsl #4
+    orr.w r4,r4,r9,lsl #5
+    orr.w r4,r4,r10,lsl #6
+    orr.w r4,r4,r11,lsl #7
+    .if period <= 6
+        ldrb.n r3,[r1]
+        orr.w r4,r4,r3,lsl #8
+        lsrs r4,#1
+    .endif
+    bx lr
+.size \prefix\()_frame,.-\prefix\()_frame
+.endm
+
 // Relocatable RV-only suffix kernels, copied to the normal rate slot.
 // The Arm SWD and JTAG images above retain their original byte layout.
 .section .rodata.pa6_rv,"a",%progbits
 .balign 4
 .global pa6_rv_images
 pa6_rv_images:
-.irp n,5,6,8,9
-    .word .Lrv\n\()_fast_jtag, .Lrv\n\()_end - .Lrv\n\()_fast_jtag
+.irp n,5,6,8,9,10
+    .word .Lrv\n\()_fast_jtag
+    .short .Lrv\n\()_end - .Lrv\n\()_fast_jtag, .Lrv\n\()_frame - .Lrv\n\()_fast_jtag
 .endr
 .section .text.pa6_rv,"ax",%progbits
 .set slow,0
-.irp n,5,6,8,9
+.irp n,5,6,8,9,10
     .set period,\n
     .set extra,2*(period-5)
-    jtag_kernel rv\n,1
+    .if period == 10
+        jtag_kernel rv\n,0
+        rv_frame rv\n,0
+    .else
+        jtag_kernel rv\n,1
+        rv_frame rv\n,1
+    .endif
+    .if period == 5
+// 30 MHz READ/NOP, RTI to RTI. Keep the late TDO slot from jt_group:
+// clock 4 samples OP[0], clock 37 DATA[31], clock 44 ADDRESS[6].
+// Fold samples during TCK high. r0 MPIN, r1 TDO, r2 idle, r3 packed
+// TDI/TMS for clocks 37..43 (three bits per symbol), bit 31 = READ.
+.balign 4
+.global pa6_rv_read_offset
+pa6_rv_read_offset:
+    .word .Lrv_read - .Lrv5_fast_jtag
+.Lrv_read:
+entry rv5_read
+    push {r4-r11,lr}
+    mov ip,r3
+    lsrs r5,r3,#30
+    adds r6,r5,#1
+    movs r3,#0
+    movs r4,#1
+    movs r7,#4
+    mov.w lr,#5
+    mov.w r9,#0
+    mov.w r10,#0
+    .set slot,0
+    .rept 46
+        .if slot == 0 || slot == 44
+            str r7,[r0]
+            mov r8,r8
+            ldrb.w r8,[r1]
+            str.w lr,[r0]
+        .elseif slot == 3
+            str r5,[r0]
+            mov r8,r8
+            ldrb.w r8,[r1]
+            str r6,[r0]
+        .elseif slot >= 37 && slot <= 43
+            str.w ip,[r0]
+            add.w r11,ip,#1
+            ldrb.w r8,[r1]
+            str.w r11,[r0]
+            lsr.w ip,ip,#3
+        .else
+            str r3,[r0]
+            mov r8,r8
+            ldrb.w r8,[r1]
+            str r4,[r0]
+        .endif
+        .if slot == 4 || slot == 5
+            orr.w r9,r9,r8,lsl #(slot-4)
+        .elseif slot >= 6 && slot <= 37
+            orr.w r10,r10,r8,lsl #(slot-6)
+        .elseif slot >= 38 && slot <= 44
+            orr.w r9,r9,r8,lsl #(slot-36)
+        .else
+            mov r8,r8
+        .endif
+        .set slot,slot+1
+    .endr
+    cbz r2,2f
+1:
+    str r3,[r0]
+    subs r2,#1
+    str r4,[r0]
+    bne 1b
+2:
+    str r3,[r0]
+    and r0,r9,#3
+    orr.w r0,r0,r10,lsl #2
+    bic r1,r9,#3
+    orr.w r1,r1,r10,lsr #30
+    pop {r4-r11,pc}
+.size rv5_read,.-rv5_read
+// Fixed SBDATA0 reads. r0 MPIN, r1 TDO, r2 destination, r3 (idle<<8)|count.
+// Stack holds the two reset flags and the active link. Stop before storing
+// the failing response. Return (status<<8)|remaining, or 0 on success.
+.balign 4
+.global pa6_rv_sba_offset
+pa6_rv_sba_offset:
+    .word .Lrv_sba - .Lrv5_fast_jtag
+.Lrv_sba:
+entry rv5_sba
+    push {r4-r11,lr}
+    movs r4,#0
+    movs r5,#1
+    movs r6,#2
+    movs r7,#3
+    mov.w r8,#4
+    mov.w r9,#5
+3:
+    mov.w r10,#0
+    mov.w r11,#0
+    .set slot,0
+    .rept 46
+        .if slot == 0 || slot == 43 || slot == 44
+            str.w r8,[r0]
+            mov r8,r8
+            ldrb.w ip,[r1]
+            str.w r9,[r0]
+        .elseif slot == 3 || (slot >= 39 && slot <= 42)
+            str r6,[r0]
+            mov r8,r8
+            ldrb.w ip,[r1]
+            str r7,[r0]
+        .else
+            str r4,[r0]
+            mov r8,r8
+            ldrb.w ip,[r1]
+            str r5,[r0]
+        .endif
+        .if slot == 4 || slot == 5
+            orr.w r11,r11,ip,lsl #(slot-4)
+        .elseif slot >= 6 && slot <= 37
+            orr.w r10,r10,ip,lsl #(slot-6)
+        .else
+            mov r8,r8
+        .endif
+        .set slot,slot+1
+    .endr
+    lsrs.w lr,r3,#8
+    beq 5f
+4:
+    str r4,[r0]
+    subs.w lr,lr,#1
+    str r5,[r0]
+    bne 4b
+5:
+    str r4,[r0]
+    ldr.w ip,[sp,#36]
+    ldrb.w ip,[ip]
+    ldr.w lr,[sp,#40]
+    ldrb.w lr,[lr]
+    dmb
+    orrs.w ip,ip,lr
+    bne 6f
+    ldr.w ip,[sp,#44]
+    ldrb.w ip,[ip]
+    cmp.w ip,#2
+    bne 6f
+    cmp.w r11,#0
+    bne 7f
+    strb.w r10,[r2],#1
+    .rept 3
+        lsr.w r10,r10,#8
+        strb.w r10,[r2],#1
+    .endr
+    subs r3,#1
+    tst r3,#255
+    bne 3b
+    movs r0,#0
+    pop {r4-r11,pc}
+6:
+    mov.w r11,#4
+7:
+    uxtb r0,r3
+    orr.w r0,r0,r11,lsl #8
+    pop {r4-r11,pc}
+.size rv5_sba,.-rv5_sba
+    .endif
 .Lrv\n\()_end:
 .endr

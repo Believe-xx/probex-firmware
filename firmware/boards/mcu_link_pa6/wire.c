@@ -48,7 +48,8 @@ typedef struct {
 } gpio_kernel_t;
 static gpio_kernel_t kernel;
 static unsigned loaded;
-static bool loaded_rv;
+typedef void rv_frame_fn(volatile uint32_t *, volatile uint8_t *, uint32_t *, unsigned);
+static rv_frame_fn *rv_frame;
 __attribute__((section(".pa6_slot"), aligned(4))) static uint8_t rate_slot[8000];
 uint16_t pa6_periods[18][4];
 uint16_t pa6_rv_ticks[4];
@@ -73,17 +74,19 @@ static bool select_period(unsigned cycles, bool rv)
 {
     /* Separate cache keys even when switching transports at the same Hz.
      * Only the generic JTAG path uses the delayed TDO slot. */
-    bool late = rv && (cycles == 5 || cycles == 6 || cycles == 8 || cycles == 9);
-    if (cycles == loaded && late == loaded_rv) return true;
+    bool use_rv = rv && (cycles == 5 || cycles == 6 || cycles == 8 || cycles == 9 || cycles == 10);
+    if (cycles == loaded && use_rv == (rv_frame != NULL)) return true;
     loaded = 0;
-    if (late) {
-        extern const struct { const uint8_t *source; unsigned size; } pa6_rv_images[4];
+    rv_frame = NULL;
+    if (use_rv) {
+        extern const struct { const uint8_t *source; uint16_t size, frame; } pa6_rv_images[5];
         unsigned i = cycles <= 6 ? cycles - 5 : cycles - 6;
         unsigned size = pa6_rv_images[i].size;
         if (size > sizeof(rate_slot) || !copy_checked(rate_slot, pa6_rv_images[i].source, size))
             return false;
         __DSB();
         __ISB();
+        rv_frame = (rv_frame_fn *)((uintptr_t)(rate_slot + pa6_rv_images[i].frame) | 1U);
         kernel = (gpio_kernel_t){.jt = (pa6_gpio_fn *)((uintptr_t)rate_slot | 1U)};
     } else if (cycles == 5) {
         kernel = (gpio_kernel_t){pa6_fast_tx, pa6_fast_rx, pa6_fast_jtag,
@@ -108,7 +111,6 @@ static bool select_period(unsigned cycles, bool rv)
             (__typeof__(kernel.write))(base + image->write),
             (__typeof__(kernel.jtag_drw))(base + image->jtag_drw)};
     }
-    loaded_rv = late;
     loaded = cycles;
     return true;
 }
@@ -1442,14 +1444,58 @@ static inline unsigned build_dr(ezh_field_t *f, unsigned width, uint64_t request
 }
 #endif
 
+#if PROBEX_PA6_FAST_GPIO
+typedef uint64_t rv_read_fn(volatile uint32_t *, volatile uint8_t *, unsigned, unsigned);
+static inline rv_read_fn *rv_reader(void)
+{
+    extern const uint32_t pa6_rv_read_offset;
+    return (rv_read_fn *)((uintptr_t)(rate_slot + pa6_rv_read_offset) | 1U);
+}
+
+static inline unsigned rv_read_symbols(unsigned address, unsigned op)
+{
+    return (op << 31) | (4U << 18) | (spread8(address) << 1);
+}
+
+/* TMS rises on clocks 0, 43 and 44. Keep the original idle count,
+ * including for posted reads and the final NOP. */
+static SCAN_RAM uint64_t rv_scan41(uint64_t request, unsigned idle)
+{
+    uint32_t lanes[6];
+    unsigned op = request & 3U;
+    if (loaded == 5 && op <= 1 && !(uint32_t)(request >> 2))
+        return rv_reader()(MPIN0, TDO_IN, idle, rv_read_symbols((request >> 34) & 127U, op));
+
+    uint64_t tx = request << 3;
+    for (unsigned i = 0; i < 6; ++i) {
+        lanes[i] = spread8(tx & 255U) << 1;
+        tx >>= 8;
+    }
+    lanes[0] |= 4;
+    lanes[5] |= (4U << 9) | (4U << 12);
+    rv_frame(MPIN0, TDO_IN, lanes, idle);
+    uint64_t rx;
+    __builtin_memcpy(&rx, lanes, sizeof(rx));
+    return (rx >> 3) & ((1ULL << 41) - 1);
+}
+#endif
+
 /* RTI -> Shift-DR. Arm uses ACK[3], DATA[32], optional BYPASS.
- * DMI uses OP[2], DATA[32], ADDRESS[7]. Status-only transfers still drive
- * every TDI bit but never read GPIO for the unused payload or suffix. */
+ * DMI uses OP[2], DATA[32], ADDRESS[7]. The fixed RV kernel captures the entire
+ * response even when the caller only needs status. */
 static SCAN_RAM bool scan_dr(unsigned width, uint64_t request, unsigned idle,
                              enum capture capture, uint64_t *response)
 {
     if (!jtag_ready(rate)) return false;
 #if PROBEX_PA6_FAST_GPIO
+    /* Scalar setup, protected replies and final drain share the same
+     * 30 MHz timing as the burst. Ignore padding in the sixth TX byte. */
+    if (width == 41 && loaded == 5 && rv_frame && active == JTAG && idle <= 32) {
+        uint64_t rx = rv_scan41(request & ((1ULL << 41) - 1), idle);
+        *response = capture == STATUS_ONLY ? rx & 3U :
+                    capture == STATUS_DATA ? rx & ((1ULL << 34) - 1) : rx;
+        return jtag_ready(rate);
+    }
     if (accelerated && width == 35 && !idle) {
         uint64_t rx = jtag_dr35(request);
         *response = capture == STATUS_ONLY ? rx & 7U : rx;
@@ -1494,6 +1540,21 @@ static SCAN_RAM unsigned scan_frames(unsigned width, uint64_t *frames, unsigned 
     *ack = failure;
     if (!count || count > DR_BATCH || active != (dmi ? JTAG : ARM_JTAG) || !jtag_ready(rate))
         return 0;
+#if PROBEX_PA6_FAST_GPIO
+    if (dmi && rv_frame && idle <= 32) {
+        for (unsigned i = 0; i < count; ++i) {
+            uint64_t rx = rv_scan41(frames[i], idle);
+            if (!jtag_ready(rate)) {
+                *ack = failure;
+                return i;
+            }
+            *ack = rx & 3U;
+            if (*ack) return i;
+            frames[i] = rx;
+        }
+        return count;
+    }
+#endif
 #if PROBEX_PA6_EZH
     if (idle <= 30 && count > 1) {
         ezh_field_t f[5 * DR_BATCH];
@@ -1579,6 +1640,28 @@ SCAN_RAM uint64_t probex_wire_jtag_sba_burst(const uint8_t *write, uint8_t *read
     const _Atomic uint32_t *generation, uint32_t epoch)
 {
     if (!stream || (!write && !read)) return 4ULL << 32;
+#if PROBEX_PA6_FAST_GPIO
+    if (!write && high == 0xf0 && !generation && loaded == 5 && rv_frame &&
+        idle <= 32 && active == JTAG) {
+        extern const uint32_t pa6_rv_sba_offset;
+        _Static_assert(JTAG == 2 && sizeof(probex_usb_reset_flag_t) == 1, "rv5_sba guards");
+        typedef unsigned burst_fn(volatile uint32_t *, volatile uint8_t *, uint8_t *, unsigned,
+                                  const probex_usb_reset_flag_t *, const probex_usb_reset_flag_t *,
+                                  const volatile enum link *);
+        burst_fn *scan = (burst_fn *)((uintptr_t)(rate_slot + pa6_rv_sba_offset) | 1U);
+        for (size_t i = 0; i < count;) {
+            if (cancelled() || active != JTAG || !debug_transport_dmi_stream_bound_guard_fast_inline(stream))
+                return (4ULL << 32) | i;
+            unsigned n = count - i > DR_BATCH ? DR_BATCH : count - i;
+            unsigned rc = scan(MPIN0, TDO_IN, read + 4U * i, (idle << 8) | n,
+                               reset_guard.requested, reset_guard.rx_overflow, &active);
+            i += n - (rc & 255U);
+            if (rc) return ((uint64_t)(rc >> 8) << 32) | i;
+            if (!(i & 63U)) probex_watchdog_progress();
+        }
+        return count;
+    }
+#endif
     for (size_t i = 0; i < count;) {
         /* A caller-owned generation can change without an IRQ. Keep its
          * per-frame guard. USB reset always interrupts the engine itself. */
@@ -1611,6 +1694,20 @@ static SCAN_RAM bool dmi_job(const debug_transport_dmi_stream_t *stream,
 {
     if (!count || count > 4 || !debug_transport_dmi_stream_bound_guard_fast_inline(stream))
         return false;
+#if PROBEX_PA6_FAST_GPIO
+    /* Consume the posted responses directly. Frame zero is the prime,
+     * frame count is a NOP. Never issue a successor after failed ACK. */
+    if (active == JTAG && rv_frame && idle <= 32 && !cancelled()) {
+        for (unsigned i = 0; i <= count; ++i) {
+            uint64_t tx = i == count ? 0 : ((uint64_t)high[i] << 32) | low[i];
+            uint64_t rx = rv_scan41(tx, idle);
+            if (cancelled() || active != JTAG) return false;
+            if (i) responses[i - 1] = rx;
+            if (rx & 3U) return i != 0;
+        }
+        return true;
+    }
+#endif
     uint64_t frames[DR_BATCH];
     for (unsigned i = 0; i < count; ++i)
         frames[i] = (uint64_t)high[i] << 32 | low[i];
@@ -1637,15 +1734,40 @@ SCAN_RAM bool probex_board_jtag_progbuf_batch(const uint8_t *write, uint8_t *rea
     uint64_t frames[DR_BATCH];
     const unsigned n = group_words + 2;
     const unsigned capture = read ? ~1U : 1U << (n - 1);
+#if PROBEX_PA6_FAST_GPIO
+    const bool fast = read && group_words == 4 && loaded == 5 && rv_frame &&
+                      active == JTAG && idle <= 32;
+    unsigned delay = 0;
+    const unsigned symbols[] = {rv_read_symbols(4, 1), rv_read_symbols(5, 1),
+        rv_read_symbols(6, 1), rv_read_symbols(7, 1), rv_read_symbols(0x16, 1), rv_read_symbols(0, 0)};
+#endif
     while (*completed < count) {
-        for (unsigned i = 0; i < group_words; ++i) {
-            uint32_t data = write ? probex_load_le32(write + 4U * (*completed + i)) : 0;
-            frames[i] = dmi_frame(4U + i, write ? 2 : 1, data);
+#if PROBEX_PA6_FAST_GPIO
+        if (fast) {
+            rv_read_fn *scan = rv_reader();
+            if (!jtag_ready(rate)) return false;
+            for (unsigned j = 0; j < 6; ++j) {
+                uint64_t rx = scan(MPIN0, TDO_IN, idle + (j == 3 ? delay : 0), symbols[j]);
+                if (active != JTAG || cancelled()) return false;
+                *dmi_status = rx & 3U;
+                if (*dmi_status) return true;
+                frames[j] = rx;
+            }
+            /* Additional TCK only after DATA3. Learn within this batch,
+             * never use a delay as evidence that the command completed. */
+            if (((frames[5] >> 2) & (1U << 12)) && delay < 384U) delay += 16U;
+        } else
+#endif
+        {
+            for (unsigned i = 0; i < group_words; ++i) {
+                uint32_t data = write ? probex_load_le32(write + 4U * (*completed + i)) : 0;
+                frames[i] = dmi_frame(4U + i, write ? 2 : 1, data);
+            }
+            frames[group_words] = dmi_frame(0x16, 1, 0);
+            frames[group_words + 1] = 0;
+            if (scan_frames(41, frames, n, capture, false, idle, dmi_status) != n)
+                return *dmi_status <= 3U;
         }
-        frames[group_words] = dmi_frame(0x16, 1, 0);
-        frames[group_words + 1] = 0;
-        if (scan_frames(41, frames, n, capture, false, idle, dmi_status) != n)
-            return *dmi_status <= 3U;
         ++*polls;
         *abstractcs = frames[n - 1] >> 2;
         for (unsigned remaining = limit; *abstractcs & (1U << 12); --remaining) {

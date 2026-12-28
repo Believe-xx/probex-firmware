@@ -2043,7 +2043,12 @@ dtm_dmi_stream_read32(uint32_t address, uint8_t *data, size_t word_count, uint32
 #else
     (void)sba_ready;
 #endif
+#if PROBEX_PA6_FAST_GPIO
+    /* Keep both guard clocks on PA6 even inside a packed packet. */
+    const bool whole_fenced_frame = false;
+#else
     const bool whole_fenced_frame = rtt_jtag_short && stream_bound && idle_cycles <= 18U;
+#endif
     bool worker_fenced_frame = false;
 #if defined(PROBEX_JTAG_FRAME_DMA) || defined(PROBEX_JTAG_FENCED_SCAN)
     /* Keep the two guard clocks on each protected response even when
@@ -2178,6 +2183,9 @@ dtm_dmi_stream_read32(uint32_t address, uint8_t *data, size_t word_count, uint32
     }
 
     bool query_sbcs = g_dtm_rtt_sba_tail && trailing_sbcs != NULL;
+#if PROBEX_PA6_FAST_GPIO
+    query_sbcs |= rtt_jtag_short && trailing_sbcs != NULL;
+#endif
 #ifdef PROBEX_JTAG_FRAME_DMA
     /* Issue SBCS while collecting the last bulk response, then drain it
      * with NOP. The caller still polls SBBUSY and checks sticky faults. */
@@ -2202,7 +2210,13 @@ dtm_dmi_stream_read32(uint32_t address, uint8_t *data, size_t word_count, uint32
         tdi[0] = (uint8_t)tail_op;
         tdi[4] = (uint8_t)tail_address;
         tdi[5] = 0U;
+        /* On PA6 a short read can end inside the protected prefix.
+         * Keep its guard clocks without walking the TAP bit by bit. */
+#if defined(PROBEX_PA6_FAST_GPIO) && PROBEX_PA6_FAST_GPIO
+        if (!stream_scan_sba_read_fenced(&stream, false, worker_fenced_frame, tdi, tdo, tail_idle)) {
+#else
         if (!stream_scan_41_conservative(tdi, tdo, tail_idle)) {
+#endif
             return dtm_scan_failure_status();
         }
         packed_data = false;

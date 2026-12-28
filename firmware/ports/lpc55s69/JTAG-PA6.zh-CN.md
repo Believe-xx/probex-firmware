@@ -92,7 +92,7 @@ MCU-Link Base PA6，PXML-CB1D4D86，LPC55S69 1B，CPU1 150 MHz AHB GPIO，USB HS
 
 ## 版本与复查
 
-- `fast_gpio.S` 对单 TAP、无额外 idle 的 DRW / RDBUFF 读一次展开 40 拍，TDO 在上升沿后一条 ALU 指令采入，下一拍合并，ACK 与数据分开返回。保留原有 CSW、状态和取消检查。其他 DR 请求仍用原路径，DMI、SBA 和 Progbuf 未做实板验证。
+- `fast_gpio.S` 对单 TAP、无额外 idle 的 DRW / RDBUFF 读一次展开 40 拍，TDO 在上升沿后一条 ALU 指令采入，下一拍合并，ACK 与数据分开返回。保留原有 CSW、状态和取消检查。该版其他 DR 请求仍用原路径。后续 RISC-V 测试另见 [HPM5300EVK 四线 JTAG 实测](RV-JTAG-PA6.zh-CN.md)。
 - 启动计时采用三轮 32 拍并做空循环对照。SRAMX 代码 21,840 B，换档区 8,000 B，余 2,928 B。UF2 应用对齐后 260,096 B，应用区余 1,536 B。离线测试覆盖全部 18 档、ACK 错误、计时回绕、非对齐输出、USB 中断取消、SWO、WCH 与跨平台构建。
 - 读写地址限已授权的 `0x04014000–0x04015fff`。写原语前对 8 KiB 做双读和落盘核验，每批使用变化图样并逐字读回。每种写入配置后还原变更字并核对整段，共 16 次。最后 SWD、原 AP0 CSW `0x43800052` 和 CTRL/STAT `0xf0000040` 已恢复。未写目标 Flash，未发停机或复位命令。接口切换仍观察到复位标志。
 - 包内 `sampling.html` 为单字主测试，`tests/hil/summary.csv` 与 `thresholds.csv` 为主测试及补测，`sizes.csv` 为 428 组布局与周期测试，`sizes-ops.csv` 和 `writes-ops.csv` 含 78 组读写原语和批延迟。运行 `python3 tests/verify_samples.py` 从原始时间戳和计时复算。包中不含目标内存备份。

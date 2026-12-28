@@ -196,6 +196,14 @@ static probex_status_t configure_sba(uint8_t access_size, bool read_on_address, 
     }
     required = (read_on_address ? SBCS_SBREADONADDR : 0U) | (autoincrement ? SBCS_SBAUTOINCREMENT : 0U) | (read_on_data ? SBCS_SBREADONDATA : 0U);
     config = rd_sba_config_value(access_size, read_on_address, autoincrement, read_on_data);
+#if PROBEX_PA6_FAST_GPIO
+    if (read_on_address && riscv_dtm_packed_scope_active() &&
+        debug_transport_get_status().type == DEBUG_TRANSPORT_JTAG_GPIO) {
+        /* SBCS is read-only here. Never post SBADDRESS until the
+         * configuration response and mode have both been checked. */
+        status = riscv_dtm_dmi_read_after(DMI_DM_SBCS, config, NULL, DMI_DM_SBCS, &sbcs);
+    } else
+#endif
     if (g_rd_rtt_metadata_configuration || g_rd_rtt_chain_active
 #ifdef PROBEX_CJTAG_FRAME_SCAN
         /* Sparse capture arms READONADDR without increment. Collect the
@@ -1842,6 +1850,12 @@ static __attribute__((noinline)) probex_status_t sba_read_memory_stream_burst(ui
     }
 #endif
 
+#if PROBEX_PA6_FAST_GPIO
+    const bool packet = !continuing && !keep_streaming && !stream_active && !wrap_address &&
+        access_size == 4U && g_rd_debug.info.sbasize == 32U && !rtt_short &&
+        riscv_dtm_packed_scope_active() && debug_transport_get_status().type == DEBUG_TRANSPORT_JTAG_GPIO;
+    use_address_pipeline |= packet;
+#endif
     *transferred = continuing;
     if (((g_rd_debug.info.capabilities & RISCV_DEBUG_CAP_MEMORY_SBA) == 0U) || ((g_rd_debug.info.sbaccess_mask & rd_sbaccess_support_bit(access_size)) == 0U) ||
         !rd_memory_range_fits_sba(address, length) || length < access_size || (length == access_size && !continuing && !keep_streaming) || (length % access_size != 0U)) {
@@ -1894,7 +1908,16 @@ static __attribute__((noinline)) probex_status_t sba_read_memory_stream_burst(ui
                 }
 #endif
                 if (!bulk_captured) {
-                    status = rtt_read_issue_address((uint32_t)address, &sbcs);
+#if PROBEX_PA6_FAST_GPIO
+                    if (packet) {
+                        status = riscv_dtm_dmi_read_after(DMI_DM_SBADDRESS0, (uint32_t)address, NULL, DMI_DM_SBCS, &sbcs);
+                        if (status == PROBER_STATUS_OK && (sbcs & SBCS_SBBUSY))
+                            status = rd_wait_sba_ready(&sbcs);
+                    } else
+#endif
+                    {
+                        status = rtt_read_issue_address((uint32_t)address, &sbcs);
+                    }
                 }
             } else if (status == PROBER_STATUS_OK) {
                 status = rd_write_sba_address(address);
@@ -2048,6 +2071,11 @@ static __attribute__((noinline)) probex_status_t sba_read_memory_stream_burst(ui
      * Keep the configuration write, its acknowledgement and SBCS check. */
     pipeline_close |= use_address_pipeline && access_size == 4U && length >= 128U &&
                       sba_frame_link(transport);
+#endif
+#if PROBEX_PA6_FAST_GPIO
+    /* Disable read-on-data before draining the prefetched last word.
+     * The checked close below also verifies the final neutral SBCS. */
+    pipeline_close |= packet;
 #endif
     if (status == PROBER_STATUS_OK && !keep_streaming && !pipeline_close && wrap_address == NULL) {
         /* Stop read-on-data before collecting the prefetched final word. Keep

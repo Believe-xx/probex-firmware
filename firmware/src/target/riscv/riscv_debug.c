@@ -819,6 +819,8 @@ static inline bool register_frame_bound(void)
 {
 #ifdef PROBEX_JTAG_FRAME_DMA
     return riscv_dtm_packed_scope_active() && register_frame_transport();
+#elif PROBEX_PA6_FAST_GPIO
+    return riscv_dtm_packed_scope_active() && debug_transport_get_status().type == DEBUG_TRANSPORT_JTAG_GPIO;
 #else
     return false;
 #endif
