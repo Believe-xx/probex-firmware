@@ -201,11 +201,8 @@ done:
         probex_pal_usb_defer_callbacks(false);
     }
 #endif
-    if (fixed) {
-        const probex_status_t cleanup = arm_dap_sample_end(ap, status == PROBER_STATUS_OK);
-        if (status == PROBER_STATUS_OK)
-            status = cleanup;
-    }
+    if (fixed && status == PROBER_STATUS_OK)
+        status = arm_dap_sample_end(ap, true);
     if (status == PROBER_STATUS_OK)
         arm_dap_finish_batch();
     else

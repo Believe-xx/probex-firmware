@@ -140,7 +140,7 @@ static bool in_budget(const arm_native_access_t *access)
     return (int32_t)(probex_pal_cycles32_now() - access->deadline) < 0;
 }
 
-static probex_status_t word(const arm_native_access_t *access, uint32_t address, uint32_t *value, bool write)
+static probex_status_t word(arm_native_access_t *access, uint32_t address, uint32_t *value, bool write)
 {
     if (probex_usb_protocol_reset_pending())
         return PROBER_STATUS_CANCELLED;
@@ -158,17 +158,17 @@ static probex_status_t word(const arm_native_access_t *access, uint32_t address,
     return status;
 }
 
-static probex_status_t read_word(const arm_native_access_t *access, uint32_t address, uint32_t *value)
+static probex_status_t read_word(arm_native_access_t *access, uint32_t address, uint32_t *value)
 {
     return word(access, address, value, false);
 }
 
-static probex_status_t write_word(const arm_native_access_t *access, uint32_t address, uint32_t value)
+static probex_status_t write_word(arm_native_access_t *access, uint32_t address, uint32_t value)
 {
     return word(access, address, &value, true);
 }
 
-static probex_status_t checked_write(const arm_native_access_t *access, uint32_t address, uint32_t value,
+static probex_status_t checked_write(arm_native_access_t *access, uint32_t address, uint32_t value,
                                      uint32_t mask)
 {
     probex_status_t status = write_word(access, address, value);
@@ -527,7 +527,7 @@ static probex_status_t read_point(arm_native_access_t *access, const arm_native_
     return status;
 }
 
-static probex_status_t write_point(const arm_native_access_t *access, const arm_native_point_t *point,
+static probex_status_t write_point(arm_native_access_t *access, const arm_native_point_t *point,
                                    const uint32_t values[3])
 {
     if (point->kind == ARM_POINT_EXECUTE)
@@ -548,7 +548,7 @@ static arm_native_point_t limit_slot(const arm_native_point_t *point)
     return (arm_native_point_t){.kind = point->kind, .slot = point->slot + 1U};
 }
 
-static probex_status_t restore_slots(const arm_native_access_t *access, const arm_native_point_t *point)
+static probex_status_t restore_slots(arm_native_access_t *access, const arm_native_point_t *point)
 {
     /* Unlink first. Attempt both restorations even after a bus error. */
     probex_status_t status = PROBER_STATUS_OK;

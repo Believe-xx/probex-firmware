@@ -197,6 +197,7 @@ static probex_status_t parse_dfp_batch(const tunnel_frame_t *request, unsigned c
                 value > (UINT32_MAX >> (32U - width)))
                 return PROBER_STATUS_INVALID_ARGUMENT;
             op->clocks = op->ignore_fault ? ARM_DAP_BATCH_MEM_RECOVERY_CLOCKS : ARM_DAP_BATCH_MEM_CLOCKS;
+            op->clocks += 3U * ARM_DAP_BATCH_TRANSFER_CLOCKS;
             if (arm_dap_tar_high_needs_clear(at[0]))
                 op->clocks += ARM_DAP_BATCH_CLEAR_TAR_CLOCKS;
             break;
@@ -251,7 +252,7 @@ static probex_status_t parse_dfp_batch(const tunnel_frame_t *request, unsigned c
                 (address & (width / 8U - 1U)) || (at[2] && value) ||
                 value > (UINT64_MAX >> (64U - width)))
                 return PROBER_STATUS_INVALID_ARGUMENT;
-            op->clocks = ARM_DAP_BATCH_EXT_MEM_CLOCKS;
+            op->clocks = ARM_DAP_BATCH_EXT_MEM_CLOCKS + 3U * ARM_DAP_BATCH_TRANSFER_CLOCKS;
             break;
         }
         default:
@@ -325,7 +326,7 @@ static probex_status_t execute_dfp_dap_op(const arm_dfp_op_t *op, bool jtag,
             .read = data[2] != 0U,
         };
         *value = probex_load_le64(data + 20U);
-        return arm_dap_batch_extended_mem(jtag, &request, value);
+        return arm_dap_batch_extended_mem(jtag, &request, value, &result->ack);
     }
     const bool drive = op->kind == ARM_DFP_OP_SWJ_OUT;
     const uint64_t bits = drive ? probex_load_le64(data + 1U) : 0U;
@@ -694,7 +695,7 @@ static probex_status_t handle_execute_dap_batch(const probex_session_t *session,
 #ifdef PROBEX_ARM_MEM_PIPELINE
     if (run.active) {
         const probex_status_t cleanup = arm_dap_mem_run_end(&run);
-        if (cleanup != PROBER_STATUS_OK)
+        if (status == PROBER_STATUS_OK)
             status = cleanup;
     }
 #endif
