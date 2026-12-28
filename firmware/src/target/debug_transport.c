@@ -4,14 +4,15 @@
  */
 #include "debug_transport.h"
 #include "executor_abort.h"
+#ifdef PROBEX_ENABLE_ARM_SWO
+#include "swo.h"
+#endif
 #include "debug_transport_stream.h"
 
 #include <string.h>
 
 #include "board_hal.h"
-#ifdef PROBEX_SWO_REQUIRES_SWD
-#include "swo.h"
-#endif
+
 #include "cjtag_gpio.h"
 #include "jtag_gpio.h"
 #include "jtag_tap.h"
@@ -92,6 +93,11 @@ static probex_status_t configure_transport(debug_transport_type_t type, uint32_t
 #ifdef PROBEX_SWO_REQUIRES_SWD
     /* These transports would release SWD before acquiring JTAG or WCH. */
     if (probex_swo_held()) return PROBER_STATUS_RESOURCE_CONFLICT;
+#elif defined(PROBEX_ENABLE_ARM_SWO)
+    /* SWD uses its own wire path. Do not switch transports while PA09
+     * is leased, including while the host drains a stopped capture. */
+    if (probex_swo_owned())
+        return PROBER_STATUS_RESOURCE_CONFLICT;
 #endif
 #ifdef PROBEX_ENABLE_SPI0_DMA
     if (probex_spi_clock_hz(0U) != 0U)

@@ -1,6 +1,6 @@
 # ProbeX · MCU-Link Base Rev PA6
 
-仅适用于 Embedded Artists 设计的 **MCU-Link Base PA6**（LPC55S69JBD64）。默认构建使用普通 GPIO。快速 GPIO 版启用 `PROBEX_PA6_FAST_GPIO`，与 EZH 互斥。EZH、EZH Fast、EZH 30 和 EZH 50 为独立实验构建。独立 GPIO 版已在 PA6 上完成 USB 枚举和三档 SWD 读写。UF2 自动更新和 EZH 30 空载收发已在 PA6 上验证。刷写将替换探针原来的 NXP 固件。ProbeX 使用自己的协议，原来的 CMSIS-DAP、J-Link 和 SWO 服务不会保留。新版提供 [ProbeX SWO 采集](SWO.zh-CN.md)。
+仅适用于 MCU-Link Base PA6（LPC55S69JBD64）。固件统一使用 CPU1 Fast GPIO。
 
 [SWD 与 JTAG 区域采样和原语优化前后对照](Regions-PA6.zh-CN.md) 对应 GPIO 版 `72cdcacd`。20 MHz 档，64 B 相邻分段的帧内速率分别提高到原来的 5.29 倍和 11.98 倍。64 B sparse 实测分别为 3,702 和 7,111 组/s。
 
@@ -8,46 +8,7 @@
 
 [PA6 自由采样和定周期实测](Periodic-PA6.zh-CN.md) 记录快速 GPIO 版 `fed01407` 在 MCXN947 上的 SWD 和 JTAG 结果。单地址 4 B、双请求含 USB，SWD 25 MHz 自由采样 32.59 万点/s，JTAG 20 MHz 档 19.66 万点/s。分别指定 3 µs 和 5 µs 时，帧内 P99 为 3.080 µs 和 5.033 µs。跨帧存在空隙。
 
-[CPU1 快速 GPIO 18 档实测和内存布局](GPIO-30.zh-CN.md) 使用 `-DPROBEX_PA6_FAST_GPIO=ON -DPROBEX_PA6_UF2=ON` 单独构建。1B 版 PA6 与 MCXN947 已通过 100、200、500 kHz 以及 1 至 30 MHz 常用档位 SWD 验证。30 MHz 档 4 KiB 双请求 MEM-AP 读写分别为 2.027 和 2.045 MB/s，固定 4 B 批采样含 USB 为 30.9 万点/s。该版数据保留作对照，JTAG 上板结果见上方采样报告。
-
-[EZH 30 MHz 测试版](EZH-30.zh-CN.md) 已接入 SWD 与 JTAG。仅在 LPC55S69 1B 的 150 MHz 档开放。32,708 位随机双线 Raw JTAG 扫描，单请求逐包等待的两轮万包吞吐为 20.6881 和 20.6755 Mbit/s，J6 波形和目标板通信待测。
-
-[纯 EZH 双线分相 JTAG 的相邻时隙预取](EZH-prefetch.zh-CN.md) 将 140,096 B 样本降至 105,152 B。57 个满包在原分区通过，仍有强制回零输入无法排程。仅限离线模型。
-
-[纯 EZH 查表与硬件循环切换](EZH-intervals.zh-CN.md) 使 200,432 B 双长度混排反例降到 92,956 B。默认布局仍有超预算输入，未接入固件。
-
-[纯 EZH 双线分相 JTAG 的局部寻址](EZH-local.zh-CN.md) 将原 170,096 B 的反例降至 60,672 B。仍有满包无法连续排程，仅为离线验证。
-
-
-[纯 EZH 非周期 JTAG 与 SWD 混合读写](EZH-chain.zh-CN.md) 给出 50 MHz 的条件证明和双线分相反例。仅为离线模型，未加入下方固件。
-
-[按 AN14650 更新的 EZH 固件和离线对照](EZH-AN14650.zh-CN.md) 已覆盖常规 SWD、JTAG 和 1B 实验档。满足 1,024 时钟重复条件的 Raw JTAG 可一次执行 32,708 位，其他长流仍会分段。下方按版本列出的早期结果保留作对照。
-
-[纯 EZH 批量事务与模拟性能](EZH-jobs.zh-CN.md) 覆盖 SWD / JTAG MEM-AP、APv2、DMI、SBA 和 RV32 Program Buffer。CPU1 仅提交和回收独占缓冲区。1357 个任务样例通过，另有回传延迟导致状态成功但数据错误的反例。离线原型尚未接入固件。
-
-[纯 EZH 跨窗口跳转和共享指令后缀](EZH-cross.zh-CN.md) 已在 150 MHz 模型中逐拍通过原 270 入口反例。立即数移位的七窗口版用 296 个代码段承载 356 个入口。可变移位的混合表在一次扫描中到达 765 个入口。最长 125 时钟的乱序混排仍有反例。只做 JTAG 离线验证。
-
-[纯 EZH 共享入口和循环计数](EZH-windows.zh-CN.md) 已在 150 MHz 离线模型中连续回放原 300 组混排，32,708 个 JTAG 时钟均为三拍。指令占 63,268 B，接收和控制占 94,184 B。切段后每段最多 10 个时钟有容量保证，任意双线数据仍有反例。未接入固件。
-
-[纯 EZH 循环地址预取和混合排程](EZH-ends.zh-CN.md) 已在原内存预算中逐拍通过 38 段反例，宽跨度的 64 个乱序样本全部通过。仍有双线任意变化的请求无法排程。仅为 JTAG 离线研究，未接入固件。
-
-[纯 EZH 索引预取和不规则交替流](EZH-lookahead.zh-CN.md) 在 150 MHz 离线模型中把[原字典](EZH-dictionary.zh-CN.md)的最短读取余量从 0 拍增至 6 拍。32,708 时钟的普通移位支持任意 TDI，原来失败的 26 段交替流已通过。TDI、TMS 同时任意变化仍有反例。未编入固件。
-
-[EZH 同步采样 TDO](EZH-sync.zh-CN.md) 在扫描中无需 CPU1 补页。纯 EZH 离线模型通过 10,000 个任意分极性时钟和 32,708 个固定相位或特定重复帧时钟。另有 DMA 只搬 SRAM 的对照。未验证任意长流分极性 50 MHz 或硬件锁存时刻。
-
-[独立发送相位与 DMA 双缓冲](EZH-split-dma.zh-CN.md) 在压缩循环里实现了数据上升提前两拍、下降提前一拍。模型验证 32,708 个 JTAG 时钟和连续 546 笔 SWD 读或写。JTAG 依赖另一组定时 DMA 准确取样，SWD 要求四周期换向。尚未验证实物 50 MHz。
-
-[1.8 V 发送时序实验](EZH-tx-1v8.zh-CN.md) 分别调整上升和下降数据的发送时刻，按 STM32H5E 和 Artix UltraScale+ 的时序检查 50 MHz。已知相对偏差的部分模型可以满足建立与保持时间。尚无 PA6 实物偏差界限。
-
-[P0_28、SWD 换向与 TDO 采样实验](EZH-phase.zh-CN.md) 增加了 EZH 写 GPIO 方向控制、SWD 完整读写和 JTAG 跨位采样。模型中已配置四周期换向的目标可在单笔成功事务内保持 50 MHz。1.8 V 和 3.3 V 都还没有实物时序保证。
-
-[压缩位流与 DMA 双缓冲实验](EZH-packed.zh-CN.md) 在独立模型中检查了 32,708 位连续 JTAG、SWD 同向流、ACK 条件执行和延迟故障。以上离线原型均未编入固件。
-
-[r13 长扫描与 DMA 双缓冲评估](EZH-stream.zh-CN.md) 记录 1B 版的三拍实验。当时的离线模型中，JTAG 一次最多连续 4096 位，原始 SWD 同向序列最多 64 位。**尚未实测 50 MHz，长流仍有段间停顿**。默认关闭高速实验。短扫描和电气限制见 [r12 实验记录](EZH-50.zh-CN.md)。
-
-[r11 EZH 优化与验证](EZH-r11.zh-CN.md) 记录三种移位循环、扫描合并、速度设置和同一输入下的 r10 对比。
-
-[r10 四项离线核查记录](PA6-audit-r10.zh-CN.md) 包含 USB 端点取消、CPU1 启动握手、EZH 独立汇编比对、GPIO 时序和 RVSWD 换向结果。
+[CPU1 快速 GPIO 18 档实测和内存布局](GPIO-30.zh-CN.md) 使用 `-DPROBEX_PA6_UF2=ON` 单独构建。1B 版 PA6 与 MCXN947 已通过 100、200、500 kHz 以及 1 至 30 MHz 常用档位 SWD 验证。30 MHz 档 4 KiB 双请求 MEM-AP 读写分别为 2.027 和 2.045 MB/s，固定 4 B 批采样含 USB 为 30.9 万点/s。该版数据保留作对照，JTAG 上板结果见上方采样报告。
 
 ## 自动更新
 
@@ -57,8 +18,8 @@
 
 ## 功能与限制
 
-- 两颗 Cortex-M33 默认共用 100 MHz 系统时钟。快速 GPIO、EZH 30 和 EZH 50 在 1B 版芯片上切换至 150 MHz，其他芯片版本保持 100 MHz。外部晶振 16 MHz。CPU0 负责 USB 和串口，CPU1 运行调试引擎。支持 Arm SWD、Arm JTAG-DP、RISC-V 四线 JTAG、双线 cJTAG（OScan1）、Raw JTAG和目标 nRESET。
-- 默认构建的 SWD 和 JTAG 可选 100 kHz、500 kHz、1 MHz 三档。快速 GPIO 在 1B 上开放 100 kHz 至 30 MHz 共 18 档。EZH Fast、EZH 30 和 EZH 50 另开放 2、4 MHz 请求档，后两者在 1B 上分别增加 30 和 50 MHz 实验档。默认 GPIO 版以 CTIMER0 逐边沿计时，快速 GPIO 版在 150 MHz 下使用 SRAMX 汇编内核，EZH 常规档用引擎的 heartbeat 计数器。档位是时钟上限，指令、总线和字段交接开销会拉长周期。首次验证建议选 100 kHz。时钟请求值仍需仪器确认。
+- 两颗 Cortex-M33 默认共用 100 MHz 系统时钟。固件 在 1B 版芯片上切换至 150 MHz，其他芯片版本保持 100 MHz。外部晶振 16 MHz。CPU0 负责 USB 和串口，CPU1 运行调试引擎。支持 Arm SWD、Arm JTAG-DP、RISC-V 四线 JTAG、双线 cJTAG（OScan1）、Raw JTAG和目标 nRESET。
+- 1B 芯片上 SWD 和 JTAG 支持 100 kHz 至 30 MHz 共 18 档。主机应查询可用档位。
 - J1 使用 USB1 HS 控制器和 CherryUSB。固件自带 IP3511 设备驱动，支持高速和全速、WinUSB 描述符、ProbeX Bulk 和 CDC ACM。设备名为 `ProbeX MCU-Link PA6`，序列号前缀为 `PXML-`，板型 ID 为 `18`。沿用仓库的原型 VID/PID `34B7:8003`，仅供开发验证。对外发布前应配置获授权的 USB 标识。
 - J7 使用 FLEXCOMM0 USART，默认 115200 8N1。主机需置 DTR。支持 7/8 位、无/奇/偶校验、1/2 个停止位。请求范围为 300 至 3000000 baud，具体取决于 SDK 能否配置对应分频。无硬件流控。 TX 使用 DMA0 通道 5 和两块 512 B 缓冲，RX 使用通道 4 和四块 512 B 环形缓冲，交替使用 A/B 完成标记。
 - J6-6 支持 [SWO NRZ 8N1](SWO.zh-CN.md)，FLEXCOMM3 RX 配合 DMA0 通道 8，标称上限 9.6 Mbps。可与 SWD、J7 VCOM 并用。JTAG、cJTAG 需先释放 SWO。
@@ -73,13 +34,13 @@
 | J1、J7、LED1 | CPU0 运行 CherryUSB、USB1 和 DMA0 中断、端点和串口队列，处理主机收发和统计快照 |
 | ProbeX 协议与调试 | CPU1 解析请求，管理会话、目标状态和应答，执行 Arm SWD / JTAG-DP、RISC-V JTAG / cJTAG DMI、Raw JTAG、nRESET、采样与 RTT |
 | J6-6 SWO | CPU1 管理 P0_3 复用，CPU0 运行 FC3、DMA0 完成中断与 32 KiB 接收环 |
-| J6 调试 GPIO | GPIO 版由 CPU1 在 SRAM 中执行位循环。EZH 版的 SWD 和 JTAG 由 CPU1 提交扫描，EZH-B 直连 P0_0 至 P0_3，采集 SWO 时 P0_3 归 FC3。所有版本的 OScan1 均由 CPU1 使用 GPIO 执行。USB 和串口中断只进 CPU0。CPU1 只启用用于启动握手和紧急停机的 MAILBOX 外设中断 |
+| J6 调试 GPIO | GPIO 版由 CPU1 在 SRAM 中执行位循环。 OScan1 均由 CPU1 使用 GPIO 执行。USB 和串口中断只进 CPU0。CPU1 只启用用于启动握手和紧急停机的 MAILBOX 外设中断 |
 | CTIMER0 | 以 MAIN_CLK 计数，预分频为 0。两核只读同一 32 位计数值，分别扩展为 64 位。P0_0 仍为 GPIO，不输出 MAT0。SCT0 留给后续 DMA 验证 |
 
 CPU1 缺少 DSP 和 FPU，因此整个镜像按 `-mcpu=cortex-m33+nodsp -mfloat-abi=soft` 构建。启动顺序参考 [NXP AN12358 第 2 页](https://www.nxp.com/docs/en/application-note/AN12358.pdf#page=2) 和 [SDK 的辅助核启动代码](https://github.com/nxp-mcuxpresso/mcux-sdk/blob/MCUX_2.16.000/devices/LPC55S69/mcuxpresso/boot_multicore_slave.c)。[SDK 邮箱定义](https://github.com/nxp-mcuxpresso/mcux-sdk/blob/MCUX_2.16.000/drivers/mailbox/fsl_mailbox.h#L39-L46) 中 LPC55S69 的 `kMAILBOX_CM33_Core1` 对应索引 0。
 
 - **收发缓冲**　CPU0 在共享 SRAM 发布一个连续的 RX 区间。CPU1 直接解析，分片仍由原解析器拼接。CPU1 交还已读字节、提交 TX 槽或请求诊断时，通过单个命令等待 CPU0 前台确认。每个时钟边沿都由 CPU1 本地处理。发送完成或控制器确认中止后，CPU0 最后一步才原子发布槽已空闲。
-- **USB 断连和复位**　CPU0 先发布复位标志，再触发邮箱。CPU1 中断撤销当前调试操作。EZH 版先断开时钟复用、恢复 F0 并停止引擎。所有版本均屏蔽 MPIN 写入并释放调试线及 nRESET。CPU1 前台退出当前请求并清理会话后才确认复位。此后 CPU0 才可回收旧 RX 并重新接收请求。临界区及总线仲裁造成的响应延迟需上板测量。
+- **USB 断连和复位**　CPU0 先发布复位标志，再触发邮箱。CPU1 中断撤销当前调试操作。屏蔽 MPIN 写入并释放调试线及 nRESET。CPU1 前台退出当前请求并清理会话后才确认复位。此后 CPU0 才可回收旧 RX 并重新接收请求。临界区及总线仲裁造成的响应延迟需上板测量。
 - **启动或运行故障**　CPU1 先验证 CTIMER0 在前进，再启用 MAILBOX 中断并报告就绪。CPU0 等待就绪并发送测试中断，两步共用 100 ms 预算，分别以 `0x43505531` 和 `0x4D424F58` 标记超时。随后等待 USB PHY PLL 锁定最多 50 ms，超时记录 `0x55534232`。上述故障都会在 USB 接通前请求系统复位。CPU1 异常处理程序尝试释放调试线并停止心跳。CPU0 仅观察到新的心跳时才刷新约 8 s 的硬件看门狗。任一核卡死都不能持续喂狗。硬件故障时如无法进入异常处理程序，需等看门狗复位才能恢复。
 - **吞吐量边界**　两核仍共享 Flash、SRAM 和外设总线，跨核交接也占用时间。双核版保留原来的时钟档位。仅凭离线模拟不能推断 SWD / JTAG 实际频率、吞吐量增益或串口无丢包。
 
@@ -103,7 +64,7 @@ J7-1 接目标 TX（探针 P0_24，FC0_RXD），J7-2 接目标 RX（探针 P0_25
 
 J3 闭合上电进入探针 ROM ISP，正常运行时断开。LED1 与 J3 共用 P0_5，USB 配置完成后点亮。J4、J5 在启动时采样。短接 J4（P0_18）关闭 UART 转发，USB 复合描述符保持不变。短接 J5（P0_27）关闭所有调试操作和目标复位。U3 没有输出使能，释放时 MCU 用弱下拉保持时钟为低，用弱上拉保持 TDI 为高。**J5 无法让 J6 上的 U3 输出变为高阻**，与其他探针共用总线前应断开 J6。
 
-下表列出与加速有关的常规复用。F0 用于默认 GPIO 版，其他编号见 [LPC55S6x 数据手册表 3](https://www.nxp.com/docs/en/data-sheet/LPC55S6x.pdf#page=8)。P0_0 至 P0_3 另有 F15 直连 EZH 的用法，见下文的 GPIO 时序分析。
+下表列出与加速有关的常规复用。F0 用于默认 GPIO 版，其他编号见 [LPC55S6x 数据手册表 3](https://www.nxp.com/docs/en/data-sheet/LPC55S6x.pdf#page=8)。
 
 | 引脚 | FLEXCOMM | 定时器、SCT 和其他候选 |
 |---|---|---|
@@ -184,35 +145,9 @@ r4 的 P0_0 至 P0_3 均为 `SLEW=0`。标准输出脚上升时间为 1.2 至 11
 
 后续上板时应分开测三项。首先在 CPU1 上展开多组等长的连续写、连续读和依赖前一次读值的读，计时器只放在组外，比较不同组长的增量并扣除控制指令开销。其次在断开目标、有合适 VTref 的条件下用示波器同时测 P0_0 和 J6-4，区分连续输出间隔与 U3 传播延迟。最后可把 J6-4 回接 J6-6，保持 P0_3 为输入，逐拍改变采样点，找出稳定读回的最早时刻。回环包含两个转换器，只代表整条链路。分别记录 CPU0 空闲和 USB 满载时的结果。
 
-## 实验版 · EZH-B 直连 GPIO
-
-[NXP AN12868 §7.4.3](https://www.nxp.com/docs/en/application-note/AN12868.pdf#page=6) 在 LPC55S69 上把 P0_0 至 P0_7 设为 FUNC15，EZH 一拍读入这 8 位。[AN14650 §4.1.7](https://www.nxp.com/docs/en/application-note/AN14650.pdf#page=13) 和 [§4.2.6](https://www.nxp.com/docs/en/application-note/AN14650.pdf#page=19) 说明该引擎直接访问 GPI、GPO 和 GPD，`E_MODIFY_GPO_BYTE` 可在一拍内按立即数掩码修改低 8 位输出。若引擎运行在 100 MHz，一拍为 10 ns。读和写是独立操作，数据处理和完整时钟还需额外指令。
-
-默认构建保持 GPIO。开启 `PROBEX_PA6_EZH` 后，CPU0 在 J5 未禁用调试时开启 EZH-B 并复制程序到 SRAMX 的 `0x04000000`。本版所用的 SDK Flash 链接脚本不分配 SRAMX。CPU1 启动每个会话前逐字节检查副本，配置引擎后先检查硬件循环执行 32 次及 GPO 和 GPD 回读，确认时钟输出为低且其他三脚为输入，再将 P0_0 到 P0_3 切到 FUNC15 并回读。每一版都是完整镜像，不需要单独烧录 EZH 程序。
-
-- **任务边界**　CPU1 保留协议、重试、AP 流水和 U4 方向控制。每次最多提交 8 个 DR 帧，共 40 个字段。Raw JTAG 和 JTAG Sequence 每批最多 40 个字段，分别容纳 640 和 1280 个时钟。单字段最多 32 个时钟，原始 TDI/TMS 双位编码最多 16 个。EZH 直接接收位流，无需预展开每个边沿。每个半周期重新装入计数值，低相末尾按需读取 GPI，上升沿后打包返回位。CPU1 等待完成期间仍可响应邮箱中断。
-- **SWD**　CPU1 准备请求并负责 U4 换向。在同一 DRW 窗口内，读成功的 idle 段或写成功的数据与校验段可接下一请求头。读操作由 EZH 检查 ACK，只有 OK 才在本次提交中继续移入数据。写操作由 CPU1 检查 ACK、切换 U4 后再提交数据。EZH 对写入字执行五次移位异或并发送校验位。成功读的 32 位数据、校验和换向在一次提交中完成，EZH 用输入状态下的 GPO 锁存值与采样异或，向 CPU1 返回校验是否不符。异常 ACK 使用公共恢复逻辑。字段结束保持时钟高，CPU1 确认 P0_2 处于输入方向后才切换 P0_28，保留 100 ns 和方向回读。
-- **JTAG**　IR 和常用的 35/36/41 位 DR 含 TAP 进入和退出，最多 30 个额外 idle 可一起提交，更长的 idle 另行分块。仅状态扫描跳过无用的 GPI 采样。P0_3 始终为输入。P0_5 LED 和其他引脚维持原复用。
-- **停机**　GPIO MASK 对直连输出无效。CPU1 收到紧急停机请求后先把时钟切回带下拉的 GPIO 输入，再断开数据引脚复用、停止引擎、释放 U4 和 nRESET。命令超时预算为 100 µs 加两倍请求线时长。遇到超时、取消或启动失败时返回错误，不自动重试已发出的扫描，也不在同一事务切回 GPIO。
-- **验证边界**　独立离线解释器执行 BIN 中复制到 SRAMX 的指令。核对了引脚方向、上升沿、TAP、数据、奇偶校验、超时和复位。模拟器按事件推进，不能验证硅片的 EZH 指令语义、访问权限、计数器节拍、停机延时或实际提速。首轮上板应先验证 GPIO 版，再在同样的目标与线缆条件下测 EZH 版。
-
-### 同一批 16 个字的访问统计
-
-沿用上面的 r4 测试条件。两版线上时钟数相同。EZH 版的 SWD CPU 读来自 U4 方向回读，EZH 采样包含 ACK 所在的换向时钟。下表仅统计 PIN 与 GPI，不含共享 SRAM 和计时器访问。
-
-| 操作 | 时钟数 | GPIO 版 CPU 读 PIN | EZH 版 CPU 读 PIN | EZH 读 GPI |
-|---|---:|---:|---:|---:|
-| SWD 写 | 752 | 81 | 33 | 80 |
-| SWD 读 | 752 | 609 | 33 | 592 |
-| JTAG-DP 写 | 640 | 48 | 0 | 48 |
-| JTAG-DP 读 | 640 | 528 | 0 | 528 |
-| DMI 仅状态 | 736 | 32 | 0 | 32 |
-
-微程序源为 `boards/mcu_link_pa6/ezh_program.S`，由 Arm GNU 工具链生成指令字。r11 的 155 个指令字共 620 字节，按 [bunny_build 指令编码](https://github.com/wavenumber-eng/bunny_build/blob/98db37eaec55f662f1ff022dcf85c93e4a0e0aa6/include/bunny_build__instr.h) 和 [分支编码](https://github.com/wavenumber-eng/bunny_build/blob/98db37eaec55f662f1ff022dcf85c93e4a0e0aa6/src/bunny_build__instr.c) 另行比对过。`tests/pa6_ezh_reference.c` 还通过独立的两遍汇编验证了分支地址，复现步骤见 [r10 核查记录](PA6-audit-r10.zh-CN.md)。构建固件无需外部 EZH 汇编器。
-
 ## 调试原语与采样
 
-各版均由 CPU1 执行调试逻辑。GPIO 版逐帧检查 ACK。EZH 版把多个帧放在同一条命令内，只有在本帧 Update-DR 和 idle 完成且状态正确时才进入下一帧。不会为了降低提交数而跨过换向、状态轮询或采样时间戳。
+CPU1 在 GPIO 路径逐帧检查 ACK。
 
 | 路径 | 批处理范围与停止条件 |
 |---|---|
@@ -225,20 +160,6 @@ r4 的 P0_0 至 P0_3 均为 `SLEW=0`。标准输出脚上升时间为 1.2 至 11
 
 周期由 CPU1 使用 CTIMER0 扩展为 64 位计数，下一截止时间从本组实际开始时间算起。落后时设置 LATE，保持跨 USB 帧调度，等待中检查断连和看门狗。主机未指定每帧组数且周期不超过 250 µs 时，先返回一组，后续依据标称时钟和每组访问次数估算约 1 ms 的批量，上限 8 组。USB 请求可在两组之间提前结束当前帧。该估算不保证采样频率，目标等待、线速及配置开销均会影响实际间隔。
 
-### r5 与 r6 的离线扫描计数
-
-用同一事件模型执行两版 EZH 镜像，1 MHz 档，连续 16 个 32 位字，无 WAIT / BUSY。扫描提交数只计 SCAN 和 PARK，方向切换命令另计。DRW 和 SBA 行只含板级循环，Program Buffer 行含 DTM 轮询和排空。提交数反映 CPU1 与 EZH 的交接次数，线时钟数反映协议开销。两者都不能直接换算为端到端速度。
-
-| 操作 | 额外 idle | r5 提交 | r6 提交 | r5 线时钟 | r6 线时钟 |
-|---|---:|---:|---:|---:|---:|
-| SWD DRW 读 | 1 | 64 | 48 | 752 | 752 |
-| JTAG-DP 35 位 DRW 读 | 0 | 16 | 2 | 640 | 640 |
-| SBA SBDATA0 写 | 2 | 16 | 2 | 768 | 768 |
-| Program Buffer DATA0 写 | 15 | 49 | 16 | 2989 | 2928 |
-| Program Buffer DATA3 写 | 15 | 25 | 4 | 1525 | 1464 |
-
-区域采样另测 32 位地址空间下连续 8 字、2 组、零额外 idle 的定时请求。包含初始配置和最后检查，共 36 个 DMI 帧。逐字发地址时为 43 帧。固定地址采样、提前让出、计时器回绕、忙等待、状态错误、批次中断和不对齐缓冲区由 `tests/mcu_link_pa6_test.py` 覆盖。
-
 ## r7 的 ADIv6 / APv2 连续读写
 
 三版都由 CPU1 处理 APv2。旧主机向 Arm 隧道 `0x0A` 发送空请求时仍收到 v1 响应，原有 20 字节 SWD 读请求继续可用。新主机可发送单字节 `0x02`，读取 12 字节响应中偏移 2 的小端 `block_flags:u16`。J5 未禁用调试时返回 `0x001f`，位 0 至 4 依次表示 SWD 读、SWD 写、JTAG 读、JTAG 写和目标地址高字。J5 禁用调试时返回零。
@@ -247,9 +168,9 @@ r4 的 P0_0 至 P0_3 均为 `SLEW=0`。标准输出脚上升时间为 1.2 至 11
 
 - **地址管理**　检查 DPv3、DPIDR1.ASIZE、MEM-AP 类型、CFG 和 CSW。目标范围超出 32 位时，先确认 CFG.LA。支持长地址的 AP 在第一次传输及高字变化时写入并回读 TAR 高字。每个 1 KiB 窗口分别设置 TAR 低字，收回最后一笔并检查 CTRL/STAT。退出时按需清零并核对高字，恢复改动过的 CSW。总线故障、取消或断连时不能保证目标寄存器已恢复。
 - **寄存器访问**　同一个 `0x0B` 请求内相邻的 `kind 8` 操作复用 AP 选择。换低位寄存器组只改 SELECT，换高位时更新 SELECT1。写后、出错、其他操作或下一请求都会使缓存失效。测试中连续读取同一 AP 的 IDR、CFG、CSW，SWD 共 20 帧，单 TAP JTAG 共 28 次 DR 扫描。若逐项独立选择相同的 48 位 AP，按相同流程计算分别需要 33 帧和 54 次 DR 扫描。这些计数不代表实测吞吐率。
-- **传输和异常**　SWD 使用连续 DRW，开启 ORUNDETECT 时改用逐字检查。JTAG 要求附接到协议 v1 的 JTAG-DP 并保持相同时钟。35 / 36 位 DR 每批最多 8 帧，复杂链逐帧执行。EZH 在每个帧间检查所选协议的成功码，v0 为 2，v1 为 4。WAIT 仅重发未接收的请求，FAULT 或复位停止后续传输。错误响应不返回部分读数据。失败前的写入可能已生效，不能自动重放整块。
+- **传输和异常**　SWD 使用连续 DRW，开启 ORUNDETECT 时改用逐字检查。JTAG 要求附接到协议 v1 的 JTAG-DP 并保持相同时钟。35 / 36 位 DR 每批最多 8 帧，复杂链逐帧执行。CPU1 在每个帧间检查所选协议的成功码，v0 为 2，v1 为 4。WAIT 仅重发未接收的请求，FAULT 或复位停止后续传输。错误响应不返回部分读数据。失败前的写入可能已生效，不能自动重放整块。
 
-`tests/pa6_apv2.py` 通过全速和高速 USB 模型核对请求、回复、方向、每个线上位及 JTAG 提交次数。测试包含 1 至 3 个 TAP、三档时钟设置（EZH Fast 增加 2、4 MHz）、跨 1 KiB 和 4 GiB、TAR 高字回读不符、WAIT、FAULT、粘滞错误及写入中途的 USB 复位。8,180 字节载荷下，已覆盖读 2,042 字、20 字节头写 2,040 字、24 字节头写 2,039 字。仍需在真实 ADIv6 目标上确认。
+`tests/pa6_apv2.py` 通过全速和高速 USB 模型核对请求、回复、方向、每个线上位及 JTAG 提交次数。测试包含 1 至 3 个 TAP、三档时钟设置、跨 1 KiB 和 4 GiB、TAR 高字回读不符、WAIT、FAULT、粘滞错误及写入中途的 USB 复位。8,180 字节载荷下，已覆盖读 2,042 字、20 字节头写 2,040 字、24 字节头写 2,039 字。仍需在真实 ADIv6 目标上确认。
 
 ## RISC-V 四线 JTAG 的 TDO 采样
 
@@ -310,22 +231,6 @@ python3 -m venv "$deps/venv"
 "$deps/venv/bin/python" firmware/tests/pa6_gpio_timing.py firmware/build/mcu-link-pa6
 PROBEX_CHERRYUSB_DIR="$deps/CherryUSB" bash firmware/scripts/check_portability.sh
 ```
-
-在同一终端使用单独的构建目录生成实验镜像。保持默认构建目录不变。
-
-```sh
-cmake -S firmware -B firmware/build/mcu-link-pa6-ezh -G Ninja \
-    -DPROBEX_PORT=lpc55s69 -DPROBEX_PA6_EZH=ON \
-    -DCMAKE_TOOLCHAIN_FILE="$PWD/firmware/ports/lpc55s69/arm-gcc.cmake" \
-    -DMCUX_SDK_DIR="$deps/mcux-sdk" -DCMSIS_DIR="$deps/CMSIS_6" \
-    -DPROBEX_CHERRYUSB_DIR="$deps/CherryUSB"
-cmake --build firmware/build/mcu-link-pa6-ezh
-"$deps/venv/bin/python" firmware/tests/mcu_link_pa6_test.py firmware/build/mcu-link-pa6-ezh
-```
-
-测试脚本根据 ELF 符号自动启用 `tests/pa6_ezh.py`。各构建目录内文件同名。分发包按构建设置分开。`ezh-fast` 同时开启 `PROBEX_PA6_EZH` 与 `PROBEX_PA6_EZH_FAST`。`ezh50` 需在单独目录开启 `PROBEX_PA6_EZH` 与 `PROBEX_PA6_EZH_50`，见 [r12 复现步骤](EZH-50.zh-CN.md#复现)。详见 [r11 复现步骤](EZH-r11.zh-CN.md)。
-
-要复现各版本的对比，可在 EZH 版 Python 测试命令末尾追加 `firmware/dist/mcu-link-pa6-r5-ezh`。GPIO 版可追加 `firmware/dist/mcu-link-pa6-r3`。旧包解压目录须包含对应的 `probex.elf` 和 BIN。
 
 输出目录为 `firmware/build/mcu-link-pa6/`，包含 `probex-mcu-link-pa6.bin`、`probex-mcu-link-pa6.hex`、`probex.elf` 和 `probex.map`。测试核对 ELF 指令集属性和调试模块对 USB / CDC 的依赖。两个 Unicorn Cortex-M33 实例从 BIN 的实际向量入口执行，共享 SRAM，各有独立的寄存器、栈和 NVIC 地址空间。CPU1 不映射 USB 或 UART。模拟器按事件交替运行两个核，检查启动交接、CPU1 启动超时、故障释放、看门狗喂狗条件、HS / FS 数据收发、发送超时、串口并发、SWD、JTAG、DMI 和扫描途中的断连、重新配置与旧包回收。
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
-"""USB -> CPU1 -> DPv3 wire vectors for the PA6 GPIO and EZH release images."""
+"""USB -> CPU1 -> DPv3 wire vectors for the PA6 Fast GPIO image."""
 from struct import pack
 
 BASE = 0x123498765000
@@ -139,8 +139,6 @@ class Wire:
     def send(self, opcode, body, status=0):
         p = self.p
         p.trace, p.samples = [], self.samples
-        if p.ezh:
-            p.ezh.scans = 0
         reply = p.control(opcode, body, 3, status)
         if self.jtag:
             actual = [v for v, _ in p.trace]
@@ -148,8 +146,6 @@ class Wire:
             for i, (v, expected) in enumerate(zip(actual, self.expected)):
                 assert v == expected, (i, v, expected)
             # A high-speed burst stops at every conditional DR boundary.
-            burst = p.ezh and p.ezh.half in (2, 3)
-            p.check_scans(self.jobs if burst else self.jobs - self.merged)
         else:
             p.check_swd(self.expected)
         return reply
@@ -321,10 +317,33 @@ def cancel_block(p, jtag):
     assert p.control(1, pack("<BBBH", 2, 2, 0, 8180))[:2] == bytes([2, 0])
 
 
+def recovery_reports(p):
+    # Fail the second access in a homogeneous bank. A v2 request must
+    # preserve the completed prefix even when the first SELECT was cached.
+    for flags, version in ((0, 0), (0x80, 1), (0xc0, 2)):
+        w = Wire(p)
+        w.select()
+        w.reg(15, 0x24770011)
+        w.reg(6, 0)
+        w.reg(6, 0)
+        w.swd(7, 0, ack=4)
+        body = pack("<IBBH", HZ, 3, flags, 2)
+        for offset in (0xdfc, 0xdf4):
+            body += pack("<BBB3xQI", 8, 16, 1, BASE + offset, 0)
+        expected = pack("<HHBBHIQ", 1, 1, 4, int(bool(version)), 0, 1, 0x24770011)
+        if version:
+            expected += bytes([version, 6, 7, 4, 255, 8, 255, 0, 255, 0, 0, 0])
+        reply = w.send(11, body, 8)
+        assert reply == expected, (reply.hex(), expected.hex())
+    print("PASS  APv2 legacy/v1/v2 fault receipt after cached bank read")
+
+
 def check_apv2(p):
     caps = p.control(10, tunnel=3)
     assert caps[:4] == bytes([1, 16, 0, 0])
     assert p.control(10, b"\x02", 3) == bytes([2, 16, 31, 0])+caps[4:]
+    assert int.from_bytes(caps[4:6], "little") & 0x420 == 0x420
+    recovery_reports(p)
     reject_invalid(p)
     selection(p, False)
     overrun_mode(p)

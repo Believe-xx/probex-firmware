@@ -7,9 +7,7 @@
 
 #include "probex_features.h"
 #include "probex_protocol.h"
-#if PROBEX_PA6_FAST_GPIO
 #include "probex_pal.h"
-#endif
 
 /* Acknowledge codes in the shared ARM register reply format. */
 typedef enum {
@@ -45,8 +43,8 @@ probex_status_t arm_jtag_apv2_window(uint32_t address, unsigned words, const uin
 #endif
 probex_status_t arm_jtag_sample_begin(uint8_t ap, uint32_t address);
 bool arm_jtag_sample_bypass(void);
-#ifdef PROBEX_PA6_REGION_LIMIT
-probex_status_t arm_jtag_read_regions(uint8_t ap, const pa6_region_t *runs, unsigned count, uint8_t *data);
+#ifdef PROBEX_ARM_REGION_LIMIT
+probex_status_t arm_jtag_read_regions(uint8_t ap, const probex_arm_region_t *runs, unsigned count, uint8_t *data);
 #endif
 probex_status_t arm_jtag_timer_begin(uint8_t ap, uint32_t address, bool banked);
 /** Read a core word after selecting the banked debug window.

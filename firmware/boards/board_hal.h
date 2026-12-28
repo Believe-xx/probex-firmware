@@ -166,6 +166,10 @@ typedef struct probex_board_info {
     bool paced_word_stream_short;
     const probex_paced_stream_t *paced_stream; /**< NULL when timed streaming is unavailable. */
     void (*finish_swd_memory)(void); /**< Optional release after a successful drained MEM-AP batch. */
+    const char *usb_product; /**< Detected USB product name, NULL uses the build default. */
+    const char *usb_serial_prefix; /**< NULL uses the build default. */
+    uint8_t profile_id; /**< Detected profile, zero uses the build default. */
+    bool log_uart_supported; /**< Independent receive-only CDC. */
     uint32_t (*hardware_version)(void); /**< Optional 0x00MMmmpp version, zero if unknown. */
     uint8_t (*get_status_led_brightness)(void); /**< Optional brightness in percent. */
     void (*set_status_led_brightness)(uint8_t percent); /**< Optional brightness, 0–100 percent. */
@@ -474,7 +478,7 @@ void probex_swd_stop(void);
  */
 bool probex_swd_sequence(unsigned bits, bool drive, uint64_t tx, uint64_t *rx);
 #ifdef PROBEX_SWD_WINDOW_30
-bool probex_swd_window_word(uint8_t request, uint32_t *data);
+bool probex_swd_window_word(uint8_t request, uint32_t *data, bool *wait);
 #endif
 #ifdef PROBEX_ARM_FAST_IR
 bool probex_arm_jtag_fast_ir_available(void);
@@ -485,9 +489,10 @@ bool probex_arm_jtag_fast_ir(unsigned bits);
  * @param[in] request SWD APnDP, RnW and A[3:2] request bits in the low nibble.
  * @param[in,out] data Payload to write, or destination for the received 32-bit word.
  * @param[out] ack Wire acknowledgement. Interpret it separately from the function result.
+ * @param[out] retries Optional WAIT retry count, UINT8_MAX when unavailable.
  * @return true when the exchange path completed and returned a wire result.
  */
-bool probex_swd_exchange(uint8_t request, uint32_t *data, uint8_t *ack);
+bool probex_swd_exchange(uint8_t request, uint32_t *data, uint8_t *ack, uint8_t *retries);
 /** Open, optionally select SWD, exchange one request, and release the link.
  * @param[in] hz SWCLK in Hz.
  * @param[in] select_swd Whether to issue the wire selection sequence before the request.
@@ -501,9 +506,10 @@ bool probex_swd_transfer(uint32_t hz, bool select_swd, uint8_t request, uint32_t
  * @param[in] words Number of consecutive 32-bit transfers.
  * @param[in] write_data Little-endian write data or NULL. Four-byte aligned unless arm_mem_burst_all_rates is set.
  * @param[out] read_data Buffer of at least four bytes per word for a read. Unused for a write.
+ * @param[out] wait Set only for a confirmed WAIT after all retries. Opaque failures leave it false.
  * @return true when the burst completes. A failed write can leave a partial transfer.
  */
-bool probex_swd_mem_ap_burst(unsigned words, const uint8_t *write_data, uint8_t *read_data);
+bool probex_swd_mem_ap_burst(unsigned words, const uint8_t *write_data, uint8_t *read_data, bool *wait);
 /** Optional board fast path for an Arm RTT read window or an all-rate MEM-AP window.
  * The board implementation owns AP_TAR setup and the final RDBUFF drain.
  * @param[in] address Four-byte-aligned target address of the first word.

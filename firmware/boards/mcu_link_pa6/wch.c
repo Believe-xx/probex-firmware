@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-/* PA6 J6. U4 DIR lives on P0_28, outside the EZH byte. Both builds run
- * the WCH wire loops on CPU1 from SRAM with the pads in GPIO mode. */
+/* CPU1 drives U4 DIR on P0_28 and runs the WCH loops from SRAM. */
 #include "board_hal.h"
 #include "board_pins.h"
 #include "fsl_iocon.h"
@@ -19,11 +18,7 @@
 enum mode { NONE, SDI, RVSWD };
 static volatile enum mode owner;
 static unsigned tick, sdi_reset_ticks;
-#if PROBEX_PA6_EZH_BURST || PROBEX_PA6_FAST_GPIO
 static unsigned turn_ticks;
-#else
-#define turn_ticks 10U
-#endif
 static bool narrow;
 static probex_usb_reset_guard_t guard;
 
@@ -68,9 +63,7 @@ static probex_status_t acquire(enum mode mode, uint32_t hz)
     probex_board_debug_pins_release();
     guard = probex_usb_bind_reset_guard();
     owner = mode;
-#if PROBEX_PA6_EZH_BURST || PROBEX_PA6_FAST_GPIO
     turn_ticks = probex_pal_cycles_hz() / 10000000U;
-#endif
     /* SDI uses 2T units. Round up 37.5 ticks at 150 MHz / 8 MHz. */
     uint32_t clock = probex_pal_cycles_hz();
     tick = mode == SDI ? (2U * clock + hz - 1U) / hz : clock / (2U * hz);

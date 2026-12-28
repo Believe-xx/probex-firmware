@@ -2,7 +2,7 @@
 /* CherryUSB device controller for the LPC55S69 USB1 IP3511 HS block.
  * The HS descriptor format and dedicated SRAM also apply at full speed. */
 #include "scan_profile.h"
-#if PROBEX_PA6_USB_FAST
+#ifdef PA6_FAST_USB_APP
 #include "probex_pal.h"
 #endif
 #include "fsl_device_registers.h"
@@ -10,10 +10,6 @@
 #include "usbd_core.h"
 #include <string.h>
 
-#if PROBEX_PA6_EZH_PROFILE
-volatile pa6_path_t pa6_path;
-static bool first_out = true;
-#endif
 enum { EP_COUNT = 2 * CONFIG_USBDEV_EP_NUM, PACKET = 512 };
 #define EP_ACTIVE     (1U << 31)
 #define EP_DISABLED   (1U << 30)
@@ -31,51 +27,13 @@ static volatile uint32_t list[EP_COUNT][2] __attribute__((section("m_usb_bdt"), 
 static volatile uint32_t setup[2] __attribute__((section("m_usb_global"), aligned(64)));
 static volatile uint32_t packet[EP_COUNT][PACKET / 4] __attribute__((section("m_usb_global"), aligned(64)));
 
-#if PROBEX_PA6_USB_FAST
+#ifdef PA6_FAST_USB_APP
 /* Bank 0 still owns the descriptor. Alternate its backing storage so
  * that the next HS packet can arrive during the previous CPU copy. */
 static volatile uint32_t rx_alt[128] __attribute__((section("m_usb_global"), aligned(64)));
 static bool alternate, primed;
-#if PROBEX_PA6_FAST_GPIO
 /* CPU0 owns the single IN descriptor and copies the complete frame. */
 static volatile uint32_t gpio_in[2048] __attribute__((section("m_usb_global"), aligned(64)));
-#else
-static volatile uint32_t tx_bulk[2][1040] __attribute__((section("m_usb_global"), aligned(64)));
-static struct {
-    uint8_t *frame;
-    unsigned copied;
-} stage[2];
-static unsigned building;
-
-/* One USB SRAM bank per response slot. CPU1 may fill only the BUILD
- * bank. CPU0 alone owns the endpoint and publishes after validation. */
-void pa6_init_reply(unsigned bank, uint8_t *frame)
-{
-    building = bank;
-    stage[bank].frame = frame;
-    stage[bank].copied = 12;
-}
-
-bool pa6_is_reply(const uint8_t *out)
-{
-    return stage[building].frame && out == stage[building].frame + 10;
-}
-
-__attribute__((section(".ramfunc.pa6")))
-void pa6_stage_reply(const uint8_t *out, unsigned bytes)
-{
-    unsigned bank = building;
-    unsigned end = (bytes + 10) & ~3U;
-    if (end > sizeof(tx_bulk[bank])) return;
-    /* Header, count and first two TDO bytes are copied by CPU0. */
-    for (unsigned k = stage[bank].copied; k < end; k += 4) {
-        uint32_t word;
-        __builtin_memcpy(&word, out + (k - 10), 4);
-        tx_bulk[bank][k/4] = word;
-    }
-    stage[bank].copied = end;
-}
-#endif
 #endif
 
 struct transfer {
@@ -103,7 +61,7 @@ static void chirp_threshold(bool detecting)
 static void reset_controller(void)
 {
     USBHSD->INTEN = USBHSD_INTSTAT_DEV_INT_MASK;
-#if PROBEX_PA6_USB_FAST
+#ifdef PA6_FAST_USB_APP
     alternate = primed = false;
 #endif
     USBHSD->EPBUFCFG = 0;
@@ -213,13 +171,13 @@ int usbd_ep_open(uint8_t busid, const struct usb_endpoint_descriptor *desc)
 
 /* USB1 and CPU1 share flash. Keep packet copies short during HS bursts.
  * Leave the separately linked UF2 loader unchanged. */
-#if PROBEX_PA6_USB_FAST
+#ifdef PA6_FAST_USB_APP
 #define PA6_PACKET_CODE __attribute__((section(".ramfunc.pa6"), noinline))
 #else
 #define PA6_PACKET_CODE
 #endif
 
-#if PROBEX_PA6_USB_FAST
+#ifdef PA6_FAST_USB_APP
 static inline __attribute__((always_inline)) unsigned copy_groups(volatile void *dst,
     const volatile void *source, unsigned bytes)
 {
@@ -247,35 +205,14 @@ static inline __attribute__((always_inline)) unsigned copy_groups(volatile void 
 static PA6_PACKET_CODE void arm(unsigned i)
 {
     struct transfer *t = &ep[i];
-#if PROBEX_PA6_EZH_PROFILE
-    if (i == 3 && !t->done) {
-        PATH_MARK(in_start);
-        first_out = true;
-    }
-#endif
     t->armed = MIN(t->length - t->done, t->mps);
-#if PROBEX_PA6_USB_FAST
+#ifdef PA6_FAST_USB_APP
     volatile uint32_t *PA6_TX_BUFFER = packet[i];
     if (i == 4 && alternate) PA6_TX_BUFFER = rx_alt;
-#if PROBEX_PA6_FAST_GPIO
     if (i == 3 && t->mps == PACKET && !t->done && t->length > PACKET && t->length <= sizeof(gpio_in)) {
         PA6_TX_BUFFER = gpio_in;
         t->armed = t->length;
     }
-#else
-    unsigned skip = 0;
-    if (i == 3 && t->mps == PACKET && !t->done && t->length <= sizeof(tx_bulk[0]) &&
-        t->length > PACKET) {
-        unsigned bank = t->src == stage[1].frame;
-        if (t->src == stage[bank].frame) {
-            PA6_TX_BUFFER = tx_bulk[bank];
-            t->armed = t->length;
-            if (t->src[0] == 2 && t->src[1] == 1 && t->src[6] == 2 && !t->src[7] &&
-                stage[bank].copied <= t->length)
-                skip = stage[bank].copied;
-        }
-    }
-#endif
 #else
 #define PA6_TX_BUFFER packet[i]
 #endif
@@ -284,19 +221,8 @@ static PA6_PACKET_CODE void arm(unsigned i)
         /* Keep the length constant on the full-word path. A variable
          * length can call a byte copy helper for every word in USB IRQ. */
         unsigned n = 0;
-#if PROBEX_PA6_EZH_30
-        if (skip) {
-            for (unsigned k = 0; k < 3; ++k) {
-                uint32_t word;
-                __builtin_memcpy(&word, p + k*4, 4);
-                PA6_TX_BUFFER[k] = word;
-            }
-            n = skip;
-        }
-#elif PROBEX_PA6_FAST_GPIO
+#ifdef PA6_FAST_USB_APP
         n = copy_groups(PA6_TX_BUFFER, p, t->armed);
-#endif
-#if PROBEX_PA6_USB_FAST
 #pragma GCC unroll 4
 #endif
         for (; n + 4 <= t->armed; n += 4) {
@@ -327,7 +253,7 @@ static PA6_PACKET_CODE int start(uint8_t addr, const uint8_t *src, uint8_t *dst,
     ep[i].length = length;
     ep[i].done = 0;
     ep[i].busy = true;
-#if PROBEX_PA6_USB_FAST
+#ifdef PA6_FAST_USB_APP
     if (i == 4 && primed) {
         ep[i].armed = PACKET;
         primed = false;
@@ -403,11 +329,11 @@ static PA6_PACKET_CODE void complete(uint8_t busid, unsigned i)
         return;
     }
     unsigned bytes = t->armed - left;
-#if PROBEX_PA6_USB_FAST
+#ifdef PA6_FAST_USB_APP
     if (i == 4 && t->mps == PACKET && t->length == PACKET && bytes) {
         const volatile uint32_t *source = alternate ? rx_alt : packet[i];
         uint8_t *dst = t->dst;
-        if (pa6_can_prime()) {
+        if (probex_usb_can_prime()) {
             alternate = !alternate;
             __DMB();
             list[i][0] = EP_ACTIVE | EP_BYTES(PACKET) | offset(alternate ? rx_alt : packet[i]);
@@ -430,13 +356,13 @@ static PA6_PACKET_CODE void complete(uint8_t busid, unsigned i)
     }
 #endif
     if (!(i & 1U)) {
-#if PROBEX_PA6_USB_FAST
+#ifdef PA6_FAST_USB_APP
         const volatile uint32_t *PA6_RX_BUFFER = (i == 4 && alternate) ? rx_alt : packet[i];
 #else
 #define PA6_RX_BUFFER packet[i]
 #endif
         unsigned n = 0;
-#if PROBEX_PA6_USB_FAST
+#ifdef PA6_FAST_USB_APP
 #pragma GCC unroll 4
 #endif
         for (; n + 4 <= bytes; n += 4) {
@@ -538,27 +464,11 @@ PA6_PACKET_CODE void USBD_IRQHandler(uint8_t busid)
     }
     for (unsigned i = 0; i < EP_COUNT; ++i)
         if (pending & (1U << i)) {
-#if PROBEX_PA6_EZH_PROFILE
-            uint32_t now = probex_pal_cycles32_now();
-            if (i == 4) {
-                if (first_out) pa6_path.out_first = now;
-                first_out = false;
-                pa6_path.out_last = now;
-                ++pa6_path.out_count;
-            } else if (i == 3) {
-                pa6_path.in_last = now;
-                ++pa6_path.in_count;
-            }
-#endif
             complete(busid, i);
-#if PROBEX_PA6_USB_FAST
+#ifdef PA6_FAST_USB_APP
             pending &= ~(1U << i);
 #endif
-#if PROBEX_PA6_EZH_PROFILE
-            if (i == 4) pa6_path.out_service += probex_pal_cycles32_now() - now;
-            if (i == 3) pa6_path.in_service += probex_pal_cycles32_now() - now;
-#endif
-#if PROBEX_PA6_USB_FAST
+#ifdef PA6_FAST_USB_APP
             if (!pending) break;
 #endif
         }

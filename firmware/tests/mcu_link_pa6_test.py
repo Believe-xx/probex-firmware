@@ -138,7 +138,6 @@ class Probe:
             self.rates = (100000, 200000, 500000) + tuple(m*1000000 for m in
                 (1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 15, 18, 20, 25, 30))
         if self.gpio_fast:
-            assert "pa6_ezh_image" not in s
             assert 0x04000000 == s["__fast_begin"] < s["__fast_end"] <= 0x04008000
             assert s["__HeapLimit"] <= s["cpu1_stack"] == 0x20024000
             assert s["cpu1_stack"] + 16384 <= s["__StackLimit"] == 0x2002d800
@@ -152,10 +151,6 @@ class Probe:
             worker.hook_add(UC_HOOK_CODE, drw_step, begin=s["rate_slot"], end=s["rate_slot"] + RATE_SLOT - 1)
             worker.hook_add(UC_HOOK_CODE, drw_step, begin=s["pa6_drw_read"], end=s["pa6_drw_end"]-1)
             worker.hook_add(UC_HOOK_MEM_READ, self.read, begin=GPIO+2, end=GPIO+3)
-        self.ezh = None
-        if "pa6_ezh_image" in s:
-            from pa6_ezh import Ezh
-            self.ezh = Ezh(self)
         assert self.word(origin) == s["__StackTop"] and self.word(origin + 4) == s["Reset_Handler"] | 1
         assert self.word(origin + 63 * 4) == s["USB1_IRQHandler"] | 1
         assert self.word(origin + 17 * 4) == s["DMA0_IRQHandler"] | 1
@@ -372,8 +367,6 @@ class Probe:
 
     def read(self, cpu, access, addr, size, value, user):
         if addr == TIMER:
-            if self.ezh and cpu is self.worker:
-                self.ezh.run()
             if self.stall_timer and cpu is self.worker:
                 self.put(TIMER, 0)
                 return
@@ -406,9 +399,6 @@ class Probe:
 
     def write(self, cpu, access, addr, size, value, user):
         off = addr - GPIO
-        if self.ezh and self.ezh.mux:
-            assert off != 0x2180 and off not in (0, 1, 2, 3)
-            assert off not in (0x2380, 0x2400) or not value & 15
         if self.booted and cpu is self.cpu:
             assert off in (0x2380, 0x2400) and value == 1 << 5, "CPU0 may only drive the LED"
         old, old_dir = self.latch, self.dir
@@ -467,8 +457,6 @@ class Probe:
             else:
                 self.put(sp + 4 * (i - 4), v)
         if interrupt_at:
-            if self.ezh and not callable(interrupt_at):
-                self.ezh.pause = interrupt_at
             def stop_on_clock(cpu, *_):
                 stop = interrupt_at() if callable(interrupt_at) else len(self.trace) == interrupt_at and self.latch & 1
                 if stop:
@@ -482,8 +470,6 @@ class Probe:
         core.emu_start(self.sym[name] | 1, EXIT, count=budget)
         if interrupt_at:
             core.hook_del(hook)
-            if self.ezh:
-                self.ezh.pause = None
             pc = core.reg_read(UC_ARM_REG_PC)
             assert pc != EXIT and not core.reg_read(UC_ARM_REG_PRIMASK)
             assert core is self.worker
@@ -531,16 +517,6 @@ class Probe:
         # Optional baseline takes a previously packaged dual-core r3 image.
         def report(mode, expected, gpi=None):
             counts = len(self.trace), self.pin_reads
-            if self.ezh:
-                scans = 33 if mode.startswith("SWD") else 2 if mode.startswith("JTAG") else 16
-                assert self.ezh.scans == scans, (mode, self.ezh.scans)
-                self.ezh.scans = 0
-                assert counts == (expected[0], 33 if mode.startswith("SWD") else 0), (mode, counts)
-                assert self.ezh.reads == (expected[1] if gpi is None else gpi), (mode, self.ezh.reads)
-                print(f"COUNT EZH {mode}: {counts[0]} clocks, {counts[1]} CPU PIN reads, "
-                      f"{self.ezh.reads} EZH GPI reads, {scans} scans")
-                self.ezh.reads = 0
-                return
             if not baseline:
                 assert counts == expected, (mode, counts)
             print(f"COUNT {'r3' if baseline else 'current'} {mode}: {counts[0]} clocks, {counts[1]} GPIO PIN reads")
@@ -550,11 +526,10 @@ class Probe:
             mode = "write" if write else "read"
             self.trace = []
             self.pin_reads = 0
-            if self.ezh: self.ezh.scans = 0
             self.samples = ([0]*9 + [4] + [0]*((54 if baseline else 47)-10))*16
             self.cpu.mem_write(BUF, bytes(64))
             src, dst = (BUF, 0) if write else (0, BUF)
-            assert self.call("probex_swd_mem_ap_burst", 16, src, dst)
+            assert self.call("probex_swd_mem_ap_burst", 16, src, dst, BUF + 128)
             report("SWD DRW x16 " + mode, (752, 81 if write else 609), 80 if write else 592)
             assert self.call("probex_wire_arm_jtag_start", 1000000)
             self.dr_script(35, 0, [2]*16)
@@ -563,48 +538,14 @@ class Probe:
             report("JTAG-DP DRW x16 " + mode, (640, 48 if write else 528))
         assert self.call("probex_board_debug_pins_acquire", 1000000)
         self.dr_script(41, 0, [0]*16)
-        if self.ezh: self.ezh.scans = 0
         self.pin_reads = 0
         for _ in range(16):
             assert self.call("scan_dmi_status", 2, 0xf0, 0) == 4
         report("DMI status x16", (736, 32))
 
-    def scan_counts(self, previous=False):
-        if not self.ezh:
-            return
-        def check(label, old, new):
-            counts = len(self.trace), self.ezh.scans
-            assert counts == (old if previous else new), (label, counts)
-            print(f"COUNT {'r5' if previous else 'packed' if self.ezh.packed else 'r11'} EZH {label}: {counts[0]} clocks, {counts[1]} scans")
-        self.cpu.mem_write(BUF, bytes(64))
-        assert self.call("probex_swd_start", 1000000)
-        self.ezh.scans = 0
-        self.trace = []
-        self.samples = ([0]*9 + [4] + [0]*37)*16
-        assert self.call("probex_swd_mem_ap_burst", 16, 0, BUF)
-        check("SWD read x16", (752, 64), (752, 33))
-        assert self.call("probex_wire_arm_jtag_start", 1000000)
-        self.dr_script(35, 0, [2]*16)
-        assert self.call("probex_wire_arm_jtag_mem_batch", 0, 16, 0, BUF, 0, BUF+80) == 16
-        check("JTAG-DP read x16", (640, 16), (640, 2))
-        self.bind_dtm()
-        assert self.call("debug_transport_dmi_stream_bind", BUF+128) == 0
-        self.dr_script(41, 2, [0]*16)
-        assert self.call("probex_wire_jtag_sba_burst", BUF, 0, 16, 0xf0, 2, BUF+128, 0, 0) == 16
-        check("SBA write x16", (768, 16), (768, 2))
-        self.call("riscv_dtm_set_idle_override", 16)
-        for group in (1, 4):
-            self.dr_script(41, 15, [0]*49)
-            name = "riscv_dtm_dmi_stream_write" + ("32_polled" if group == 1 else "_data4_polled")
-            tail = [0] if group == 1 else [1, 0, 0]
-            assert self.call(name, 4, BUF, 16//group, 0x16, 4096, 0x700, 2, *tail) == 0
-            if group == 1:
-                check("DATA0 autoexec write x16", (2989, 49), (2928, 16))
-            else:
-                check("DATA3 autoexec write x16", (1525, 25), (1464, 4))
 
     def field_boundaries(self, hz=1000000):
-        # Test protocol edges independently of the EZH job layout. Values
+        # Test protocol edges independently of the worker layout. Values
         # alternate with the bit index so a one-clock slip is visible.
         src, dst = BUF + 1, BUF + 601
         assert self.call("probex_swd_start", hz)
@@ -623,7 +564,7 @@ class Probe:
             ack = 2 if request & 16 else 7
             self.trace, self.samples = [], [0]*9 + [v << 2 for v in bits(ack, 3)]
             self.put(BUF, 0x80000000)
-            assert self.call("probex_swd_exchange", request, BUF, BUF+4)
+            assert self.call("probex_swd_exchange", request, BUF, BUF+4, 0)
             assert self.cpu.mem_read(BUF+4, 1)[0] == ack
             assert len(self.trace) == (54 if request & 16 else 46)
             assert self.word(BUF) == 0x80000000
@@ -639,7 +580,6 @@ class Probe:
         for raw in (True, False):
             sizes = (*range(1, 34), 127, 128, 129, 255, 256, 257, 513, 639, 640, 641, 1279, 1280, 1281)
             for n in sizes:
-                if self.ezh: self.ezh.scans = 0
                 tx = bytes((i*13+57) & 255 for i in range((n*(1+raw)+7)//8))
                 self.cpu.mem_write(src, tx)
                 count = (n+7)//8
@@ -653,14 +593,8 @@ class Probe:
                     assert self.call("probex_board_jtag_sequence", src, dst, n, 1, hz)
                     expected = [2 | ((tx[i//8] >> (i%8)) & 1) for i in range(n)]
                 assert [v for v, _ in self.trace] == expected and not self.latch & 1
-                if self.ezh:
-                    limit = (4096 if "stream_code" in self.sym else 64) if hz == 50000000 else 640 if raw else 1280
-                    if hz == 30000000: limit = 32768
-                    self.check_scans((n+limit-1)//limit)
                 packed = sum(bit << i for i, bit in enumerate(rx)).to_bytes(count, "little")
                 assert self.cpu.mem_read(dst-1, count+2) == b"!" + packed + b"!"
-        if self.ezh and hz != self.burst_hz:
-            assert self.ezh.loop_lengths == set(range(1, 33))
         for idle in (30, 31, 32, 33, 287):
             self.dr_script(41, idle, [0x1faad123456])
             assert self.call("probex_board_jtag_scan_dr_41_idle", src, dst, idle, 50, hz)
@@ -668,61 +602,6 @@ class Probe:
             assert int.from_bytes(self.cpu.mem_read(dst, 6), "little") == 0x1faad123456
         print("PASS  1-64 bit SWD, ORUN/invalid ACK, SWJ pins, 1-1281 bit JTAG tails and long DMI idle")
 
-    def ezh_failures(self):
-        if not self.ezh:
-            return
-        from pa6_ezh import SRAMX
-        e = self.ezh
-        def parked():
-            assert not e.active and not e.mux and e.starts == e.stops
-            assert not self.dir & (7 | 1 << 19) and not self.latch & (1 | 1 << 28 | 1 << 13)
-            assert all(not self.word(IOCON + 4*i) & 15 for i in range(4))
-            assert self.word(GPIO + 0x2080) == 0xffffffff
-        first = self.word(SRAMX)
-        self.put(SRAMX, first ^ 1)
-        assert not self.call("probex_swd_start", 1000000)
-        assert not e.starts
-        parked()
-        self.put(SRAMX, first)
-        e.stall = True
-        assert not self.call("probex_swd_start", 1000000)
-        parked()
-        e.stall = False
-        if e.packed:
-            for slots in (0, 1):
-                e.branch_slots = slots
-                assert not self.call("probex_swd_start", 1000000)
-                assert not e.connections
-                parked()
-            e.branch_slots = 2
-            print("PASS  missing scheduled branch slots rejected before pinmux")
-        for offset in (20, 24, 28):
-            e.corrupt = e.base + offset
-            assert not self.call("probex_swd_start", 1000000)
-            assert not e.connections
-            parked()
-        e.corrupt = None
-        assert self.call("probex_swd_start", 1000000)
-        for _ in range(3):
-            e.run(idle=True)
-            assert not self.trace and e.mux == 15 and self.dir & 15 == 1
-        print("PASS  EZH GPO/GPD and tight loop count faults before pinmux, idle heartbeat and poll")
-        assert self.call("probex_board_target_reset", 1, BUF)
-        self.swd_script([(13, 0x70), (13, 0x80)])
-        self.cpu.mem_write(BUF, struct.pack("<II", 0x70, 0x80))
-        e.pause = 24
-        assert not self.call("probex_swd_mem_ap_burst", 2, BUF, 0)
-        parked()
-        e.pause = None
-        assert not self.call("probex_swd_mem_ap_burst", 2, BUF, 0)
-        assert len(self.trace) == 24
-        assert self.call("probex_board_debug_pins_acquire", 500000)
-        self.trace = []
-        assert self.call("probex_board_jtag_repeat", 1, 0, 65, 100, 500000)
-        assert self.trace == [(2, True)]*65
-        self.call("probex_board_debug_pins_release")
-        parked()
-        print("PASS  EZH SRAMX corruption, boot timeout, stalled write, CLK demux first, release nRESET, no replay, restart")
 
     def rv_batch_test(self):
         self.speed = 2
@@ -936,7 +815,7 @@ class Probe:
         print("PASS  JTAG timed DRW, RTI, posted data, WAIT, bad ACK and mid-scan USB reset")
 
     def chained_drw_test(self):
-        if not self.ezh and not (self.gpio_fast and self.burst):
+        if not (self.gpio_fast and self.burst):
             return
         assert self.call("probex_swd_start", self.rates[-1])
         values = [0x01234567, 0xffffffff, 0x80000000, 0x12345670, 0, 1, 0x55aa55aa, 0x155aa5a5]
@@ -955,7 +834,7 @@ class Probe:
                              "exhausted": [(req, 0, 2)]*8,
                              "parity": [(req, values[index], 1, True)]}
                     expected = self.swd_script(packets[:index] + cases[error])
-                    ok = self.call("probex_swd_mem_ap_burst", 8, src, dst)
+                    ok = self.call("probex_swd_mem_ap_burst", 8, src, dst, BUF + 128)
                     assert bool(ok) == (error == "wait")
                     self.check_swd(expected)
                     if not write:
@@ -966,8 +845,8 @@ class Probe:
         self.speed = 2
         self.swd_script([(13, v) for v in values])
         self.cpu.mem_write(BUF+1, raw)
-        assert not self.call("probex_swd_mem_ap_burst", 8, BUF+1, 0, interrupt_at=51)
-        assert len(self.trace) == 51 and (not self.ezh or not self.ezh.mux) and not self.dir & 7
+        assert not self.call("probex_swd_mem_ap_burst", 8, BUF+1, 0, BUF + 128, interrupt_at=51)
+        assert len(self.trace) == 51 and not self.dir & 7
         print("PASS  USB reset four clocks into chained header, no subsequent data")
 
     def swd_batch_test(self):
@@ -1023,12 +902,12 @@ class Probe:
             # Retry only the WAITed packet. Never replay an accepted DRW.
             self.cpu.mem_write(data, raw)
             expected = self.swd_script([(13, values[0]), (13, 0, 2), (13, values[1]), (13, 0, 4)])
-            assert not self.call("probex_swd_mem_ap_burst", 4, data, 0)
+            assert not self.call("probex_swd_mem_ap_burst", 4, data, 0, BUF + 128)
             self.check_swd(expected)
             # The first bad word cannot leak into the caller's data buffer.
             self.cpu.mem_write(data, b"!" * 16)
             expected = self.swd_script([(15, values[0]), (15, values[1], 1, True)])
-            assert not self.call("probex_swd_mem_ap_burst", 4, 0, data)
+            assert not self.call("probex_swd_mem_ap_burst", 4, 0, data, BUF + 128)
             self.check_swd(expected)
             assert self.cpu.mem_read(data, 16) == raw[:4] + b"!" * 12
             expected = self.swd_script([(5, 0x10004), (3, 0x55), (14, values[0]), (6, 0)])
@@ -1059,14 +938,13 @@ class Probe:
         # Interrupted during the second word: no later word may begin.
         self.speed = 2
         self.swd_script([(13, v) for v in values[:3]])
-        assert not self.call("probex_swd_mem_ap_burst", 3, data, 0, interrupt_at=47+24)
+        assert not self.call("probex_swd_mem_ap_burst", 3, data, 0, BUF + 128, interrupt_at=47+24)
         assert len(self.trace) == 71 and not self.dir & 7
         print("PASS  256-word SWD read/write windows, no speculative access, mid-write USB reset")
         print("PASS  all SWD rates, unaligned data, posted AP, TAR splits, WAIT/FAULT, parity, BD1/BD0 and sticky status")
 
     def dr_script(self, width, idle, responses):
         self.trace, self.samples = [], []
-        if self.ezh: self.ezh.scans = 0
         for i, response in enumerate(responses):
             gap = idle[i] if isinstance(idle, list) else idle
             self.samples += [0]*3 + [b << 3 for b in bits(response, width)] + [0]*(2 + gap)
@@ -1145,9 +1023,6 @@ class Probe:
             assert burst(True) == (0, 4) and not self.trace
         print("PASS  all JTAG rates, fast IR, 35/36-bit DRW, ACK/WAIT, 41-bit SBA read/write, busy, multi-region samples and revoked generation")
 
-    def check_scans(self, count):
-        if self.ezh:
-            assert self.ezh.scans == count, (self.ezh.scans, count)
 
     def checked_burst_test(self):
         self.speed = 2
@@ -1165,7 +1040,6 @@ class Probe:
                     assert got == stop and self.cpu.mem_read(ack, 1)[0] == (2 if stop == 17 else 1)
                     tx = [(v << 3) | 6 if write else 7 for v in values[:stop+1]]
                     self.check_dr(width, 30, tx)
-                    self.check_scans(2*len(tx) if self.burst else (len(tx)+7)//8)
                     if not write:
                         expected = raw[4:stop*4]
                         assert self.cpu.mem_read(data, 68) == expected.ljust(68, b"!")
@@ -1180,11 +1054,8 @@ class Probe:
                 assert (got, self.worker.reg_read(UC_ARM_REG_R1)) == (stop, status)
                 tx = [(0x3c << 34) | ((v << 2) | 2 if write else 1) for v in values[:min(stop+1, 16)]]
                 self.check_dr(41, 2, tx)
-                self.check_scans(len(tx) if self.burst else (len(tx)+7)//8)
                 if not write:
                     assert self.cpu.mem_read(data, 68) == raw[:stop*4].ljust(68, b"!")
-        if self.ezh and not self.burst:
-            print("COUNT EZH SBA x16 at idle=2: 768 clocks, 2 scans per direction")
         # An external generation gets a fresh check before every frame.
         self.put(ack, 13)
         self.dr_script(41, 0, [0]*8)
@@ -1242,7 +1113,6 @@ class Probe:
                     got = self.call(fn, *args)
                     assert got == result, (fn, got, result)
                     self.check_dr(41, idle, tx)
-                    self.check_scans(len(tx) if self.burst else 2+busy)
                     assert self.word(polls) == 9+busy
                     if not write:
                         expected = raw[:group*4] if result else raw
@@ -1269,8 +1139,6 @@ class Probe:
             assert self.word(BUF+96) == 8 and self.word(polls) == 3
             assert self.cpu.mem_read(data, 32) == struct.pack("<8I", *words)
         print("PASS  DTM DATA0/DATA3 read and write, checked groups, BUSY polls, CMDERR, timeout and each DMI failure position")
-        if self.ezh and not self.burst:
-            print("COUNT EZH Program Buffer at idle=15: DATA0 3 frames or DATA0-3 6 frames in one scan, BUSY adds one poll pair")
 
     def register_test(self):
         self.bind_dtm()
@@ -1282,12 +1150,10 @@ class Probe:
         assert self.call("rd_abstract_read_register_raw", 0x1001, 4, BUF) == 0
         assert self.word(BUF) == value and self.word(BUF+4) == 0
         self.check_dr(41, self.idle, [poll, 0, command, poll, 0, poll, 0, data, 0])
-        self.check_scans(9 if self.burst else 4)
         self.dr_script(41, self.idle, [0]*7)
         assert self.call("rd_abstract_write_register_raw", 0x1001, 4, value, 0, 0) == 0
         self.check_dr(41, self.idle, [poll, 0, (0x16 << 34) | (0x700 << 2) | 2,
                               (4 << 34) | (value << 2) | 2, command | (1 << 18), poll, 0])
-        self.check_scans(7 if self.burst else 2)
         print("PASS  RV32 abstract register write, read after BUSY, command ordering and response data")
 
     def dmi_busy_test(self):
@@ -1317,7 +1183,6 @@ class Probe:
             self.dr_script(41, self.idle, rx)
             assert self.call("riscv_dtm_dmi_job", req, n, res) == 0
             self.check_dr(41, self.idle, tx + [0])
-            self.check_scans(n+1 if self.burst else 1)
             for j in range(n):
                 assert self.word(res+8*j) == 0xff000001+j and self.cpu.mem_read(res+8*j+4, 1) == bytes(1)
         self.dr_script(41, self.idle, [0, 0, 3])
@@ -1351,11 +1216,9 @@ class Probe:
         assert self.call(read, 0x3c, data, 16, 0) == 0
         assert self.cpu.mem_read(data, 64) == raw
         self.check_dr(41, read_gaps, [(0x3c << 34) | 1]*16 + [0])
-        self.check_scans(17 if self.burst else 4)  # prime, 8, 7, drain
         self.dr_script(41, write_gaps, [0]*17)
         assert self.call(write, 0x3c, data, 16, accepted, 0) == 0 and self.word(accepted) == 16
         self.check_dr(41, write_gaps, [(0x3c << 34) | (v << 2) | 2 for v in values] + [0])
-        self.check_scans(17 if self.burst else 3)  # 8, 8, drain
         self.dr_script(41, self.idle, [0]*5+[2])
         assert self.call(write, 0x3c, data, 16, accepted, 0) != 0
         assert self.word(accepted) == 4  # first ACK is the prime, not a write
@@ -1375,7 +1238,6 @@ class Probe:
             gaps[15] = 0  # pipeline finish, NOP
             self.dr_script(41, gaps, [v << 2 for v in rx])
             assert self.call("riscv_debug_sample_memory_sba", 0x80000000, 0, width, BUF+1, 3) == 0
-            self.check_scans(len(rx) if self.burst else 13)
             previous = 0
             for i in range(3):
                 rec = self.cpu.mem_read(BUF+1+i*(8+width), 8+width)
@@ -1454,8 +1316,6 @@ class Probe:
                 assert struct.unpack(f"<{size}I", rec[8:]) == tuple(range(i*size+1, (i+1)*size+1))
             if early: assert self.cpu.mem_read(records+stride, stride) == b"!"*stride
             assert int.from_bytes(self.cpu.mem_read(due, 8), "little") == stamp + period
-            if self.burst: self.check_scans(len(tx))
-            elif size == 2: self.check_scans(9 if early else 10)
         stream = BUF + 320
         assert self.call("debug_transport_dmi_stream_bind", stream) == 0
         for width in (1, 2, 4):
@@ -1498,7 +1358,7 @@ class Probe:
             word = 0x81234567
             response = [0, 1, 0, 0] + bits(word, 32) + [word.bit_count() & 1, 0]
             self.samples = [0] * 8 + [v << 2 for v in response]
-            assert self.call("probex_swd_exchange", 2, BUF, BUF + 4)
+            assert self.call("probex_swd_exchange", 2, BUF, BUF + 4, 0)
             assert self.word(BUF) == word and self.cpu.mem_read(BUF + 4, 1) == b"\1"
             assert [x >> 1 for x, _ in self.trace[:8]] == bits(0xa5, 8)
             assert [d for _, d in self.trace] == [True]*8 + [False]*38 + [True]*8
@@ -1506,23 +1366,19 @@ class Probe:
             assert not self.latch & 1
             self.trace = []
             self.samples[44] ^= 4
-            assert not self.call("probex_swd_exchange", 2, BUF, BUF + 4)
+            assert not self.call("probex_swd_exchange", 2, BUF, BUF + 4, 0)
             # WAIT before a successful write. No write data may be sent on WAIT.
             self.trace = []
             self.samples = [0]*8 + [0, 0, 4, 0, 0] + [0]*16 + [0, 4, 0, 0, 0]
-            assert self.call("probex_swd_exchange", 0xd, BUF, BUF + 4)
+            assert self.call("probex_swd_exchange", 0xd, BUF, BUF + 4, 0)
             assert [x >> 1 for x, _ in self.trace[34:]] == bits(word, 32) + [word.bit_count() & 1] + [0]*8
             # FAULT terminates immediately, persistent WAIT stops after eight attempts.
             for ack, attempts in ((4, 1), (2, 8)):
                 self.trace = []
                 self.samples = ([0]*9 + [v << 2 for v in bits(ack, 3)] + [0]*9) * attempts
-                assert self.call("probex_swd_exchange", 2, BUF, BUF + 4)
+                assert self.call("probex_swd_exchange", 2, BUF, BUF + 4, 0)
                 assert self.cpu.mem_read(BUF + 4, 1) == bytes([ack])
                 assert len(self.trace) == 21 * attempts and self.word(BUF) == word
-        if self.ezh:
-            widths = self.ezh.minimum
-            print("PASS  EZH SWD modeled minimum low/high ticks",
-                  [(h, widths[h, 0], widths[h, 1]) for h in sorted({(self.hz//2 + hz - 1)//hz for hz in self.rates if hz != self.burst_hz})])
         self.trace = []
         assert self.call("probex_board_debug_pins_acquire", 1000000)
         tx = [3, 0, 2, 1, 1, 3, 0, 2, 3, 2, 0]
@@ -1714,29 +1570,6 @@ class Probe:
         result = self.control(2, body, tunnel=2)
         assert result == struct.pack("<H", count) + b"\x49" * 512 + b"\x09"
         assert [v for v, _ in self.trace] == [i % 4 for i in range(count)]
-        if self.burst and self.ezh and (self.ezh.stream or self.ezh.serial):
-            assert self.ezh.bursts[-1] == 4101
-            # Fill the entire negotiated 8180-byte payload, including
-            # command header. The last four TDO bits must be zero padded.
-            count = (8180 - 3)*4
-            self.trace = []
-            self.samples = [8 if i % 8 in (0, 3, 6) else 0 for i in range(count)]
-            body = struct.pack("<BH", 0, count) + b"\xe4"*(count//4)
-            assert self.control(2, body, tunnel=2) == struct.pack("<H", count) + b"\x49"*(count//8) + b"\x09"
-            assert [v for v, _ in self.trace] == [i % 4 for i in range(count)]
-            assert self.ezh.bursts[-1] == count
-            print(f"PASS  USB speed {self.speed}, periodic 32708-clock Raw JTAG in one EZH loop")
-            # Change only the final TDI bit. All seven long prefixes must
-            # detect the mismatch rather than silently repeating the pattern.
-            self.trace = []
-            body = body[:-1] + bytes([body[-1] ^ 0x40])
-            assert self.control(2, body, tunnel=2) == struct.pack("<H", count) + b"\x49"*(count//8) + b"\x09"
-            assert [v for v, _ in self.trace] == [i % 4 for i in range(count-1)] + [2]
-            if self.ezh.serial:
-                assert self.ezh.bursts[-1] == count
-            else:
-                assert self.ezh.bursts[-8:] == [4096]*7 + [4036]
-                print(f"PASS  USB speed {self.speed}, final TDI mismatch, seven 4096-bit runs and 4036-bit tail")
         self.control(0x23)
         assert not self.dir & 7
 
@@ -2114,22 +1947,11 @@ if __name__ == "__main__":
         Probe(build, revision=1).jtag_batch_test()
         Probe(build, revision=1).usb_test(2)
         Probe(build, revision=1).usb_test(2, apv2=True)
-    elif probe.burst_hz == 30000000:
-        from pa6_ezh30 import check_30mhz
-        check_30mhz(build, Probe)
-    elif probe.experimental:
-        from pa6_ezh50 import check_50mhz
-        check_50mhz(build, Probe)
     for directory in sys.argv[2:]:
         reference = Probe(Path(directory), reference=True)
-        if reference.ezh:
-            reference.scan_counts(previous=True)
-        else:
-            reference.count_io(baseline=True)
-    Probe(build).scan_counts()
+        reference.count_io(baseline=True)
     Probe(build).count_io()
     Probe(build).field_boundaries()
-    Probe(build).ezh_failures()
     Probe(build).chained_drw_test()
     Probe(build).swd_batch_test()
     Probe(build).jtag_batch_test()

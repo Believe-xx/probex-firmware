@@ -17,7 +17,7 @@ class TimedGPIO(Probe):
     def __init__(self, build):
         self.timed = False
         super().__init__(build)
-        assert not self.ezh
+        assert self.gpio_fast
         self.worker.hook_add(UC_HOOK_CODE, self.instruction)
 
     def instruction(self, *_):
@@ -70,7 +70,7 @@ class TimedGPIO(Probe):
         if swd:
             data = 0x93aa55c3
             self.samples = [0]*9 + [4, 0, 0] + [v << 2 for v in bits(data, 32)] + [data.bit_count() % 2 << 2, 0]
-            assert self.call("probex_swd_exchange", 2, BUF, BUF + 4)
+            assert self.call("probex_swd_exchange", 2, BUF, BUF + 4, 0)
             assert self.word(BUF) == data and self.word(BUF + 4) & 255 == 1
             clocks, samples = 54, 36
         else:

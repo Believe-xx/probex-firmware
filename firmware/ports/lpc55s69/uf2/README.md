@@ -26,7 +26,6 @@ python3 pa6_uf2.py verify --serial "$serial" "$image"
 - `verify` 对应用执行 HELLO、板型检查和启动器已校验的长度与 CRC32 比对。不会重启。
 - `update` 用一条命令完成回跳、发送、重启和核对。成功返回 0。脚本锁定序列号、设备名和原 USB 路径，失败时返回非零。已在 UF2 模式可直接重试。若看到 `Standalone firmware`，按上面的初装流程操作。
 - 只进入 U 盘模式时用 `python3 pa6_uf2.py enter --serial "$serial"`。将一个对应 PA6 的 UF2 拖入 `PROBEX-UF2`。这是虚拟 FAT16 盘，写入的普通文件不保存。写完并校验通过后自动重启。若未传完，重新执行 `update` 即可。未提交的镜像在断电后失效，重新上电仍可进原应用。
-- EZH 各档位为独立实验构建。50 MHz 仅是 1B 芯片上的实验档。根据 [AN14650 §5.24](https://www.nxp.com/docs/en/application-note/AN14650.pdf#page=47)，内存读延迟至少两拍，连续读同一目的寄存器会等待。固件更新测试不验证 J6 波形。[EZH 与 AN14650 对照](../EZH-AN14650.zh-CN.md) 说明了长扫描的周期条件、回退行为和离线对照数据。
 
 ## 实现与恢复边界
 
@@ -49,26 +48,19 @@ python3 pa6_uf2.py verify --serial "$serial" "$image"
 
 ## 从源码构建和测试
 
-沿用上级 README 的 SDK、CMSIS、CherryUSB 和工具链版本。为普通 GPIO、快速 GPIO 和 EZH Fast 分别建目录。在仓库根目录运行，`deps` 指向上级 README 中准备的依赖目录。
+在仓库根目录构建 Fast GPIO 版，deps 指向上级 README 中准备的依赖目录。
 
 ```sh
-for mode in gpio gpio-fast ezh-fast; do
-    dir="firmware/build/pa6-uf2-$mode"
-    ezh=OFF
-    gpio_fast=OFF
-    if [ "$mode" = gpio-fast ]; then gpio_fast=ON; fi
-    if [ "$mode" = ezh-fast ]; then ezh=ON; fi
-    cmake -S firmware -B "$dir" -G Ninja \
-        -DPROBEX_PORT=lpc55s69 -DPROBEX_PA6_UF2=ON -DPROBEX_PA6_FAST_GPIO="$gpio_fast" \
-        -DPROBEX_PA6_EZH="$ezh" -DPROBEX_PA6_EZH_FAST="$ezh" \
-        -DCMAKE_TOOLCHAIN_FILE="$PWD/firmware/ports/lpc55s69/arm-gcc.cmake" \
-        -DMCUX_SDK_DIR="$deps/mcux-sdk" -DCMSIS_DIR="$deps/CMSIS_6" \
-        -DPROBEX_CHERRYUSB_DIR="$deps/CherryUSB"
-    cmake --build "$dir"
-    python3 firmware/tests/pa6_uf2_test.py "$dir"
-    python3 firmware/tests/mcu_link_pa6_test.py "$dir"
-    python3 firmware/tests/pa6_swo_test.py "$dir"
-done
+dir=firmware/build/pa6-uf2
+cmake -S firmware -B "$dir" -G Ninja \
+    -DPROBEX_PORT=lpc55s69 -DPROBEX_PA6_UF2=ON \
+    -DCMAKE_TOOLCHAIN_FILE="$PWD/firmware/ports/lpc55s69/arm-gcc.cmake" \
+    -DMCUX_SDK_DIR="$deps/mcux-sdk" -DCMSIS_DIR="$deps/CMSIS_6" \
+    -DPROBEX_CHERRYUSB_DIR="$deps/CherryUSB"
+cmake --build "$dir"
+python3 firmware/tests/pa6_uf2_test.py "$dir"
+python3 firmware/tests/mcu_link_pa6_test.py "$dir"
+python3 firmware/tests/pa6_swo_test.py "$dir"
 u=firmware/ports/lpc55s69/uf2
 d=$(mktemp -d)
 cc -std=c11 -O2 -Wall -Wextra -Werror -I"$u" "$u/update.c" "$u/fat.c" \

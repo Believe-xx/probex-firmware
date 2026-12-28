@@ -2,9 +2,14 @@
 # SPDX-License-Identifier: BSD-3-Clause
 cmake_minimum_required(VERSION 3.13)
 
-set(PROBEX_PORT "hpm" CACHE STRING "Target MCU port backend: hpm, rp2350, lpc55s69, ag32, cortex_m7, or template")
+set(PROBEX_PORT "hpm" CACHE STRING "Target MCU port backend: hpm, rp2350, rp2040, lpc55s69, ag32, cortex_m7, or template")
 set(APP_NAME probex)
-set(PROBEX_VERSION "0.5.0" CACHE STRING "Firmware version (major.minor.patch)")
+# Keep defaults out of the cache so an incremental build follows VERSION.
+# A version supplied by the release workflow still takes precedence.
+if(NOT DEFINED PROBEX_VERSION)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+    file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" PROBEX_VERSION LIMIT_COUNT 1)
+endif()
 
 if(PROBEX_PORT STREQUAL "lpc55s69")
     include(ports/lpc55s69/mcu_link.cmake)
@@ -13,6 +18,11 @@ endif()
 
 if(PROBEX_PORT STREQUAL "rp2350")
     include(ports/rp2350/pico2.cmake)
+    return()
+endif()
+
+if(PROBEX_PORT STREQUAL "rp2040")
+    include(ports/rp2040/pico1.cmake)
     return()
 endif()
 
@@ -119,9 +129,28 @@ endif()
 
 set(CUSTOM_GCC_LINKER_FILE "${CMAKE_CURRENT_BINARY_DIR}/generated/flash_xip.ld")
 include(cmake/evk_scan_overlay.cmake)
+set(PROBEX_RAM_RESERVE 1K)
 if(PROBEX_BOARD STREQUAL "akalink_lite")
+    set(PROBEX_RAM_RESERVE 0)
     file(READ "${CMAKE_CURRENT_SOURCE_DIR}/boards/akalink_lite/hot_sections.ld" PROBEX_HOT_SECTIONS)
+    if(CUSTOM_TARGET_TRIPLET STREQUAL "riscv64-zephyr-elf")
+        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/boards/akalink_lite/gcc_sections.ld" gcc_sections)
+        string(APPEND PROBEX_HOT_SECTIONS "${gcc_sections}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS boards/akalink_lite/gcc_sections.ld)
+    endif()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS boards/akalink_lite/hot_sections.ld)
+elseif(PROBEX_BOARD STREQUAL "probex_ob")
+    # A cold flash fetch during GET_DESCRIPTOR can delay the 5 us timer ISR.
+    set(PROBEX_HOT_SECTIONS [=[
+        *(.text.usbd_get_ep_mps .text.usbd_event_ep_*_complete_handler)
+        *(.text.service_setup* .text.__wrap_usbd_event_ep0_setup_complete_handler)
+        *(.text.probex_usb_on_ep0_setup_precheck .text.usbd_event_ep0_*_complete_handler)
+        *(.text.usbd_setup_request_handler* .text.usbd_get_descriptor*)
+        *(.text.device_descriptor_callback .text.config_descriptor_callback)
+        *(.text.usbd_get_port_speed)
+        *usbd_core.c.obj(.text.usb_memcpy* .rodata.usbd_setup_request_handler*)
+        *(.rodata.probex_usb_descriptor .rodata.s_config_descriptor_*)
+    ]=])
 endif()
 configure_file(boards/common/flash_xip.ld "${CUSTOM_GCC_LINKER_FILE}" @ONLY)
 set(EXCLUDED_IDES "iar;ses")
@@ -258,6 +287,8 @@ if(PROBEX_BOARD STREQUAL "probex_ob")
     list(REMOVE_ITEM probex_sdk_sources "${probex_sdk_usb_device}")
     # The SDK archiver retains removed members in existing archives.
     set_property(TARGET ${HPM_SDK_LIB} PROPERTY OUTPUT_NAME hpm_sdk_ob_usb)
+    set_property(SOURCE "$ENV{HPM_SDK_BASE}/middleware/cherryusb/core/usbd_core.c"
+                 TARGET_DIRECTORY ${HPM_SDK_LIB} APPEND PROPERTY COMPILE_OPTIONS "-Os")
     set_property(SOURCE ports/hpm/hpm_usb_dcd.c APPEND PROPERTY COMPILE_DEFINITIONS
                  "PROBEX_HPM_SDK_USB_DEVICE=\"${probex_sdk_usb_device}\"")
 endif()
@@ -369,10 +400,13 @@ endif()
 
 if(PROBEX_BOARD STREQUAL "hslink_pro" OR PROBEX_BOARD STREQUAL "akalink_lite")
     if(PROBEX_BOARD STREQUAL "akalink_lite")
-        sdk_compile_definitions(-DPROBEX_AKALINK_LITE=1 -DPROBEX_CDC_SHARED_TDI_TDO=1 -DPROBEX_USE_SCAN_OVERLAY=1)
+        if(CUSTOM_TARGET_TRIPLET STREQUAL "riscv64-zephyr-elf")
+            target_compile_options(app PRIVATE -msave-restore)
+        endif()
+        sdk_compile_definitions(-DPROBEX_AKALINK_LITE=1 -DPROBEX_CDC_LOG_RX=1 -DPROBEX_CDC_SHARED_TDI_TDO=1 -DPROBEX_USE_SCAN_OVERLAY=1)
         sdk_ld_options(-Wl,--emit-relocs)
         target_compile_definitions(app PRIVATE PROBEX_ENABLE_ARM_SWO=1)
-        sdk_app_src(boards/akalink_lite/board_backend.c)
+        sdk_app_src(boards/akalink_lite/board_backend.c boards/akalink_lite/log_uart.c)
     else()
         sdk_compile_definitions(-DPROBEX_USE_SCAN_OVERLAY=0)
         sdk_ld_options("-Wl,--wrap=init_usb0_pins")
@@ -459,6 +493,7 @@ elseif(PROBEX_BOARD STREQUAL "probex_ob")
     )
     target_compile_definitions(app PRIVATE
         PROBEX_OB_FGPIO_PACED=1
+        PROBEX_PROGBUF_ENTRY_XIP=1
         PROBEX_LIMIT_DEBUG_ILM=1
         PROBEX_JTAG_SBA_READ_GUARD_30MHZ=2U
         PROBEX_USB_POLL_RAMFUNC=1
@@ -542,6 +577,7 @@ set_source_files_properties(
     src/target/riscv/riscv_dtm.c
     src/target/riscv/riscv_dtm_batch.c
     ports/hpm/hpm_cdc_uart.c
+    boards/akalink_lite/log_uart.c
     src/usb/probex_usb.c
     src/usb/probex_usb_rx_queue.c
     src/usb/probex_vendor_tx_slots.c

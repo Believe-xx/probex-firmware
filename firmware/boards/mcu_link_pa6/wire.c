@@ -11,12 +11,8 @@
 #include "probex_usb.h"
 #include "swd_wire.h"
 #include <string.h>
-#if PROBEX_PA6_EZH
-#include "ezh.h"
-#endif
 
 #define SCAN_RAM __attribute__((section(".ramfunc.pa6"), noinline))
-#if PROBEX_PA6_FAST_GPIO
 #include "fast_gpio.h"
 #define MPIN0 (&GPIO->MPIN[0])
 #define DIO_IN (&GPIO->B[0][PA6_DIO])
@@ -175,9 +171,6 @@ void pa6_fast_init(void)
     accelerated = probex_board_info()->jtag_max_clock_hz == 30000000U;
     if (accelerated) measure_periods();
 }
-#else
-#define FAST_CODE SCAN_RAM
-#endif
 
 enum link { OFF, SWD, JTAG, ARM_JTAG };
 static volatile enum link active;
@@ -197,19 +190,12 @@ static inline __attribute__((always_inline)) bool cancelled(void)
 bool probex_board_jtag_clock_supported(uint32_t hz)
 {
     if (!probex_board_debug_gpio_available()) return false;
-#if PROBEX_PA6_EZH_BURST
-    if (hz == EZH_BURST_HZ) return probex_board_info()->jtag_max_clock_hz == hz;
-#endif
-#if PROBEX_PA6_FAST_GPIO
     if (accelerated) {
         if (hz < 1000000U) return hz == 100000U || hz == 200000U || hz == 500000U;
         unsigned mhz = hz / 1000000U;
         return mhz <= 30 && hz == mhz * 1000000U && (PA6_GPIO_MHZ & (1U << mhz));
     }
-#endif
-#if PROBEX_PA6_EZH_FAST || PROBEX_PA6_FAST_GPIO
     if (hz == 2000000 || hz == 4000000) return true;
-#endif
     return hz == 100000 || hz == 500000 || hz == 1000000;
 }
 
@@ -237,18 +223,9 @@ uint32_t probex_board_jtag_half_period_cycles(uint32_t hz)
  * the old driver to turn off before enabling the new one or clocking. */
 static inline bool data_direction(bool drive, bool first)
 {
-#if PROBEX_PA6_EZH
-    unsigned dir = pa6_ezh_dir(), levels = pa6_ezh_levels();
-    const unsigned dio = PA6_BIT(PA6_DIO);
-    if (drive) levels = (levels & ~dio) | (first ? dio : 0U);
-    if (!!(dir & dio) == drive)
-        return !drive || levels == pa6_ezh_levels() || pa6_ezh_lines(levels, dir);
-    if (!drive && !pa6_ezh_lines(levels, dir & ~dio)) return false;
-#else
     if (drive) GPIO->B[0][PA6_DIO] = first;
     if (((GPIO->DIR[0] & PA6_BIT(PA6_DIO)) != 0) == drive) return true;
     if (!drive) GPIO->DIRCLR[0] = PA6_BIT(PA6_DIO);
-#endif
     GPIO->B[0][PA6_DIO_TX] = drive;
     __DSB();
     uint32_t start = probex_pal_cycles32_now();
@@ -257,20 +234,13 @@ static inline bool data_direction(bool drive, bool first)
         probex_board_debug_pins_release();
         return false;
     }
-#if PROBEX_PA6_EZH
-    if (drive) return pa6_ezh_lines(levels, dir | dio);
-#else
     if (drive) GPIO->DIRSET[0] = PA6_BIT(PA6_DIO);
-#endif
     return true;
 }
 
 void probex_board_debug_pins_release(void)
 {
     active = OFF;
-#if PROBEX_PA6_EZH
-    pa6_ezh_stop();
-#endif
     /* A USB reset can interrupt the SRAM loop even between two edges.
      * Block any remaining MPIN writes before parking U3 and releasing U4. */
     GPIO->MASK[0] = UINT32_MAX;
@@ -301,9 +271,6 @@ bool pa6_swo_mux(bool enable)
                           !probex_usb_protocol_reset_pending());
     if (ok) {
         unsigned func = enable ? IOCON_FUNC1 : IOCON_FUNC0;
-#if PROBEX_PA6_EZH
-        if (!enable && active == SWD) func = IOCON_FUNC15;
-#endif
         volatile uint32_t *pad = &IOCON->PIO[0][PA6_TDO];
         *pad = (*pad & ~IOCON_PIO_FUNC_MASK) | func;
         __DSB();
@@ -318,14 +285,12 @@ static bool acquire(enum link mode, uint32_t hz)
 {
     if (mode != SWD && probex_swo_held()) return false;
     uint32_t half = probex_board_jtag_half_period_cycles(hz);
-#if PROBEX_PA6_FAST_GPIO
     /* CPU1 alone uses this slot. Keep mailbox cancellation enabled while
      * copying. The IRQ handler only parks pins and cannot call a kernel. */
     if (half && accelerated && !select_period((150000000U + hz - 1U) / hz, mode == JTAG)) {
         probex_board_debug_pins_release();
         return false;
     }
-#endif
     uint32_t irq = probex_pal_irq_lock();
     bool ok = half && !probex_usb_protocol_reset_pending();
     if (ok) {
@@ -333,19 +298,10 @@ static bool acquire(enum link mode, uint32_t hz)
         reset_guard = probex_usb_bind_reset_guard();
         rate = hz;
         half_period = half;
-#if PROBEX_PA6_EZH
-        ok = pa6_ezh_start(half);
-        if (ok && mode != SWD)
-            ok = pa6_ezh_lines(pa6_ezh_levels(), PA6_BIT(PA6_CLK) | PA6_BIT(PA6_TDI)) &&
-                 data_direction(true, true);
-        if (!ok) probex_board_debug_pins_release();
-#else
-#if PROBEX_PA6_FAST_GPIO
         for (unsigned pin = PA6_CLK; pin <= PA6_DIO; ++pin) {
             uint32_t ctl = IOCON->PIO[0][pin] & ~IOCON_PIO_SLEW_MASK;
             IOCON->PIO[0][pin] = hz >= 8000000U ? ctl | IOCON_PIO_SLEW_MASK : ctl;
         }
-#endif
         GPIO->MASK[0] = ~PA6_SCAN_MASK;
         GPIO->MPIN[0] = PA6_BIT(PA6_TDI) | PA6_BIT(PA6_DIO);
         GPIO->DIRSET[0] = PA6_BIT(PA6_CLK);
@@ -353,7 +309,6 @@ static bool acquire(enum link mode, uint32_t hz)
             GPIO->DIRSET[0] = PA6_BIT(PA6_TDI);
             ok = data_direction(true, true);
         }
-#endif
         if (ok) active = mode;
     }
     probex_pal_irq_unlock(irq);
@@ -373,14 +328,6 @@ bool probex_board_swj_pins(bool jtag, uint8_t output, uint8_t select, uint8_t *s
     uint32_t irq = probex_pal_irq_lock();
     bool ok = sample && active != OFF && jtag == (active != SWD) && !probex_usb_protocol_reset_pending();
     if (ok && (select & 2U)) ok = data_direction(true, (output & 2U) != 0);
-#if PROBEX_PA6_EZH
-    if (ok && jtag && (select & 4U))
-        ok = pa6_ezh_lines((pa6_ezh_levels() & ~2U) | ((output >> 1) & 2U), pa6_ezh_dir());
-    if (ok && (select & 1U)) {
-        probex_pal_delay_us(1);
-        ok = pa6_ezh_lines((pa6_ezh_levels() & ~1U) | (output & 1U), pa6_ezh_dir());
-    }
-#else
     if (ok) {
         if (jtag && (select & 4U)) GPIO->B[0][PA6_TDI] = (output >> 2) & 1U;
         if (select & 1U) {
@@ -388,7 +335,6 @@ bool probex_board_swj_pins(bool jtag, uint8_t output, uint8_t select, uint8_t *s
             GPIO->B[0][PA6_CLK] = output & 1U;
         }
     }
-#endif
     if (ok) {
         probex_pal_delay_us(1);
         uint32_t p = GPIO->PIN[0];
@@ -401,15 +347,10 @@ bool probex_board_swj_pins(bool jtag, uint8_t output, uint8_t select, uint8_t *s
 
 static inline bool clock_low(void)
 {
-#if PROBEX_PA6_EZH
-    return pa6_ezh_lines(pa6_ezh_levels() & ~1U, pa6_ezh_dir());
-#else
     GPIO->B[0][PA6_CLK] = 0;
     return true;
-#endif
 }
 
-#if !PROBEX_PA6_EZH
 /* Each low-phase store sets the clock and both data bits atomically.
  * Time from the actual edge so an interrupt never shortens the next pulse. */
 static inline __attribute__((always_inline)) void hold(uint32_t edge, unsigned half)
@@ -430,18 +371,14 @@ static inline __attribute__((always_inline)) unsigned rise(unsigned levels, uint
 
 static inline __attribute__((always_inline)) unsigned clock_bit(unsigned levels, uint32_t half, bool capture)
 {
-#if PROBEX_PA6_FAST_GPIO
     if (accelerated && active != SWD)
         return kernel.jt(MPIN0, TDO_IN, levels, 1) << PA6_TDO;
-#endif
     uint32_t edge;
     unsigned pins = rise(levels, half, capture, &edge);
     hold(edge, half);
     return pins;
 }
 
-#endif
-#if !PROBEX_PA6_EZH
 /* Bind both ends of the fold to the interval from the high edge timestamp
  * to the first timer poll. These compiler barriers emit no instructions. */
 static inline __attribute__((always_inline)) unsigned parity_high(uint32_t value, uint32_t edge)
@@ -451,7 +388,6 @@ static inline __attribute__((always_inline)) unsigned parity_high(uint32_t value
     __asm volatile ("" : : "r"(parity) : "memory");
     return parity;
 }
-#endif
 
 /* Always release SWDIO before the falling edge after Park. */
 static FAST_CODE bool swd_turn(bool drive, bool first)
@@ -468,26 +404,6 @@ SCAN_RAM bool swd_wire_phase(unsigned half, unsigned clocks, bool drive, uint32_
     if (!half || clocks == 0 || clocks > 64) return false;
     if (!swd_turn(drive, tx & 1U)) return false;
 
-#if PROBEX_PA6_EZH
-    /* Keep CLK high at the boundary. CPU1 must release SWDIO after Park
-     * before the falling edge of turnaround, including on error recovery. */
-    const unsigned flags = EZH_SWD | ((capture || prefix) ? EZH_CAPTURE : 0U);
-    const unsigned tail = clocks > 32 ? clocks - 32 : 0;
-    ezh_field_t f[] = {
-        {clocks - tail, 0, tx, flags, 0},
-        {tail, 0, drive && (flags & EZH_CAPTURE) ? pa6_parity32(tx) : tx,
-         flags | ((drive && !(flags & EZH_CAPTURE)) ? EZH_PARITY : 0), 0},
-    };
-    if (!pa6_ezh_scan(f, 1U + !!tail, false)) return false;
-    if (prefix && clocks >= 2) *prefix = f[0].rx & 3U;
-    if (capture) {
-        uint32_t rx = f[0].rx;
-        if (tail) rx = tail == 32 ? f[1].rx : (rx >> tail) | (f[1].rx << (32 - tail));
-        *capture = rx;
-    }
-    return active == SWD;
-#else
-#if PROBEX_PA6_FAST_GPIO
     if (accelerated && !(drive && (capture || prefix))) {
         unsigned n = clocks > 32 ? 32 : clocks;
         uint32_t word = 0;
@@ -506,7 +422,6 @@ SCAN_RAM bool swd_wire_phase(unsigned half, unsigned clocks, bool drive, uint32_
         }
         return active == SWD && !cancelled();
     }
-#endif
     /* The common SWD packet engine sends 32 payload bits, parity and idle
      * in one phase. Raw sequences are split into chunks of at most 32. */
     uint32_t parity = drive && clocks > 32 ? pa6_parity32(tx) : 0;
@@ -523,25 +438,10 @@ SCAN_RAM bool swd_wire_phase(unsigned half, unsigned clocks, bool drive, uint32_
     }
     if (capture) *capture = clocks < 32 ? rx >> (32 - clocks) : rx;
     return active == SWD && !probex_usb_protocol_reset_pending();
-#endif
 }
 
 bool probex_swd_sequence(unsigned bits, bool drive, uint64_t tx, uint64_t *rx)
 {
-#if PROBEX_PA6_EZH_BURST
-    if (half_period == EZH_BURST_HALF && bits > 32 && bits <= 64) {
-        /* A raw sequence has no parity or turnaround between its halves. */
-        if (active != SWD || !swd_turn(drive, tx & 1U)) return false;
-        unsigned flags = EZH_SWD | (!drive && rx ? EZH_CAPTURE : 0);
-        ezh_field_t f[] = {
-            {32, 0, (uint32_t)tx, flags, 0},
-            {bits - 32, 0, tx >> 32, flags, 0},
-        };
-        if (!pa6_ezh_scan(f, 2, false) || active != SWD) return false;
-        if (!drive && rx) *rx = f[0].rx | ((uint64_t)f[1].rx << 32);
-        return true;
-    }
-#endif
     return swd_wire_sequence(half_period, bits, drive, tx, rx);
 }
 
@@ -554,62 +454,6 @@ static inline unsigned swd_header(unsigned request)
     return 0x81U | (nibble << 1) | (((0x6996U >> nibble) & 1U) << 5);
 }
 
-#if PROBEX_PA6_EZH
-/* Consecutive same-direction DRWs have a known successor within this
- * window. Append its header to the last host-driven phase. CPU1 still
- * owns U4, the ACK decision, parity failure and retry limits. */
-static SCAN_RAM bool ezh_packet(unsigned request, unsigned header, uint32_t *word,
-                               uint8_t *ack, unsigned idle, bool header_sent, bool more)
-{
-    const unsigned half = half_period;
-    const bool read = request & SWD_REQ_READ;
-    for (unsigned attempt = 0; attempt < SWD_MAX_ATTEMPTS; ++attempt) {
-        *ack = SWD_NO_ACK;
-        if ((!header_sent || attempt) && !swd_wire_phase(half, 8, true, header, NULL, NULL))
-            return false;
-        if (!swd_turn(false, false)) return false;
-        /* On read, only OK can advance into DATA. On write, leave the
-         * return turnaround in the ACK field, before CPU1 changes U4. */
-        ezh_field_t f[] = {
-            {read ? 4U : 5U, 0, 0, EZH_SWD | EZH_CAPTURE | (read ? EZH_SWD_ACK : 0), 0},
-            {32, 0, 0, EZH_SWD | EZH_CAPTURE, 0},
-            {1, 0, 0, EZH_SWD | EZH_CAPTURE | EZH_PARITY, 0},
-            {1, 0, 0, EZH_SWD, 0},
-        };
-        if (!pa6_ezh_scan(f, read ? 4 : 1, false)) return false;
-        *ack = (f[0].rx >> 1) & 7U;
-        if (*ack != SWD_ACK_OK) {
-            if (!swd_wire_finish(half, request, word, *ack, idle)) return false;
-            if (*ack == SWD_ACK_WAIT && !(request & SWD_REQ_ORUN) &&
-                attempt + 1U < SWD_MAX_ATTEMPTS) continue;
-            return true;
-        }
-        if (!read) {
-            if (!more) return swd_wire_phase(half, 33U + idle, true, *word, NULL, NULL);
-            if (!swd_turn(true, *word & 1U)) return false;
-            ezh_field_t out[] = {
-                {32, 0, *word, EZH_SWD, 0},
-                {1 + idle, 0, *word, EZH_SWD | EZH_PARITY, 0},
-                {8, 0, header, EZH_SWD, 0},
-            };
-            return pa6_ezh_scan(out, 3, false);
-        }
-        bool valid = f[2].rx == 0;
-        unsigned next = valid && more ? header << idle : 0;
-        unsigned clocks = valid ? idle + (more ? 8 : 0) : 8;
-        if (!swd_wire_phase(half, clocks, true, next, NULL, NULL) || !valid) return false;
-        *word = f[1].rx;
-        return true;
-    }
-    return false;
-}
-
-static SCAN_RAM bool swd_packet(unsigned request, unsigned header, uint32_t *word,
-                               uint8_t *ack, unsigned idle)
-{
-    return ezh_packet(request, header, word, ack, idle, false, false);
-}
-#else
 static inline __attribute__((always_inline)) bool swd_out(unsigned half, uint32_t value, unsigned count)
 {
     for (unsigned i = 0; i < count; ++i) {
@@ -622,7 +466,6 @@ static inline __attribute__((always_inline)) bool swd_out(unsigned half, uint32_
     return true;
 }
 
-#if PROBEX_PA6_FAST_GPIO
 /* A scalar operation uses the same acknowledged transfer as a train.
  * Every accepted request already has one trailing idle. Keep the seven
  * additional idle clocks required by probex_swd_exchange. */
@@ -658,7 +501,6 @@ static FAST_CODE bool fast_packet(unsigned request, unsigned header, uint32_t *w
     }
     return false;
 }
-#endif
 
 static SCAN_RAM bool swd_packet(unsigned request, unsigned header, uint32_t *word,
                                  uint8_t *ack, unsigned idle)
@@ -666,9 +508,7 @@ static SCAN_RAM bool swd_packet(unsigned request, unsigned header, uint32_t *wor
     const unsigned half = half_period;
     const bool read = request & SWD_REQ_READ;
     const uint32_t tx = read ? 0 : *word;
-#if PROBEX_PA6_FAST_GPIO
     if (accelerated) return fast_packet(request, header, word, ack, idle, 0);
-#endif
     for (unsigned attempt = 0; attempt < SWD_MAX_ATTEMPTS; ++attempt) {
         *ack = SWD_NO_ACK;
         if (!swd_turn(true, true) || !swd_out(half, header, 8) || !swd_turn(false, false))
@@ -718,19 +558,17 @@ static SCAN_RAM bool swd_packet(unsigned request, unsigned header, uint32_t *wor
     }
     return false;
 }
-#endif
 
-bool probex_swd_exchange(uint8_t request, uint32_t *data, uint8_t *ack)
+bool probex_swd_exchange(uint8_t request, uint32_t *data, uint8_t *ack, uint8_t *retries)
 {
+    if (retries) *retries = UINT8_MAX;
     uint32_t discard = 0;
     if (!ack || active != SWD) return false;
     uint32_t *word = data ? data : &discard;
     bool ok;
-#if PROBEX_PA6_FAST_GPIO
     if (accelerated)
         ok = fast_packet(request, swd_header(request), word, ack, 8, 0);
     else
-#endif
         ok = swd_packet(request, swd_header(request), word, ack, 8);
     return clock_low() && ok && !probex_usb_protocol_reset_pending();
 }
@@ -740,7 +578,7 @@ bool probex_swd_transfer(uint32_t hz, bool select, uint8_t request, uint32_t *da
     if (!ack) return false;
     *ack = SWD_NO_ACK;
     if (!probex_swd_start(hz)) return false;
-    bool ok = (!select || swd_wire_select_sequence(half_period)) && probex_swd_exchange(request, data, ack);
+    bool ok = (!select || swd_wire_select_sequence(half_period)) && probex_swd_exchange(request, data, ack, NULL);
     probex_swd_stop();
     return ok;
 }
@@ -752,7 +590,6 @@ enum {
     BD1_W = 5, BD0_R = 3
 };
 
-#if PROBEX_PA6_FAST_GPIO
 /* Finish the rejected request only. Its WAIT counts toward the same
  * retry budget as a normal packet. Never replay the accepted prefix. */
 static FAST_CODE bool fast_recover(unsigned request, uint32_t *word, uint8_t ack)
@@ -820,18 +657,15 @@ static FAST_CODE bool fast_train(unsigned request, unsigned words, const uint8_t
     }
     return true;
 }
-#endif
 
 static inline __attribute__((always_inline)) bool swd_checked(unsigned request, uint32_t *value)
 {
     uint8_t ack;
-#if PROBEX_PA6_FAST_GPIO
     if (accelerated && request <= 15U) {
         if (active != SWD || cancelled()) return false;
         if (!(GPIO->DIR[0] & PA6_BIT(PA6_DIO)) && !swd_turn(true, true)) return false;
         return fast_one(request, value);
     }
-#endif
     if (!swd_packet(request, swd_header(request), value, &ack, 1)) return false;
     if (ack == SWD_ACK_WAIT) window_wait = true;
     return ack == SWD_ACK_OK;
@@ -846,17 +680,11 @@ static FAST_CODE bool swd_drw(unsigned words, const uint8_t *write, uint8_t *rea
 {
     const unsigned request = write ? DRW_W : DRW_R;
     const unsigned header = swd_header(request);
-#if PROBEX_PA6_FAST_GPIO
     if (accelerated) return fast_train(request, words, write, read);
-#endif
     for (unsigned i = 0; i < words; ++i) {
         uint32_t word = write ? probex_load_le32(write + 4U * i) : 0;
         uint8_t ack;
-#if PROBEX_PA6_EZH
-        if (!ezh_packet(request, header, &word, &ack, 1, i != 0, i + 1 < words)) return false;
-#else
         if (!swd_packet(request, header, &word, &ack, 1)) return false;
-#endif
         if (ack == SWD_ACK_WAIT) window_wait = true;
         if (ack != SWD_ACK_OK) return false;
         if (!write) probex_store_le32(read + 4U * i, word);
@@ -864,11 +692,23 @@ static FAST_CODE bool swd_drw(unsigned words, const uint8_t *write, uint8_t *rea
     return true;
 }
 
-bool probex_swd_mem_ap_burst(unsigned words, const uint8_t *write, uint8_t *read)
+bool probex_swd_window_word(uint8_t request, uint32_t *data, bool *wait)
 {
+    window_wait = false;
+    bool ok = active == SWD && swd_end(swd_checked(request, data));
+    *wait = window_wait;
+    return ok;
+}
+
+bool probex_swd_mem_ap_burst(unsigned words, const uint8_t *write, uint8_t *read, bool *wait)
+{
+    *wait = false;
+    window_wait = false;
     if (!words) return true;
     if (active != SWD || (!write && !read)) return false;
-    return swd_end(swd_drw(words, write, read));
+    bool ok = swd_end(swd_drw(words, write, read));
+    *wait = window_wait;
+    return ok;
 }
 
 bool probex_swd_mem_sequence_ready(void)
@@ -901,7 +741,6 @@ static SCAN_RAM bool swd_read_window(uint32_t address, unsigned words, uint8_t *
     return true;
 }
 
-#if PROBEX_PA6_FAST_GPIO
 /* Managed DAP scripts check each ACK and retain the original eight
  * idle clocks on raw transfers and ORUNDETECT error data phases. */
 FAST_CODE bool pa6_swd_managed(uint8_t request, uint32_t *data, uint8_t *ack)
@@ -1117,7 +956,6 @@ FAST_CODE bool pa6_swd_samples(uint8_t *out, unsigned samples, uint32_t period,
     }
     return swd_end(true);
 }
-#endif
 
 bool probex_swd_rtt_read_burst(uint32_t address, unsigned words, uint8_t *read)
 {
@@ -1170,63 +1008,7 @@ static SCAN_RAM bool jtag_ready(uint32_t hz)
     return (active == JTAG || active == ARM_JTAG) && hz == rate && !cancelled();
 }
 
-#if PROBEX_PA6_EZH
-/* Raw packets supply 2 bits per clock, Sequence supplies a packed TDI
- * lane and a fixed TMS. Load exact byte counts even on the last field. */
-static SCAN_RAM bool ezh_shift(const uint8_t *src, unsigned fill, uint8_t *tdo,
-                                 size_t bits, uint32_t hz, bool raw)
-{
-    if (!bits || !jtag_ready(hz)) return false;
-#if PROBEX_PA6_EZH_BURST
-    bool first = true;
-    while (hz == EZH_BURST_HZ && bits > 64U) {
-        unsigned n = pa6_ezh_jtag_stream(src, fill, tdo, bits, raw, first);
-        first = false;
-        if (!n || !jtag_ready(hz)) return false;
-        bits -= n;
-        if (!bits) return true;
-#if PROBEX_PA6_EZH_PROFILE
-        if (raw) pa6_profile_chunk();
-#endif
-        if (src) src += raw ? n / 4U : n / 8U;
-        if (tdo) tdo += n / 8U;
-    }
-#endif
-    unsigned limit = raw ? 16U : 32U;
-    unsigned flags = (raw ? EZH_RAW : 0U) | (tdo ? EZH_CAPTURE : 0U);
-    while (bits) {
-        ezh_field_t f[EZH_FIELDS];
-        unsigned count = 0;
-        do {
-            unsigned n = bits > limit ? limit : bits;
-            unsigned tx = 0;
-            if (src) {
-                unsigned bytes = (n * (raw ? 2U : 1U) + 7U) / 8U;
-                memcpy(&tx, src, bytes);
-                src += bytes;
-            } else if (fill & 1U) {
-                tx = UINT32_MAX;
-            }
-            f[count++] = (ezh_field_t){n, tx, (fill & 2U) ? UINT32_MAX : 0U, flags, 0};
-            bits -= n;
-        } while (bits && count < EZH_FIELDS);
-        if (!pa6_ezh_scan(f, count, !bits)) return false;
-        if (tdo) {
-            for (unsigned i = 0; i < count; i++) {
-                unsigned bytes = (f[i].bits + 7U) / 8U;
-                memcpy(tdo, &f[i].rx, bytes);
-                tdo += bytes;
-            }
-        }
-#if PROBEX_PA6_EZH_PROFILE
-        if (raw && bits) pa6_profile_chunk();
-#endif
-    }
-    return jtag_ready(hz);
-}
-#endif
 
-#if PROBEX_PA6_FAST_GPIO
 static inline unsigned fast_field(unsigned word, unsigned n, bool last)
 {
     unsigned rx = 0;
@@ -1262,19 +1044,13 @@ static SCAN_RAM bool fast_shift(const uint8_t *src, unsigned fill, uint8_t *tdo,
     GPIO->B[0][PA6_CLK] = 0;
     return jtag_ready(rate);
 }
-#endif
 
 /* ProbeX packs TDI first, TMS second. A single left shift maps the
  * two-bit symbol directly onto P0_1 and P0_2. */
 static SCAN_RAM bool shift(const uint8_t *cycles, unsigned fill, uint8_t *tdo, size_t bits, uint32_t hz)
 {
-#if PROBEX_PA6_EZH
-    return ezh_shift(cycles, fill, tdo, bits, hz, cycles != NULL);
-#else
     if (!bits || !jtag_ready(hz)) return false;
-#if PROBEX_PA6_FAST_GPIO
     if (accelerated) return fast_shift(cycles, fill, tdo, bits, true);
-#endif
     uint32_t half = half_period;
     unsigned symbols = fill, samples = 0;
     for (size_t i = 0; i < bits; ++i) {
@@ -1292,20 +1068,12 @@ static SCAN_RAM bool shift(const uint8_t *cycles, unsigned fill, uint8_t *tdo, s
     }
     GPIO->B[0][PA6_CLK] = 0;
     return jtag_ready(hz);
-#endif
 }
 
 bool probex_board_jtag_execute(const uint8_t *cycles, uint8_t *tdo, size_t bits, uint32_t half, uint32_t hz)
 {
     (void)half;
-#if PROBEX_PA6_EZH_PROFILE
-    pa6_profile_begin(hz, bits);
-    bool ok = cycles && shift(cycles, 0, tdo, bits, hz);
-    pa6_profile_end(ok);
-    return ok;
-#else
     return cycles && shift(cycles, 0, tdo, bits, hz);
-#endif
 }
 
 bool probex_board_jtag_repeat(bool tms, bool tdi, size_t count, uint32_t half, uint32_t hz)
@@ -1327,13 +1095,8 @@ bool probex_board_jtag_clock_sample(bool tms, bool tdi, uint32_t half, uint32_t 
  * Write TDO bytes directly to the reply, including a zero-padded tail. */
 SCAN_RAM bool probex_board_jtag_sequence(const uint8_t *tdi, uint8_t *tdo, size_t bits, bool tms, uint32_t hz)
 {
-#if PROBEX_PA6_EZH
-    return ezh_shift(tdi, tms << 1, tdo, bits, hz, false);
-#else
     if (!bits || !jtag_ready(hz)) return false;
-#if PROBEX_PA6_FAST_GPIO
     if (accelerated) return fast_shift(tdi, tms << 1, tdo, bits, false);
-#endif
     const unsigned half = half_period;
     const unsigned level = (unsigned)tms << PA6_DIO;
     while (bits) {
@@ -1352,21 +1115,17 @@ SCAN_RAM bool probex_board_jtag_sequence(const uint8_t *tdi, uint8_t *tdo, size_
     }
     GPIO->B[0][PA6_CLK] = 0;
     return jtag_ready(hz);
-#endif
 }
 
-#if !PROBEX_PA6_EZH
 /* Shift a single field, LSB first. No 64-bit shifts inside the bit loop.
  * The final bit of the last field enters Exit1 on the same rising edge. */
 static inline __attribute__((always_inline)) uint32_t jtag_field(unsigned half, uint32_t tx,
     unsigned bits, bool last, bool capture)
 {
-#if PROBEX_PA6_FAST_GPIO
     if (accelerated) {
         uint32_t sampled = fast_field(tx, bits, last);
         return capture ? sampled : 0;
     }
-#endif
     uint32_t rx = 0;
     for (unsigned i = 0; i < bits; ++i) {
         if (active == OFF) break;
@@ -1392,7 +1151,6 @@ static inline __attribute__((always_inline)) bool tap_finish(unsigned half, unsi
     GPIO->B[0][PA6_CLK] = 0;
     return jtag_ready(rate);
 }
-#endif
 
 bool probex_arm_jtag_fast_ir_available(void) { return active == ARM_JTAG; }
 
@@ -1401,10 +1159,6 @@ SCAN_RAM bool probex_arm_jtag_fast_ir(unsigned ir)
     if (active != ARM_JTAG || !jtag_ready(rate) || (ir != 0xa && ir != 0xb)) return false;
     /* Match the generic leading idle, then Select-DR, Select-IR, Capture-IR,
      * Shift-IR. This geometry has a four-bit DP followed by five BYPASS bits. */
-#if PROBEX_PA6_EZH
-    ezh_field_t f = {16, (ir | 0x1f0U) << 5, 6U | (3U << 13), 0, 0};
-    return pa6_ezh_scan(&f, 1, true) && jtag_ready(rate);
-#else
     unsigned half = half_period;
     clock_bit(0, half, false);
     clock_bit(4, half, false);
@@ -1413,38 +1167,13 @@ SCAN_RAM bool probex_arm_jtag_fast_ir(unsigned ir)
     clock_bit(0, half, false);
     jtag_field(half, ir | 0x1f0U, 9, true, false);
     return tap_finish(half, 0);
-#endif
 }
 
 enum capture { STATUS_ONLY, STATUS_DATA, FULL_DR };
 
 enum { DR_BATCH = 8 };
 
-#if PROBEX_PA6_EZH
-_Static_assert(5 * DR_BATCH <= EZH_FIELDS, "DMI job exceeds descriptor array");
 
-/* The ACK field is at index 1. On a non-final frame mark the idle
- * field for the engine to check that ACK before issuing another frame. */
-static inline unsigned build_dr(ezh_field_t *f, unsigned width, uint64_t request,
-                                unsigned idle, enum capture capture, bool guard)
-{
-    unsigned prefix = width == 41 ? 2U : 3U;
-    unsigned suffix = width - prefix - 32U;
-    unsigned check = width == 41 ? EZH_DMI_END : suffix ? EZH_DP_BYPASS_END : EZH_DP_END;
-    f[0] = (ezh_field_t){3, 0, 1, 0, 0};
-    f[1] = (ezh_field_t){prefix, request, 0, EZH_CAPTURE, 0};
-    f[2] = (ezh_field_t){32, request >> prefix, suffix ? 0U : (1U << 31),
-                         capture != STATUS_ONLY ? EZH_CAPTURE : 0, 0};
-    unsigned n = 3;
-    if (suffix)
-        f[n++] = (ezh_field_t){suffix, request >> (prefix + 32U), 1U << (suffix - 1U),
-                               capture == FULL_DR ? EZH_CAPTURE : 0, 0};
-    f[n++] = (ezh_field_t){2U + idle, 0, 1, guard ? check : 0, 0};
-    return n;
-}
-#endif
-
-#if PROBEX_PA6_FAST_GPIO
 typedef uint64_t rv_read_fn(volatile uint32_t *, volatile uint8_t *, unsigned, unsigned);
 static inline rv_read_fn *rv_reader(void)
 {
@@ -1478,7 +1207,6 @@ static SCAN_RAM uint64_t rv_scan41(uint64_t request, unsigned idle)
     __builtin_memcpy(&rx, lanes, sizeof(rx));
     return (rx >> 3) & ((1ULL << 41) - 1);
 }
-#endif
 
 /* RTI -> Shift-DR. Arm uses ACK[3], DATA[32], optional BYPASS.
  * DMI uses OP[2], DATA[32], ADDRESS[7]. The fixed RV kernel captures the entire
@@ -1487,7 +1215,6 @@ static SCAN_RAM bool scan_dr(unsigned width, uint64_t request, unsigned idle,
                              enum capture capture, uint64_t *response)
 {
     if (!jtag_ready(rate)) return false;
-#if PROBEX_PA6_FAST_GPIO
     /* Scalar setup, protected replies and final drain share the same
      * 30 MHz timing as the burst. Ignore padding in the sixth TX byte. */
     if (width == 41 && loaded == 5 && rv_frame && active == JTAG && idle <= 32) {
@@ -1501,19 +1228,8 @@ static SCAN_RAM bool scan_dr(unsigned width, uint64_t request, unsigned idle,
         *response = capture == STATUS_ONLY ? rx & 7U : rx;
         return jtag_ready(rate);
     }
-#endif
     const unsigned prefix = width == 41 ? 2U : 3U;
     const unsigned suffix = width - prefix - 32U;
-#if PROBEX_PA6_EZH
-    /* One submission from RTI through Update-DR, with TMS rising on
-     * the last bit of the data or BYPASS/address field. */
-    unsigned extra = idle > 30 ? idle - 30 : 0;
-    ezh_field_t f[5];
-    unsigned n = build_dr(f, width, request, idle - extra, capture, false);
-    if (!pa6_ezh_scan(f, n, !extra) || (extra && !shift(NULL, 0, NULL, extra, rate)) ||
-        !jtag_ready(rate)) return false;
-    unsigned status = f[1].rx, word = f[2].rx, tail = suffix ? f[3].rx : 0;
-#else
     const unsigned half = half_period;
     clock_bit(4, half, false);
     clock_bit(0, half, false);
@@ -1522,7 +1238,6 @@ static SCAN_RAM bool scan_dr(unsigned width, uint64_t request, unsigned idle,
     uint32_t word = jtag_field(half, request >> prefix, 32, !suffix, capture != STATUS_ONLY);
     unsigned tail = jtag_field(half, request >> (prefix + 32U), suffix, true, capture == FULL_DR);
     if (!tap_finish(half, idle)) return false;
-#endif
     *response = status | ((uint64_t)word << prefix) | ((uint64_t)tail << (prefix + 32U));
     return true;
 }
@@ -1540,7 +1255,6 @@ static SCAN_RAM unsigned scan_frames(unsigned width, uint64_t *frames, unsigned 
     *ack = failure;
     if (!count || count > DR_BATCH || active != (dmi ? JTAG : ARM_JTAG) || !jtag_ready(rate))
         return 0;
-#if PROBEX_PA6_FAST_GPIO
     if (dmi && rv_frame && idle <= 32) {
         for (unsigned i = 0; i < count; ++i) {
             uint64_t rx = rv_scan41(frames[i], idle);
@@ -1554,28 +1268,6 @@ static SCAN_RAM unsigned scan_frames(unsigned width, uint64_t *frames, unsigned 
         }
         return count;
     }
-#endif
-#if PROBEX_PA6_EZH
-    if (idle <= 30 && count > 1) {
-        ezh_field_t f[5 * DR_BATCH];
-        unsigned n = 0;
-        for (unsigned i = 0; i < count; ++i) {
-            enum capture mode = !(capture_mask & (1U << i)) ? STATUS_ONLY : full ? FULL_DR : STATUS_DATA;
-            n += build_dr(f + n, width, frames[i], idle, mode, i + 1 < count);
-            if (dp_v1 && i + 1 < count) f[n - 1].flags |= EZH_DP_V1;
-        }
-        if (!pa6_ezh_scan(f, n, true) || !jtag_ready(rate)) return 0;
-        const unsigned stride = width == 35 ? 4 : 5;
-        for (unsigned i = 0; i < count; ++i) {
-            const ezh_field_t *frame = f + i * stride;
-            *ack = frame[1].rx;
-            if (*ack != success) return i;
-            frames[i] = *ack | ((uint64_t)frame[2].rx << (dmi ? 2 : 3));
-            if (full && dmi) frames[i] |= (uint64_t)frame[3].rx << 34;
-        }
-        return count;
-    }
-#endif
     for (unsigned i = 0; i < count; ++i) {
         enum capture mode = !(capture_mask & (1U << i)) ? STATUS_ONLY : full ? FULL_DR : STATUS_DATA;
         if (!scan_dr(width, frames[i], idle, mode, &frames[i])) {
@@ -1640,7 +1332,6 @@ SCAN_RAM uint64_t probex_wire_jtag_sba_burst(const uint8_t *write, uint8_t *read
     const _Atomic uint32_t *generation, uint32_t epoch)
 {
     if (!stream || (!write && !read)) return 4ULL << 32;
-#if PROBEX_PA6_FAST_GPIO
     if (!write && high == 0xf0 && !generation && loaded == 5 && rv_frame &&
         idle <= 32 && active == JTAG) {
         extern const uint32_t pa6_rv_sba_offset;
@@ -1661,7 +1352,6 @@ SCAN_RAM uint64_t probex_wire_jtag_sba_burst(const uint8_t *write, uint8_t *read
         }
         return count;
     }
-#endif
     for (size_t i = 0; i < count;) {
         /* A caller-owned generation can change without an IRQ. Keep its
          * per-frame guard. USB reset always interrupts the engine itself. */
@@ -1694,7 +1384,6 @@ static SCAN_RAM bool dmi_job(const debug_transport_dmi_stream_t *stream,
 {
     if (!count || count > 4 || !debug_transport_dmi_stream_bound_guard_fast_inline(stream))
         return false;
-#if PROBEX_PA6_FAST_GPIO
     /* Consume the posted responses directly. Frame zero is the prime,
      * frame count is a NOP. Never issue a successor after failed ACK. */
     if (active == JTAG && rv_frame && idle <= 32 && !cancelled()) {
@@ -1707,7 +1396,6 @@ static SCAN_RAM bool dmi_job(const debug_transport_dmi_stream_t *stream,
         }
         return true;
     }
-#endif
     uint64_t frames[DR_BATCH];
     for (unsigned i = 0; i < count; ++i)
         frames[i] = (uint64_t)high[i] << 32 | low[i];
@@ -1734,15 +1422,12 @@ SCAN_RAM bool probex_board_jtag_progbuf_batch(const uint8_t *write, uint8_t *rea
     uint64_t frames[DR_BATCH];
     const unsigned n = group_words + 2;
     const unsigned capture = read ? ~1U : 1U << (n - 1);
-#if PROBEX_PA6_FAST_GPIO
     const bool fast = read && group_words == 4 && loaded == 5 && rv_frame &&
                       active == JTAG && idle <= 32;
     unsigned delay = 0;
     const unsigned symbols[] = {rv_read_symbols(4, 1), rv_read_symbols(5, 1),
         rv_read_symbols(6, 1), rv_read_symbols(7, 1), rv_read_symbols(0x16, 1), rv_read_symbols(0, 0)};
-#endif
     while (*completed < count) {
-#if PROBEX_PA6_FAST_GPIO
         if (fast) {
             rv_read_fn *scan = rv_reader();
             if (!jtag_ready(rate)) return false;
@@ -1757,7 +1442,6 @@ SCAN_RAM bool probex_board_jtag_progbuf_batch(const uint8_t *write, uint8_t *rea
              * never use a delay as evidence that the command completed. */
             if (((frames[5] >> 2) & (1U << 12)) && delay < 384U) delay += 16U;
         } else
-#endif
         {
             for (unsigned i = 0; i < group_words; ++i) {
                 uint32_t data = write ? probex_load_le32(write + 4U * (*completed + i)) : 0;

@@ -14,14 +14,6 @@ import usb.util
 import pa6_uf2 as uf
 
 
-PATH = ("out_first", "out_last", "out_count", "out_service", "in_start", "in_last", "in_count",
-        "in_service", "published", "peek", "parse_ticks", "consume_ticks", "begin", "end", "submit", "accepted")
-
-
-def path_snapshot(dev):
-    return unpack("<16I", dev.ctrl_transfer(0xc0, 0x55, 0x5041, 6, 64, timeout=2000))
-
-
 def benchmark(dev, args, output):
     tag = write_ns = 0
 
@@ -117,7 +109,7 @@ def benchmark(dev, args, output):
             raise RuntimeError("Probe restarted during scan")
         return
     writer.writerow(("build", "clock", "bits", "rep", "host_ns", "id", "jobs", "tx_ticks", "exec_ticks", "rx_ticks",
-                     "write_ns") + (PATH if args.path else ()))
+                     "write_ns"))
     last = None
     for hz in args.hz:
         try:
@@ -127,8 +119,6 @@ def benchmark(dev, args, output):
             for n, reps in ((65, 5), (4097, 10), (16384, 10), (32708, 100)):
                 rng = Random(n)
                 values = []
-                if args.path:
-                    previous = path_snapshot(dev)
                 for j in range(reps):
                     data = pack("<BH", 0, n) + rng.randbytes((n+3)//4)
                     reply, elapsed = command(2, 2, data)
@@ -137,39 +127,12 @@ def benchmark(dev, args, output):
                         raise RuntimeError(f"Incorrect response length or padding at {n} clocks")
                     row = [args.csv.stem, hz, n, j, elapsed]
                     times = [elapsed/1e6]
-                    if args.profile:
-                        data = dev.ctrl_transfer(0xc0, 0x54, 0x5041, 6, 28, timeout=2000)
-                        seq, clock, bits, jobs, tx, execute, rx = unpack("<7I", data)
-                        if (not seq or seq % 2 or seq == last or bits != n or clock != hz or
-                                jobs != (1 if hz == 30000000 else (n+639)//640)):
-                            raise RuntimeError("Stale or inconsistent timing snapshot")
-                        last = seq
-                        row.extend((seq, jobs, tx, execute, rx))
-                        times.extend(c*1000/hello[-1] for c in (tx, execute, rx))
-                        times.append(times[0] - sum(times[1:]))
-                    else:
-                        row.extend([""]*5)
+                    row.extend([""]*5)
                     row.append(write_ns)
-                    if args.path:
-                        current = path_snapshot(dev)
-                        row.extend((value - previous[i]) & 0xffffffff if i in (2, 3, 6, 7, 10, 11) else value
-                                   for i, value in enumerate(current))
-                        previous = current
-                        if n == 32708 and (row[13], row[17]) not in ((16, 9), (16, 1)):
-                            raise RuntimeError("Incomplete HS timing snapshot")
-                        # Modulo subtraction also works across CTIMER0 wrap.
-                        def us(a, b):
-                            return ((current[b] - current[a]) & 0xffffffff) * 1e6 / hello[-1]
-                        times.extend((us(0, 1), us(1, 12), us(13, 4), us(4, 5),
-                                      elapsed / 1000 - us(0, 5)))
                     writer.writerow(row)
                     values.append(times)
                 med = [median(column) for column in zip(*values)]
-                if args.path:
-                    print("median us OUT/pre-scan/post-scan/IN/host remainder",
-                          *[round(value, 2) for value in med[-5:]])
-                    med = med[:-5]
-                print(hz, n, reps, "median ms host" + ("/tx/execute/rx/rest" if args.profile else ""),
+                print(hz, n, reps, "median ms host",
                       *[round(value, 6) for value in med], "Mbit/s", round(n/1000/med[0], 3))
                 output.flush()
         finally:
@@ -183,30 +146,24 @@ if __name__ == "__main__":
     parser.add_argument("--serial", required=True)
     parser.add_argument("--j6-disconnected", required=True, action="store_true",
                         help="Confirm no target is attached. Random TMS/TDI can change target state.")
-    parser.add_argument("--profile", action="store_true", help="Requires PROBEX_PA6_EZH_PROFILE")
     parser.add_argument("--serial-count", type=int, help="Time 1..10000 strictly serial full 30 MHz scans")
     parser.add_argument("--window", action="store_true", help="Queue two independent 30 MHz scans")
     parser.add_argument("--count", type=int, default=1000, help="Number of scans for --window")
-    parser.add_argument("--path", action="store_true", help="Also collect USB and protocol timing via EP0")
     parser.add_argument("--hz", nargs="+", choices=(1000000, 4000000, 30000000), type=int)
     parser.add_argument("--csv", type=Path, required=True)
     parser.add_argument("uf2", type=Path, help="Verify the installed application against this image first")
     args = parser.parse_args()
     if args.serial_count is not None and (not 1 <= args.serial_count <= 10000 or args.window
-                                         or args.path or args.profile or args.hz not in (None, [30000000])):
+                                         or args.hz not in (None, [30000000])):
         parser.error("--serial-count requires 1..10000 serial 30 MHz requests without EP0 timing")
-    if args.window and (args.profile or args.path or not 2 <= args.count <= 10000):
+    if args.window and (not 2 <= args.count <= 10000):
         parser.error("--window requires 2..10000 requests without EP0 timing")
     if args.window and args.hz not in (None, [30000000]):
         parser.error("--window only measures 30 MHz")
     if args.hz is None:
         args.hz = (4000000, 30000000)
-    if args.path:
-        args.profile = True
     manifest = uf.validate(args.uf2.read_bytes())
     probe = uf.find(args.serial, pid=uf.NORMAL)
-    if args.path and probe.speed != 3:
-        raise RuntimeError("USB timing requires a High Speed connection")
     ports = probe.bus, probe.port_numbers
     uf.application(probe, expected=manifest)
     probe = uf.find(args.serial, ports, uf.NORMAL)

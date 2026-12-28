@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// Self-checking Vivado xsim testbench for ag32_ahb_probex_top + dbg_cmd_streamer:
+// Self-checking Verilog-2005 testbench (Icarus Verilog / Vivado xsim) for ag32_ahb_probex_top + dbg_cmd_streamer:
 //   1. AHB Magic/Caps/FabHz discovery & OP_NOP stream marker
 //   2. SWD Line Reset + Single/4-Word Burst Write & Read + 3x ACK_WAIT Auto-Retry
 //   3. SWD Raw Shift Out (0xE73C) & Shift In
@@ -25,7 +25,7 @@ module tb_dbg_cmd_streamer;
     wire [31:0] ahb_hrdata;
     wire        irq_o;
 
-    wire [7:0] dbg_pad;
+    wire [15:0] dbg_pad;
     wire dbg_swclk = dbg_pad[0];
     wire dbg_swdio = dbg_pad[1];
     wire dbg_tdi   = dbg_pad[2];
@@ -44,7 +44,8 @@ module tb_dbg_cmd_streamer;
         .TX_ADDR_W    (8),
         .RX_ADDR_W    (9),
         .FAB_CLK_HZ   (80000000),
-        .ENABLE_PACED (1)
+        .ENABLE_PACED (1),
+        .NUM_PADS     (16)
     ) dut (
         .sys_clock     (sys_clock),
         .fab_clk       (fab_clk),
@@ -148,7 +149,7 @@ module tb_dbg_cmd_streamer;
     reg        s_par;
     integer    si;
     always @(posedge dbg_swclk) begin
-        if (target_mode == 1 && !tgt_swdio_oe) begin
+        if (target_mode == 1 && !tgt_swdio_oe && dbg_swclk === 1'b1) begin
             // Detect SWD request start bit (1) -> read 7 more bits
             if (dbg_swdio === 1'b1) begin
                 s_req[0] = 1'b1;
@@ -413,6 +414,21 @@ module tb_dbg_cmd_streamer;
             $display("  PASS [PIN_MUX_PAD7_HI]: dbg_pad[7]=1");
         end
         ahb_wr(32'h6000_0014, 32'h0000_0000); // release raw override
+        // Test 16-pad extended PIN_MUX_EXT0/1 (0x34/0x38): verify NUM_PADS=16, remap SWCLK->pad[15], disable DIR(31)
+        ahb_rd(32'h6000_0038, r); check_eq("PIN_MUX_EXT1_DEF", r, 32'h1006_0504);
+        ahb_wr(32'h6000_0034, 32'h0302_010F); // SWCLK=15, SWDIO=1, TDI=2, TDO=3
+        ahb_wr(32'h6000_0038, 32'h001F_0504); // nRST=4, nTRST=5, DIR=31(disabled)
+        ahb_rd(32'h6000_0034, r); check_eq("PIN_MUX_EXT0_15", r, 32'h0302_010F);
+        ahb_rd(32'h6000_0038, r); check_eq("PIN_MUX_EXT1_DIS", r, 32'h101F_0504);
+        ahb_wr(32'h6000_0014, 32'h0000_8101); // raw_en=1, swclk_oe=1, swclk_out=1
+        repeat (4) @(posedge fab_clk);
+        if (dbg_pad[15] !== 1'b1 || dbg_pad[6] !== 1'bz) begin
+            $display("ERROR [PIN_MUX_EXT_PAD15]: dbg_pad[15]=%b dbg_pad[6]=%b (expected 1, z)", dbg_pad[15], dbg_pad[6]);
+            errors = errors + 1;
+        end else begin
+            $display("  PASS [PIN_MUX_EXT_PAD15]: dbg_pad[15]=1 and disabled DIR pad[6]=z");
+        end
+        ahb_wr(32'h6000_0014, 32'h0000_0000); // release raw override
         ahb_wr(32'h6000_0030, 32'o6543210);   // restore default pad map
         push_cmd(32'h0100_1234); // OP_NOP push_marker=1 tag=0x1234
         pop_rsp(r); check_eq("NOP_MARKER", r, 32'h5A00_1234);
@@ -518,7 +534,7 @@ module tb_dbg_cmd_streamer;
         wait_idle();
 
         // 5. Hardware-Paced Loop Replay (4 timed SWD reads @ 30 MHz every 350 fab_clk cycles!)
-        target_mode = 1;
+        target_mode = 0;
         swd_rd_idx  = 0;
         swd_mem[0]  = 32'h1111_0001;
         swd_mem[1]  = 32'h2222_0002;
@@ -534,6 +550,7 @@ module tb_dbg_cmd_streamer;
         push_cmd(32'h1FF1_0001);              // [0] OP_CFG SWD 30 MHz
         push_cmd(32'h9100_0000);              // [1] OP_PACE_MARK push_ts=1
         push_cmd(32'h489F_0000);              // [2] OP_SWD_XFER rd=1, 1 word
+        target_mode = 1;
         // Arm loop_len=3, loop_en=1, run_en=1
         ahb_wr(32'h6000_0008, (32'd3 << 4) | 32'h0000_0006);
         pop_rsp(ts0); pop_rsp(d0);

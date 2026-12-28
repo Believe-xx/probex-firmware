@@ -177,8 +177,8 @@ bool arm_jtag_uses_protocol_v1(void)
 static bool read_idcode(uint64_t *value)
 {
     if (!instruction(ARM_JTAG_IR_IDCODE)) return false;
-#ifdef PROBEX_PA6_REGION_LIMIT
-    if (!s_bypass_taps && PROBEX_SWD_MONITOR_ACTIVE()) return pa6_jtag_idcode(value);
+#ifdef PROBEX_ARM_REGION_LIMIT
+    if (!s_bypass_taps && PROBEX_SWD_MONITOR_ACTIVE()) return PROBEX_JTAG_IDCODE(value);
 #endif
     if (!scan(false, 0U, 32U + s_bypass_taps, value))
         return false;
@@ -190,9 +190,9 @@ static bool dr_frame(unsigned request, uint32_t value, bool capture_data, uint64
 {
     if (probex_usb_protocol_reset_pending())
         return false;
-#ifdef PROBEX_PA6_REGION_LIMIT
+#ifdef PROBEX_ARM_REGION_LIMIT
     if (!s_bypass_taps && PROBEX_SWD_MONITOR_ACTIVE()) {
-        if (!pa6_jtag_scan35(request, value, response)) return false;
+        if (!PROBEX_JTAG_SCAN35(request, value, response)) return false;
         if (!capture_data) *response &= 7U;
         return true;
     }
@@ -666,11 +666,11 @@ static bool ap_scan(unsigned opcode, uint32_t payload, uint8_t *previous, uint32
     return true;
 }
 
-#ifdef PROBEX_PA6_REGION_LIMIT
+#ifdef PROBEX_ARM_REGION_LIMIT
 /* Keep SELECT and incrementing CSW across all groups. A TAR write
  * captures the preceding DRW value. ap_scan already knows how to
  * recover a discarded WAIT without replaying its accepted predecessor. */
-probex_status_t arm_jtag_read_regions(uint8_t ap, const pa6_region_t *runs, unsigned count,
+probex_status_t arm_jtag_read_regions(uint8_t ap, const probex_arm_region_t *runs, unsigned count,
                                      uint8_t *data)
 {
     const probex_status_t status = prepare_dap();

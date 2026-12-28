@@ -5,7 +5,9 @@
 ProbeX 的 [USB 协议](docs/ProbeX-Protocol.zh-CN.md)定义主机和调试探针之间的通信方式。可移植的 C11 内核负责会话、命令分派和目标访问。移植到其他 MCU 时，从[移植模板](ports/template/README.md)开始，实现平台接口、USB 驱动和板级引脚控制。
 
 使用 Raspberry Pi Pico 2？直接看 [刷写和接线步骤](ports/rp2350/README.md)。  
-使用 AGM AG32（`AG32VF303` / `AG32VF407` / `AG32VH407`）？直接看 [AG32 片上 FPGA 移植指南](ports/ag32/README.zh-CN.md)（[English](ports/ag32/README.md)）。
+使用 Raspberry Pi Pico 1（RP2040）？直接看 [Pico 1 移植指南](ports/rp2040/README.zh-CN.md)（[English](ports/rp2040/README.md)）。
+
+使用 AGM AG32（`AG32VF303` / `AG32VF407` / `AG32VH407` L100, TCX 48-pin / 32-pin 官方板）？直接看 [**AG32 零基础黑箱上手手册（免 SDK 改脚 + CMSIS-DAP 烧录）**](ports/ag32/QUICKSTART.zh-CN.md)（[English](ports/ag32/QUICKSTART.md)），完整架构与编译见 [AG32 移植指南](ports/ag32/README.zh-CN.md)。
 
 下文介绍当前 HPM53xx 参考移植的接线、调试能力和固件安装。各板型支持的通道不同，主机应在连接时查询。
 
@@ -91,9 +93,11 @@ USB 计时诊断默认关闭。构建时用 `-DPROBEX_USB_STOP_TRACE=ON` 开启�
 | **HPM5300EVK** | 全 6 种 | 固定 3.3 V EVK 电平、UART3 串口、**SPI `0x11`**（实例 0）、**GPIO `0x12`**。 | `.uf2`（TinyUF2）/ `flash_xip` |
 | **ProbeX OB**（`HPM5100EVKRevB`） | RISC-V JTAG 与 cJTAG（OScan1） | 板载 RISC-V 调试器，配 UART2 串口（不含 Arm 与 WCH）。 | `.uf2`（TinyUF2） |
 | **akaLink Lite** | Arm SWD/JTAG、RISC-V 四线 JTAG 与 cJTAG（OScan1）、Raw JTAG/cJTAG、WCH SDI 与 RVSWD | 20-pin `J103` 目标接口经 SN74LVC1T45 电平转换：A 侧固定 3.3 V，B 侧跟随目标 `VTref`；`PB10` ADC 采样 `VTref`（5.1k/5.1k 分压，`1.7–5.0 V`）并检测掉压；`PA26`/Q104 控制 `nSRST`；状态灯 `PB11`/`PB12`；UART2 CDC（`PA08`/`PA09`）与 TDI/TDO 共用。无可编程目标供电。 | .uf2 (TinyUF2) / `flash_xip` |
+| **akaLink Pro A.0** | 与 Lite 共用扫描引擎，增加 J103.3 nTRST | PB10 测量跟随电源 VEE。保留 UART2，新增 J103.17 UART3 RX。应用开启 J103.19 的 5 V | 同一份 TinyUF2 和应用 |
 | [**Raspberry Pi Pico 2 (RP2350)**](ports/rp2350/README.md) | Arm SWD / JTAG、RISC-V JTAG / cJTAG、WCH SDI / RVSWD | 固定 3.3 V，nRESET、UART0，USB 全速 | BOOTSEL，独立 UF2 |
 | [**MCU-Link Base PA6 (LPC55S69 双核)**](ports/lpc55s69/README.md) | Arm SWD / JTAG、RISC-V JTAG / cJTAG（OScan1）、Raw JTAG | VTref 电平转换，nRESET、UART、USB 高速 | J3 ISP，BIN / HEX / UF2（OScan1 仅离线验证） |
-| [**AGM AG32（`AG32VF303` / `VF407` / `VH407`）**](ports/ag32/README.zh-CN.md) | Arm SWD / JTAG、RISC-V JTAG、WCH SDI / RVSWD | 固定 3.3 V，nRESET、UART0、I2C0，USB 全速，8 脚纯 C `PIN_MUX` + 0-LUT GPIO 降级 | 单文件 `.bin`（`L100`/`L48`/`Q32`，内嵌 FPGA 比特流） |
+| [**Raspberry Pi Pico 1 (RP2040)**](ports/rp2040/README.zh-CN.md) | Arm SWD / JTAG、RISC-V JTAG / cJTAG、WCH SDI（10 MHz）/ RVSWD（25 MHz） | 固定 3.3 V，nRESET、UART0，USB 全速 | BOOTSEL，独立 UF2 |
+| [**AGM AG32（`AG32VF303` / `VF407` / `VH407` L100, TCX 48/32-pin）**](ports/ag32/QUICKSTART.zh-CN.md) | Arm SWD / JTAG、RISC-V JTAG、WCH SDI / RVSWD | 固定 3.3 V，nRESET、UART0，USB 全速，旧版 8 脚 / **16 脚排针交叉开关 + 免 SDK 改脚与 DAP 烧录** + 0-LUT 降级 | 单文件 `.bin`（`L48`/`Q32`/`L100`，内嵌 FPGA 比特流） |
 
 **Pico 2 是 ProbeX 首款 USB 全速探针。** 在 STM32F103ZET6 上用 30 MHz 时钟连续读写 SRAM，每次传 4 KiB，同时保留两个请求。计入 USB 往返后，SWD 读写分别达到 **1.069 和 0.881 MB/s**，JTAG 为 **1.069 和 0.880 MB/s**。
 
@@ -101,7 +105,7 @@ HPM53xx 发布配置使用 FGPIO 扫描。[发布打包脚本](scripts/package_r
 
 **HPM5300EVK 与 HPM5301EVK Lite** 共用四线 RISC-V JTAG 的 FGPIO 定时采样实现。采集单个 4 字节区域时，符合时钟和周期要求的短帧、跨帧及连续采集均可使用 GPTMR1，默认配置为 4 个缓冲区。HPM5300EVK 使用 HPM5361 模拟 Lite，构建时将 `PROBEX_BOARD` 和 `BOARD` 都设为 `hpm5300evk`，以保留该板的时钟初始化和板型标识。
 
-**ProbeX Lite** 是产品系列名。HSLink Pro（`hslink_pro`，板型 ID 3）和 akaLink Lite（`akalink_lite`，板型 ID 6）共用这个 USB 产品名。按板型选择固件，通过 `ENUM_TUNNELS` 确认外设能力。
+HSLink Pro（`hslink_pro`，板型 ID 3）和 akaLink Lite（`akalink_lite`，板型 ID 6）均显示为 **ProbeX Lite**。同一份 akaLink 应用在 akaLink Pro A.0（板型 ID 7）上显示为 **ProbeX Pro**。按板型选择固件，通过 `ENUM_TUNNELS` 确认外设能力。
 
 HSLink Pro v1.0、v1.2.1 和 v1.3.1 共用 `hslink_pro` UF2。固件读取 eFuse（OTP 第 70 字的高 24 位）识别硬件。v1.3.1 需要 `0x010301`，其他 1.3.x 版本保持目标端口关闭。未写入版本时沿用 v1.0 配置。
 
@@ -114,6 +118,9 @@ v1.3.1 的 `ADC_TVCC`（`PB09`）采样的是 `P_EN`（`PY00`）开关之后的 
 **HSLink Pro 外部 SPI** 使用调试口上的 SPI2，对应逻辑实例 0。TCK（PB11）接 SCLK，TDI（PB13）接 MOSI，TDO（PB12）接 MISO，TMS（PA29）接低有效片选，同时连接地线与 VTref。使用前先释放调试会话。默认固件支持单线 SPI 模式 0–3、DMA、全双工、半双工、跨帧保持片选和分阶段传输。不支持双线、四线或 FPGA 配置 GPIO。
 
 **ProbeX Lite（akaLink Lite）** 与 HSLink Pro 共用 FGPIO 扫描引擎。四线 JTAG 支持 100、500 kHz 以及 1、2、3、4、5、8、10、12、15、18、20、30 MHz；Arm SWD 支持 100、500 kHz 以及 1、2、3、4、8、10、12、15、18、20、30 MHz。Arm SWD、Arm JTAG、RISC-V JTAG 和 cJTAG OScan1 的频率范围为 100 kHz 至 30 MHz，WCH SDI 参考时钟为 100 kHz 至 9 MHz，短帧 RVSWD 为 100 kHz 至 20 MHz。另支持 Raw JTAG 和 cJTAG。SWIO 接 J103.7，SWCLK 接 J103.9。akaLink Lite 默认构建 TinyUF2 应用。
+
+**Arm SWO 仅支持 akaLink Lite（profile 6）**。沿用 J103.13 的 TDO 线（PA09，UART2 RX DMA）。目标端配置为 NRZ，使用 SWD 并保持 CDC DTR 为低。启动前通过 Arm `0x03/0x11` 查询 CAPS。START 后持续发送 READ，空闲时也要轮询，采集没有时长上限。STOP 冻结未读尾包并保留 UART，读完后发送 RELEASE 恢复 CDC 并允许 JTAG。会话复位或新的 HELLO 会丢弃本次采集。共用镜像的 Pro 返回 SWO 不可用。
+
 ```sh
 cmake -S . -B build/akalink-lite-uf2 -G Ninja -DCMAKE_BUILD_TYPE=Release -DTOOLCHAIN=nds-gcc \
       -DPROBEX_BOARD=akalink_lite -DBOARD=hpm5301evklite -DHPM_BUILD_TYPE=flash_uf2
@@ -136,9 +143,15 @@ akaLink Lite 将低速 JTAG、cJTAG 和 SWD 扫描循环常驻 ILM。Auto 每次
 
 指示灯将低于 0.5 V 的 VTref 视为未接目标板。调试仍要求 VTref 在 1.7–5.0 V 范围内。单独使用 CDC 串口不会触发黄灯。
 
-**USB 更新**　在 ProbeX Desktop 中按序列号选择 akaLink Lite 板卡，点击“进入 UF2 Bootloader”。确认 `HPMBOOT/INFO_UF2.TXT` 中的板型为 `akalink_lite`，将 `build/akalink-lite-uf2/output/probex.uf2` 复制到该盘，等待自动重启。PA09 接 TDO，不能使用 EVK 的按键方法。
+**akaLink 统一固件**　Lite 和 Pro A.0 均使用构建目标 `akalink_lite` 和发布包的 `images/AkaLink.uf2`。仅应用读取 PB08/PB09。高高为 Lite（ID 6，单 CDC），高低为 Pro（ID 7，双 CDC），其他组合进入 ROM ISP。Pro 的第二路 CDC 打开 DTR 后从 J103.17 接收目标 TX，四线 JTAG 期间仍可用。引导不操作 PB13。应用识别到 Pro 后才开启 J103.19 的 5 V，升级期间可能一直没有供电。连接自供电目标时隔离该脚。
 
-**首次安装**　可使用发布包中的 `boot/akalink_lite_bootloader.bin`，也可单独构建。
+旧版 Lite TinyUF2 可直接更新应用。原厂 Pro 或早期专用 Pro 引导需先备份整片并验证 J102 恢复通道，然后安装统一引导。原厂 DFU 和 WebHID 会被替换。保留末尾 8 KiB，避免整片擦除。新版引导仅在所有页写入并回读匹配后写入启动标识。中断后重新上电，若标识无效，重新复制完整 UF2。旧版 Lite 应用可回刷，缺少 Pro 专用功能。通用 HPM 标识无法区分其他 HPM 板卡，也不提供整包校验。
+
+**硬件进入 UF2**　安装新版统一引导后，Lite 和 Pro A.0 均可在上电或复位时短接 J101.1（PA10）和 J101.2（3.3 V）。出现 HPMBOOT 后移除短接，以便升级后自动进入应用。仅更新应用不会改变旧引导的行为。
+
+**USB 更新**　Lite 序列号前缀为 PXLITE-，Pro 为 PXPRO-。旧版 Pro 升级后可按不变的末八位重新选择探针。在 ProbeX Desktop 中按序列号选择 akaLink 板卡，点击“进入 UF2 Bootloader”。确认 `HPMBOOT/INFO_UF2.TXT` 中的板型为 `akalink`（旧版为 `akalink_lite`），将 `build/akalink-lite-uf2/output/probex.uf2` 复制到该盘，等待自动重启。PA09 接 TDO，不能使用 EVK 的按键方法。
+
+**首次安装**　可使用发布包中的 `boot/AkaLinkBootloader.bin`，也可单独构建。
 ```sh
 cmake -S uf2_boot -B build/boot-akalink-lite -G Ninja -DUF2_BOOT_BOARD=akalink_lite -DCMAKE_BUILD_TYPE=Release
 cmake --build build/boot-akalink-lite
@@ -149,7 +162,7 @@ cmake --build build/boot-akalink-lite
 akaLink Lite 每 5 ms 轮询一次 VTref。连续三次采样缺失或超出范围时，固件判定参考电压丢失，释放调试引脚和复位信号。上电或参考电压丢失后，需连续两次采样在范围内才允许调试。
 上游 `application_5301` 固件按 HPM5301 配置，akaLink Lite 板实际主控为 `HPM5301IEG1`，与本移植使用的 SDK 配置一致。akaLink Lite BOM 中没有外部 Flash，而上游 `Flash_Memory_Map.md` 描述了外置 Flash。上游 LED 文档把 `VTref` 分压写为 10k/10k，原理图实际为 5.1k/5.1k（`R117`/`R133`），本移植按原理图实现。
 
-**ProbeX OB 的正式性能上限（FGPIO 发布版）为四线 JTAG `30 MHz`、cJTAG OScan1 `25 MHz`。** 30 MHz JTAG 的发布门禁使用 ProbeX OB + HPM5100EVK：单个 4 B 区域、5 µs 周期（`200 kHz`）、每帧 480 样本、两轮各 2,000,000 点，要求零晚帧且所有间隔在 ±5% 内。发布打包脚本还会要求周期采样热路径符号全部驻留 ILM/RAM。
+**ProbeX OB 的正式性能上限（FGPIO 发布版）为四线 JTAG `30 MHz`、cJTAG OScan1 `25 MHz`。** 30 MHz JTAG 的发布门禁使用 ProbeX OB + HPM5100EVK：单个 4 B 区域、5 µs 周期（`200 kHz`）、每帧 480 样本、两轮各 2,000,000 点，要求零晚帧且所有间隔在 ±5% 内。发布打包脚本还会要求周期采样热路径符号全部驻留 ILM/RAM。[只读 XIP 验收步骤](docs/ob-30mhz-xip.zh-CN.md)还要求逐点匹配 `0x80000000` 处的固定字 `0x464C457F`，两轮均不得出现异值。
 
 ProbeX OB 与 Lite 共用 RV32 原生调试命令和 JTAG/cJTAG 连续采样逻辑。OB 的 Control `0x2A` 只声明 RISC-V JTAG 与 cJTAG。四线 JTAG 在 30 MHz 下以 5 µs 周期采集单个 4 字节区域时，若请求至少两个样本且能在协商的一帧内返回，定时器会直接填充该帧。跨帧和无限采集沿用 OB 的连续流路径，默认使用八个缓冲区。
 

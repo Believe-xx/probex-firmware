@@ -5,7 +5,9 @@
 The [ProbeX USB protocol](docs/ProbeX-Protocol.md) defines how hosts communicate with debug probes. A portable C11 core handles sessions, command dispatch and target access. To bring it to another MCU, start with the [porting template](ports/template/README.md) and implement the platform, USB and board interfaces.
 
 Using a Raspberry Pi Pico 2? Start with the [installation and wiring guide](ports/rp2350/README.md).  
-Using an AGM AG32 (`AG32VF303` / `AG32VF407` / `AG32VH407`)? Start with the [AG32 FPGA-accelerated port guide](ports/ag32/README.md) ([简体中文](ports/ag32/README.zh-CN.md)).
+Using a Raspberry Pi Pico 1 (RP2040)? Start with the [Pico 1 port guide](ports/rp2040/README.md) ([简体中文](ports/rp2040/README.zh-CN.md)).
+
+Using an AGM AG32 (`AG32VF303` / `AG32VF407` / `AG32VH407` L100, TCX 48-pin / 32-pin official boards)? Start with the [**AG32 Zero-SDK Quickstart (Pin Remap + CMSIS-DAP Flash)**](ports/ag32/QUICKSTART.md) ([简体中文](ports/ag32/QUICKSTART.zh-CN.md)), or see the [full AG32 port guide](ports/ag32/README.md).
 
 This guide covers wiring, features and installation for the HPM53xx reference port. Available tunnels vary by board. Discover them at connection time.
 
@@ -91,9 +93,11 @@ For USB timing diagnostics, build with `-DPROBEX_USB_STOP_TRACE=ON` (off by defa
 | **HPM5300EVK** | All 6 | Fixed 3.3 V EVK rail, UART3 CDC, **SPI `0x11`** (inst 0), **GPIO `0x12`**. | `.uf2` (TinyUF2) / `flash_xip` |
 | **ProbeX OB** (`HPM5100EVKRevB`) | RISC-V JTAG & cJTAG (OScan1) | Onboard RISC-V debugger with UART2 CDC (Arm & WCH disabled). | `.uf2` (TinyUF2) |
 | **akaLink Lite** | Arm SWD/JTAG, RISC-V 4-wire JTAG & cJTAG (OScan1), raw JTAG/cJTAG, WCH SDI &amp; RVSWD | Target 20-pin `J103` via SN74LVC1T45 level translators: fixed 3.3 V A-side and target `VTref` B-side, `VTref` ADC sense (`PB10`, 5.1k/5.1k divider, `1.7–5.0 V`) with loss detection, `nSRST` via `PA26`/Q104, status LEDs (`PB11`/`PB12`), UART2 CDC (`PA08`/`PA09`) shared with TDI/TDO. No programmable target supply. | .uf2 (TinyUF2) / `flash_xip` |
+| **akaLink Pro A.0** | Lite scan engine plus nTRST on J103.3 | PB10 measures VEE. Shared UART2 plus UART3 RX on J103.17. The app enables 5 V on J103.19 | Same TinyUF2 and application |
 | [**Raspberry Pi Pico 2 (RP2350)**](ports/rp2350/README.md) | Arm SWD / JTAG, RISC-V JTAG / cJTAG, WCH SDI / RVSWD | Fixed 3.3 V, nRESET, UART0, USB Full Speed | BOOTSEL, standalone UF2 |
 | [**MCU-Link Base PA6 (dual-core LPC55S69)**](ports/lpc55s69/README.md) | Arm SWD / JTAG, RISC-V JTAG / cJTAG (OScan1), Raw JTAG | VTref level shifting, nRESET, UART, USB HS | J3 ISP, BIN / HEX / UF2 (OScan1 tested offline) |
-| [**AGM AG32 (`AG32VF303` / `VF407` / `VH407`)**](ports/ag32/README.md) | Arm SWD / JTAG, RISC-V JTAG, WCH SDI / RVSWD | Fixed 3.3 V, nRESET, UART0, I2C0, USB Full Speed, 8-pin C `PIN_MUX` + 0-LUT GPIO fallback | Single-file `.bin` (`L100` / `L48` / `Q32`, embedded FPGA bitstream) |
+| [**Raspberry Pi Pico 1 (RP2040)**](ports/rp2040/README.md) | Arm SWD / JTAG, RISC-V JTAG / cJTAG, WCH SDI (10 MHz) / RVSWD (25 MHz) | Fixed 3.3 V, nRESET, UART0, USB Full Speed | BOOTSEL, standalone UF2 |
+| [**AGM AG32 (`AG32VF303` / `VF407` / `VH407` L100, TCX 48/32-pin)**](ports/ag32/QUICKSTART.md) | Arm SWD / JTAG, RISC-V JTAG, WCH SDI / RVSWD | Fixed 3.3 V, nRESET, UART0, USB Full Speed, 8-pad legacy / **16-pad header crossbar + zero-SDK remap & DAP flash** + 0-LUT fallback | Single-file `.bin` (`L48` / `Q32` / `L100`, embedded FPGA bitstream) |
 
 **Pico 2 is the first ProbeX board with USB Full Speed.** At 30 MHz, two queued 4 KiB transfers to STM32F103ZET6 SRAM reached **1.069 MB/s read and 0.881 MB/s write** over SWD, including USB. JTAG reached **1.069 MB/s read and 0.880 MB/s write**.
 
@@ -101,7 +105,7 @@ HPM53xx release builds use FGPIO scans. [The release packager](scripts/package_r
 
 **HPM5300EVK and HPM5301EVK Lite** share the FGPIO sampler for four-wire RISC-V JTAG. For a single 4-byte region, short, multi-frame and open-ended captures can use GPTMR1 when the clock and period permit. Both boards default to four buffers. To emulate Lite on the HPM5300EVK's HPM5361, set both `PROBEX_BOARD` and `BOARD` to `hpm5300evk` to preserve its clock setup and board identity.
 
-**ProbeX Lite** is the product family. HSLink Pro (`hslink_pro`, profile 3) and akaLink Lite (`akalink_lite`, profile 6) share this USB product name. Use the board profile to select firmware and check `ENUM_TUNNELS` for peripheral support.
+HSLink Pro (`hslink_pro`, profile 3) and akaLink Lite (`akalink_lite`, profile 6) appear as **ProbeX Lite**. The same akaLink image detects akaLink Pro A.0 (profile 7) and reports **ProbeX Pro**. Use the board profile to select firmware and check `ENUM_TUNNELS` for peripheral support.
 
 HSLink Pro v1.0, v1.2.1 and v1.3.1 share the `hslink_pro` UF2. Firmware reads the upper 24 bits of eFuse (OTP word 70). HSLink Pro v1.3.1 requires `0x010301`. Other 1.3.x revisions keep the target port disabled. A blank version selects the v1.0 configuration.
 
@@ -114,6 +118,9 @@ After cJTAG, the first four-wire JTAG configuration that requests a TAP reset al
 **HSLink Pro external SPI** uses SPI2 as logical instance 0 on the debug connector. Connect TCK (PB11) to SCLK, TDI (PB13) to MOSI, TDO (PB12) to MISO and TMS (PA29) to active-low CS. Connect ground and VTref. Release the debug session before opening SPI. The default firmware supports single-lane SPI modes 0–3, DMA, full and half duplex, held CS and phased transfers. Dual/quad I/O and FPGA configuration GPIO are unavailable.
 
 **ProbeX Lite (akaLink Lite)** shares the HSLink Pro FGPIO scan engines. Four-wire JTAG supports 100 and 500 kHz and 1, 2, 3, 4, 5, 8, 10, 12, 15, 18, 20 and 30 MHz. Arm SWD uses 100 and 500 kHz and 1, 2, 3, 4, 8, 10, 12, 15, 18, 20 and 30 MHz. Arm SWD, Arm JTAG, RISC-V JTAG and cJTAG OScan1 span 100 kHz to 30 MHz. WCH SDI reference clocks span 100 kHz to 9 MHz and short-frame RVSWD spans 100 kHz to 20 MHz. Raw JTAG and cJTAG are also available. Use J103.7 for SWIO and J103.9 for SWCLK. The default akaLink Lite build targets TinyUF2.
+
+**Arm SWO on akaLink Lite (profile 6 only)** uses the existing TDO wire on J103.13 (PA09, UART2 RX DMA). Configure the target for NRZ, leave CDC DTR low and use SWD. Query CAPS on Arm `0x03/0x11` before START. Keep issuing READ even when the line is quiet. Capture has no time limit. STOP freezes the unread tail and keeps the UART reserved. Drain it with READ, then RELEASE to restore CDC and allow JTAG. A session reset or new HELLO discards the capture. The shared Pro image reports SWO unavailable.
+
 ```sh
 cmake -S . -B build/akalink-lite-uf2 -G Ninja -DCMAKE_BUILD_TYPE=Release -DTOOLCHAIN=nds-gcc \
       -DPROBEX_BOARD=akalink_lite -DBOARD=hpm5301evklite -DHPM_BUILD_TYPE=flash_uf2
@@ -136,9 +143,15 @@ akaLink Lite keeps low-speed JTAG, cJTAG and SWD scan loops in ILM. Auto loads t
 
 Below 0.5 V the indicator treats VTref as absent. The debug interlock still requires 1.7–5.0 V. CDC traffic alone does not trigger LED2.
 
-**USB update** — In ProbeX Desktop, select the akaLink Lite board by serial number and choose **Enter UF2 Bootloader**. Check that `HPMBOOT/INFO_UF2.TXT` identifies `akalink_lite`, then copy `build/akalink-lite-uf2/output/probex.uf2` to that volume. Wait for automatic reboot. PA09 is TDO, so the EVK button procedure does not apply.
+**Unified akaLink firmware** — Build `akalink_lite` for either model and use `images/AkaLink.uf2`. Only the application samples PB08/PB09. High/high selects Lite (ID 6, one CDC), high/low selects Pro A.0 (ID 7, two CDCs). Other combinations enter ROM ISP. Assert DTR on the second Pro CDC to receive target TX on J103.17 even during four-wire JTAG. Only the Pro application enables 5 V on J103.19. The loader leaves PB13 untouched. Power may be absent throughout an update. Isolate that pin on self-powered targets.
 
-**First installation** — Use `boot/akalink_lite_bootloader.bin` from the release ZIP or build the loader separately.
+Legacy Lite TinyUF2 accepts the app directly. For stock Pro or the earlier dedicated Pro loader, back up the full flash and verify J102 recovery before replacing the loader. This replaces factory DFU and WebHID. Preserve the last 8 KiB and avoid mass erase. The new loader writes the boot signature after verifying all programmed pages. After an interruption, power-cycle and recopy the full UF2 if the signature is invalid. Older Lite apps lack Pro features. The shared HPM family ID cannot distinguish other HPM boards or verify whole-image integrity.
+
+**Hardware UF2 entry** — With the updated unified loader, bridge J101.1 (PA10) to J101.2 (3.3 V) at power-on or reset on either model. Remove the jumper when HPMBOOT appears so the next reset starts the application. Updating only the application leaves the old loader unchanged.
+
+**USB update** — Lite uses the serial prefix `PXLITE-` and Pro uses `PXPRO-`. After upgrading Pro, reselect it using the same eight trailing digits. In ProbeX Desktop, select the akaLink board by serial number and choose **Enter UF2 Bootloader**. Check that `HPMBOOT/INFO_UF2.TXT` identifies `akalink` (legacy `akalink_lite`), then copy `build/akalink-lite-uf2/output/probex.uf2` to that volume. Wait for automatic reboot. PA09 is TDO, so the EVK button procedure does not apply.
+
+**First installation** — Use `boot/AkaLinkBootloader.bin` from the release ZIP or build the loader separately.
 ```sh
 cmake -S uf2_boot -B build/boot-akalink-lite -G Ninja -DUF2_BOOT_BOARD=akalink_lite -DCMAKE_BUILD_TYPE=Release
 cmake --build build/boot-akalink-lite
@@ -149,7 +162,7 @@ Back up the probe first. Program `build/boot-akalink-lite/output/akalink_lite_bo
 akaLink Lite treats three consecutive missing or out-of-range VTref samples (5 ms polling interval) as a loss of reference. It releases debug pins and reset, and requires two consecutive in-range readings before enabling debug at startup or after a loss.
 The upstream `application_5301` firmware targets HPM5301, and the akaLink Lite board uses `HPM5301IEG1`, matching the SDK configuration used here. The akaLink Lite BOM has no external flash memory even though the upstream `Flash_Memory_Map.md` describes one. The upstream LED documentation also mentions a 10k/10k `VTref` divider; the schematic uses 5.1k/5.1k (`R117`/`R133`), which this port follows.
 
-**ProbeX OB formal ceiling (FGPIO release): four-wire JTAG `30 MHz`; cJTAG OScan1 `25 MHz`.** The 30 MHz JTAG release gate is the ProbeX OB + HPM5100EVK profile: one 4 B region, 5 us period (`200 kHz`), 480 samples/frame, two independent 2,000,000-sample runs, zero late frames and all intervals within ±5%. The release packager also requires every paced-sampling hot symbol to remain in ILM/RAM.
+**ProbeX OB formal ceiling (FGPIO release): four-wire JTAG `30 MHz`; cJTAG OScan1 `25 MHz`.** The 30 MHz JTAG release gate is the ProbeX OB + HPM5100EVK profile: one 4 B region, 5 us period (`200 kHz`), 480 samples/frame, two independent 2,000,000-sample runs, zero late frames and all intervals within ±5%. The release packager also requires every paced-sampling hot symbol to remain in ILM/RAM. The [read-only XIP procedure](docs/ob-30mhz-xip.zh-CN.md) also requires every sample from `0x80000000` to match `0x464C457F` in both runs.
 
 ProbeX OB and Lite share the RV32 native debug commands and continuous JTAG/cJTAG sampler. On OB, Control `0x2A` advertises only RISC-V JTAG and cJTAG. For a single 4-byte region at 30 MHz JTAG and a 5 µs period, a finite capture of at least two samples that fits in one negotiated reply uses the timer to fill that reply. Multi-frame and open-ended captures retain the OB streaming path with eight buffers by default.
 

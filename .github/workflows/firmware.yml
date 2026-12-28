@@ -180,6 +180,81 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  pico1:
+    name: Build Pico 1 UF2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Check out Pico SDK 2.2.0
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: raspberrypi/pico-sdk
+          ref: a1438dff1d38bd9c65dbd693f0e5db4b9ae91779
+          path: .pico-sdk
+          persist-credentials: false
+
+      - name: Check out CherryUSB
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: cherry-embedded/CherryUSB
+          ref: b6076abe8b1ebd38416ceed27b30d9533f870970
+          path: .cherryusb
+          persist-credentials: false
+
+      - name: Check out picotool 2.2.0
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: raspberrypi/picotool
+          ref: a7eb3988f0645239185fadb4e25d8279478c2dbb
+          path: .picotool
+          persist-credentials: false
+
+      - name: Install Arm toolchain and build host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib ninja-build
+          cmake -S .picotool -B build/tools -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DPICO_SDK_PATH="$PWD/.pico-sdk" -DPICOTOOL_NO_LIBUSB=1 -DPICOTOOL_NO_PICO=1 \
+            -DCMAKE_INSTALL_PREFIX="$PWD/build/host"
+          cmake --build build/tools --target install -j 3
+
+      - name: Build and check RP2040 image
+        run: |
+          args=()
+          expected_version=$(<firmware/VERSION)
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            expected_version="${GITHUB_REF_NAME#v}"
+            args+=("-DPROBEX_VERSION=$expected_version")
+          fi
+          cmake -S firmware -B build/pico1 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DPROBEX_PORT=rp2040 -DPICO_SDK_PATH="$PWD/.pico-sdk" \
+            -DPROBEX_CHERRYUSB_DIR="$PWD/.cherryusb" -Dpicotool_DIR="$PWD/build/host/lib/cmake/picotool" "${args[@]}"
+          cmake --build build/pico1 -j 3
+          python3 firmware/tests/pico1_pio_sampling_test.py build/pico1/pioasm-install/pioasm/pioasm
+          mkdir -p dist
+          cp build/pico1/probex.uf2 dist/ProbeX-Pico1-RP2040.uf2
+          cd dist
+          ../build/host/bin/picotool info ProbeX-Pico1-RP2040.uf2 | tee ../build/image-info
+          grep -F "family ID 'rp2040'" ../build/image-info
+          test "$(awk '$1 == "version:" {print $2}' ../build/image-info)" = "$expected_version"
+          sha256sum ProbeX-Pico1-RP2040.uf2 | tee ProbeX-Pico1-RP2040.uf2.sha256 >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload standalone UF2 and SHA-256
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ProbeX-Pico1-RP2040
+          path: dist/ProbeX-Pico1-RP2040.uf2*
+          if-no-files-found: error
+          retention-days: 30
+
   ag32:
     name: Build AG32 (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -232,13 +307,17 @@ jobs:
 
       - name: Run AG32 host unit test and Python syntax checks
         run: |
-          gcc -std=c11 -Wall -Wextra -Werror -DPROBEX_AG32_HOST_TEST=1 \
-            -Ifirmware/boards/ag32_fpga -Ifirmware/src \
+          gcc -std=c11 -Wall -Wextra -Werror -DPROBEX_AG32_HOST_TEST=1 -DPROBEX_ENABLE_CJTAG=1 \
+            -Ifirmware/boards/ag32_fpga -Ifirmware/boards -Ifirmware/ports/ag32 \
+            -Ifirmware/src -Ifirmware/src/core -Ifirmware/src/jtag -Ifirmware/src/pal \
+            -Ifirmware/src/protocol -Ifirmware/src/target -Ifirmware/src/usb \
             firmware/tests/ag32_fpga_stream_test.c firmware/boards/ag32_fpga/ag32_dbg_fpga.c \
+            firmware/boards/ag32_fpga/ag32_cjtag.c \
             -o "${RUNNER_TEMP}/ag32_fpga_stream_test"
           "${RUNNER_TEMP}/ag32_fpga_stream_test"
           py="$(command -v python3 || command -v python)"
-          "$py" -m py_compile fpga/ag32_fpga/build_ag32_fpga.py firmware/tests/ag32_0x10_stream_test.py
+          "$py" -m py_compile fpga/ag32_fpga/build_ag32_fpga.py firmware/ports/ag32/ag32_pinmap.py firmware/tests/ag32_0x10_stream_test.py
+          "$py" firmware/ports/ag32/ag32_pinmap.py --show all >/dev/null
 
       - name: Build and verify AG32 firmware images (L100 / L48 / Q32 / 0-LUT)
         run: |
@@ -250,43 +329,56 @@ jobs:
             args+=("-DPROBEX_VERSION=${GITHUB_REF_NAME#v}")
           fi
           mkdir -p dist
-          for cfg in "l100:fpga" "l48:fpga" "q32:fpga" "l100:gpio-allpins"; do
-            pkg="${cfg%%:*}"
+          py="$(command -v python3 || command -v python)"
+          for cfg in l100:fpga l48:fpga q32:fpga l100:gpio-allpins l48:gpio-allpins q32:gpio-allpins \
+                     l48-tcx:fpga q32-tcx:fpga l48-tcx:gpio-allpins q32-tcx:gpio-allpins; do
+            board="${cfg%%:*}"
+            pkg="${board%-tcx}"
+            tcx=OFF
+            if [[ "$board" == *-tcx ]]; then tcx=ON; fi
             mode="${cfg##*:}"
-            b="build/ag32-${pkg}-${mode}"
+            b="build/ag32-${board}-${mode}"
             cmake -S firmware -B "$b" -G Ninja -DCMAKE_BUILD_TYPE=Release \
               -DPROBEX_PORT=ag32 \
               -DCMAKE_TOOLCHAIN_FILE=ports/ag32/gcc-ag32.cmake \
               -DAG32_SDK_DIR="$ROOT/.ag32-sdk" \
               -DPROBEX_CHERRYUSB_DIR="$ROOT/.cherryusb" \
-              -DAG32_PACKAGE="$pkg" \
+              -DAG32_PACKAGE="$pkg" -DAG32_TCX="$tcx" \
               -DAG32_BITSTREAM_MODE="$mode" \
               "${args[@]}"
             cmake --build "$b" -j 4
             bin_sz="$(wc -c < "$b/probex.bin")"
             itim_sz="$("$SIZE_TOOL" -A "$b/probex" | awk '$1==".text.itim"{print $2}')"
             sram_sz="$("$SIZE_TOOL" -A "$b/probex" | awk '$1==".text.sram"{print $2}')"
-            echo "AG32 ${pkg}/${mode}: bin=${bin_sz}B (<=262144), .text.itim=${itim_sz}B (<=12288), .text.sram=${sram_sz}B (>0)"
+            echo "AG32 ${board}/${mode}: bin=${bin_sz}B (<=262144), .text.itim=${itim_sz}B (<=12288), .text.sram=${sram_sz}B (>0)"
             test "$bin_sz" -le 262144
             test "$itim_sz" -le 12288
             test "$sram_sz" -gt 0
-            cp "$b/probex.bin" "dist/ProbeX-AG32-${pkg}-${mode}.bin"
+            image="dist/ProbeX-AG32-${board}-${mode}.bin"
+            cp "$b/probex.bin" "$image"
           done
+          "$py" firmware/tests/ag32_images_test.py
+          # Verify zero-compiler binary pin patching roundtrip on both official 48-pin and 32-pin images
+          "$py" firmware/ports/ag32/ag32_pinmap.py --in dist/ProbeX-AG32-l48-tcx-fpga.bin --out "${RUNNER_TEMP}/l48_patched.bin" \
+            --swclk U4-15 --swdio U4-16 --nrst PIN_35 --ntrst none --dir none
+          "$py" firmware/ports/ag32/ag32_pinmap.py --inspect "${RUNNER_TEMP}/l48_patched.bin"
+          "$py" firmware/ports/ag32/ag32_pinmap.py --in dist/ProbeX-AG32-q32-tcx-fpga.bin --out "${RUNNER_TEMP}/q32_patched.bin" \
+            --swclk U4-15 --swdio U4-16 --nrst H5-7 --ntrst none --dir none
+          "$py" firmware/ports/ag32/ag32_pinmap.py --inspect "${RUNNER_TEMP}/q32_patched.bin"
+          cp firmware/ports/ag32/{ag32_pinmap.py,ag32_dap_flash.cfg,QUICKSTART.md,QUICKSTART.zh-CN.md} dist/
           (cd dist && sha256sum ProbeX-AG32-*.bin | tee SHA256SUMS >> "$GITHUB_STEP_SUMMARY")
 
       - name: Upload AG32 images and SHA-256
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ProbeX-AG32-${{ matrix.os }}
-          path: |
-            dist/ProbeX-AG32-*.bin
-            dist/SHA256SUMS
+          path: dist/
           if-no-files-found: error
           retention-days: 30
 
   release:
     name: Publish GitHub Release
-    needs: [build, pico2]
+    needs: [build, pico2, pico1]
     if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created == true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -308,9 +400,13 @@ jobs:
           fi
           gh run download "$GITHUB_RUN_ID" --name "$BUNDLE" --dir bundle
           gh run download "$GITHUB_RUN_ID" --name ProbeX-Pico2-RP2350 --dir bundle
+          gh run download "$GITHUB_RUN_ID" --name ProbeX-Pico1-RP2040 --dir bundle
           cd bundle
           sha256sum ProbeX-Pico2-RP2350.uf2 | diff - ProbeX-Pico2-RP2350.uf2.sha256
+          sha256sum ProbeX-Pico1-RP2040.uf2 | diff - ProbeX-Pico1-RP2040.uf2.sha256
           sha256sum "$BUNDLE.zip" | diff - "$BUNDLE.zip.sha256"
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
             --notes-file release-notes.md --title "ProbeX Firmware $GITHUB_REF_NAME" \
-            "$BUNDLE.zip" "$BUNDLE.zip.sha256" ProbeX-Pico2-RP2350.uf2 ProbeX-Pico2-RP2350.uf2.sha256
+            "$BUNDLE.zip" "$BUNDLE.zip.sha256" \
+            ProbeX-Pico2-RP2350.uf2 ProbeX-Pico2-RP2350.uf2.sha256 \
+            ProbeX-Pico1-RP2040.uf2 ProbeX-Pico1-RP2040.uf2.sha256

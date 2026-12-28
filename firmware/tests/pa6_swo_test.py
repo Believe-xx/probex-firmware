@@ -137,7 +137,7 @@ def functional(build):
     assert p.cmd(4) == (0, 2, position, 4, b"")
     assert p.cmd(2) == (0, 2, position, 0, b"tail")
     assert p.cmd(5)[1] == 0
-    assert p.word(PAD) & 15 == (15 if p.ezh else 0)
+    assert p.word(PAD) & 15 == 0
     p.call("probex_swd_stop")
     p.released()
     p.cmd(2, status=3)
@@ -192,7 +192,7 @@ def functional(build):
     print("PASS  SWO CAPS, rates, DMA chain, wrap, overrun, errors, JTAG exclusion, STOP/drain, reset, J4/J5")
 
 class Concurrent(Capture):
-    """Count M33 instructions at 1.5 cycles each and overlap EZH execution.
+    """Count M33 instructions at 1.5 cycles each.
     Charge command handoffs separately. Inject FC0 and FC3 traffic during
     the scan. Ignore host scheduling, exception entry and AHB contention.
     """
@@ -216,9 +216,6 @@ class Concurrent(Capture):
         self.pub = None
         self.cpu.hook_add(UC_HOOK_CODE, self.count)
         self.worker.hook_add(UC_HOOK_CODE, self.step)
-        if self.ezh:
-            a = self.ezh.base + 8
-            self.worker.hook_add(UC_HOOK_MEM_WRITE, self.job, begin=a, end=a)
         self.cpu.ctl_flush_tb()
         self.worker.ctl_flush_tb()
         self.epoch = self.ticks
@@ -242,21 +239,10 @@ class Concurrent(Capture):
         if self.baud and self.ticks >= self.next_byte:
             self.pump()
 
-    def job(self, c, a, p, s, value, u):
-        if value:
-            self.pub = self.ticks
 
     def read(self, c, a, addr, s, v, u):
         if self.timed and addr == TIMER:
             if c is self.worker:
-                if self.ezh and self.ezh.active:
-                    old = self.ezh.cycles
-                    self.ezh.run()
-                    elapsed = self.ezh.cycles-old
-                    if elapsed:
-                        assert self.pub is not None
-                        self.ticks = max(self.ticks, self.pub+elapsed)
-                        self.pub = None
                 self.ticks += 2
             self.put(TIMER, self.ticks)
             return
@@ -342,11 +328,7 @@ class Concurrent(Capture):
 if __name__ == "__main__":
     build = Path(sys.argv[1])
     functional(build)
-    for baud in (0, 8000000, 9600000):
-        p = Concurrent(build, baud)
-        if p.ezh:
-            p.bench(256, 6 if p.burst else 2)
-    if p.burst:
+    if Probe(build, revision=1).burst:
         # Bypass the receiver only for downstream stress. START still
         # uses 9.6 Mbaud. A 20 Mbaud START must fail in functional().
         Concurrent(build, 9600000, synthetic=True).bench(256, 3)

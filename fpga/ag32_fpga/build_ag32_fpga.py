@@ -36,6 +36,7 @@ OUT_DIR_DEFAULT = HERE / "prebuilt"
 PACKAGE_SPECS = {
     "l100": {
         "device": "AGRV2KL100",
+        "num_pads": 8,
         "usb_pins": {"PIN_70", "PIN_71"},
         "jtag_pins": {"PIN_72", "PIN_76", "PIN_77", "PIN_89", "PIN_90"},
         "fpga_ve": """SYSCLK 160
@@ -162,8 +163,9 @@ GPIO9_7      PIN_96
     },
     "l48": {
         "device": "AGRV2KL48",
+        "num_pads": 16,
         "usb_pins": {"PIN_32", "PIN_33"},
-        "jtag_pins": {"PIN_34", "PIN_37", "PIN_38", "PIN_39", "PIN_40"},
+        "jtag_pins": {"PIN_34", "PIN_37"},
         "fpga_ve": """SYSCLK 160
 BUSCLK 80
 HSECLK 8
@@ -172,30 +174,35 @@ PLLVCO 480.0
 
 USB0 device
 
-# CDC-UART bridge (UART0 on STM32 PA9/PA10 footprint)
-UART0_UARTTXD PIN_30
-UART0_UARTRXD PIN_31
+# CDC-UART bridge (UART0 on official 48-pin main U4 header: U4-11=PIN_16 TX, U4-12=PIN_17 RX)
+# Note: ROM UART0 ISP (BOOT0=1) still uses hardware boot pins J1 PIN_30/31 before FPGA loads.
+UART0_UARTTXD PIN_16
+UART0_UARTRXD PIN_17
 
-# Hardware I2C0 on PB6/PB7 footprint
-I2C0_SCL      PIN_42
-I2C0_SDA      PIN_43
+# Spare onboard LEDs (LED3/LED2 on U4-19/20)
+GPIO8_0       PIN_27
+GPIO8_1       PIN_28
 
-# GPIO8 pins for 0-LUT fallback / status LED (PB12..PB15 + PC13)
-GPIO8_0       PIN_25
-GPIO8_1       PIN_26
-GPIO8_2       PIN_27
-GPIO8_3       PIN_28
-GPIO4_0       PIN_2
-
-# 8-pin software-routable debug pad pool (PA2..PA7, PB0..PB1; remap in pure C via PIN_MUX @ 0x30!)
-dbg_pad[0]    PIN_15
-dbg_pad[1]    PIN_17
-dbg_pad[2]    PIN_16
-dbg_pad[3]    PIN_14
-dbg_pad[4]    PIN_18
-dbg_pad[5]    PIN_19
-dbg_pad[6]    PIN_13
-dbg_pad[7]    PIN_12
+# 16-pin software-routable debug pad pool covering the remaining official 48-pin U4 header IOs!
+# Reserved: PIN_2(50M CLK), PIN_16/17(CDC-UART0 on U4-11/12), PIN_20(BOOT1),
+#           PIN_32/33(USB1 Type-C), PIN_34/37(SWD), PIN_40..46(W25Q16)
+# Default U4-5..10: SWCLK=PIN_10, SWDIO=PIN_11, TDI=PIN_12, TDO=PIN_13, nRST=PIN_14, nTRST=PIN_15
+dbg_pad[0]    PIN_10
+dbg_pad[1]    PIN_11
+dbg_pad[2]    PIN_12
+dbg_pad[3]    PIN_13
+dbg_pad[4]    PIN_14
+dbg_pad[5]    PIN_15
+dbg_pad[6]    PIN_18
+dbg_pad[7]    PIN_19
+dbg_pad[8]    PIN_21
+dbg_pad[9]    PIN_22
+dbg_pad[10]   PIN_35
+dbg_pad[11]   PIN_38
+dbg_pad[12]   PIN_39
+dbg_pad[13]   PIN_29
+dbg_pad[14]   PIN_25
+dbg_pad[15]   PIN_26
 """,
         "allpins_ve": """SYSCLK 200
 BUSCLK 100
@@ -205,46 +212,48 @@ PLLVCO 600.0
 
 USB0 device
 
-# UART0 (GPIO6_1=RXD=PA10, GPIO7_6=TXD=PA9)
-GPIO7_6       PIN_30
-GPIO6_1       PIN_31
+# UART0 (GPIO7_6=TXD=PIN_16 U4-11, GPIO6_1=RXD=PIN_17 U4-12 — official 48-pin main U4 header)
+GPIO7_6       PIN_16
+GPIO6_1       PIN_17
 
-# I2C0 (GPIO3_4=SCL=PB6, GPIO3_5=SDA=PB7)
+# GPIO8 bank aligned to official 48-pin U4-5..10 so 0-LUT matches FPGA default pins:
+#   GPIO8_0=SWDIO(PIN_11), GPIO8_1=SWCLK(PIN_10), GPIO8_2=nRST(PIN_14),
+#   GPIO8_3=TDI(PIN_12),   GPIO8_4=TDO(PIN_13)
+GPIO8_0       PIN_11
+GPIO8_1       PIN_10
+GPIO8_2       PIN_14
+GPIO8_3       PIN_12
+GPIO8_4       PIN_13
+GPIO8_5       PIN_15
+GPIO8_6       PIN_18
+GPIO8_7       PIN_19
+
+# Remaining official U4 header pins + LEDs + spare pins (excludes USB PIN_32/33, SWD PIN_34/37, BOOT1 PIN_20)
+GPIO1_0       PIN_21
+GPIO1_1       PIN_22
+GPIO1_2       PIN_35
+GPIO1_3       PIN_38
+GPIO1_4       PIN_39
+GPIO1_5       PIN_29
+GPIO1_6       PIN_25
+GPIO1_7       PIN_26
+GPIO4_0       PIN_27
+GPIO4_1       PIN_28
+GPIO4_2       PIN_30
+GPIO4_3       PIN_31
 GPIO3_4       PIN_42
 GPIO3_5       PIN_43
-
-# SPI0 (GPIO0_0=SI=PA7, GPIO0_1=SO=PA6, GPIO4_5=SCK=PA5, GPIO4_6=CSN=PA4)
-GPIO0_0       PIN_17
-GPIO0_1       PIN_16
-GPIO4_5       PIN_15
-GPIO4_6       PIN_14
-
-# GPIO8 bank (PB12..PB15, PA0..PA3) + remaining free LQFP48 pins
-GPIO8_0       PIN_25
-GPIO8_1       PIN_26
-GPIO8_2       PIN_27
-GPIO8_3       PIN_28
-GPIO8_4       PIN_10
-GPIO8_5       PIN_11
-GPIO8_6       PIN_12
-GPIO8_7       PIN_13
-GPIO4_0       PIN_2
-GPIO1_0       PIN_18
-GPIO1_1       PIN_19
-GPIO1_2       PIN_20
-GPIO1_3       PIN_21
-GPIO1_4       PIN_22
-GPIO1_5       PIN_29
-GPIO1_6       PIN_35
-GPIO1_7       PIN_41
-GPIO2_0       PIN_45
-GPIO2_1       PIN_46
+GPIO2_0       PIN_40
+GPIO2_1       PIN_41
+GPIO2_2       PIN_45
+GPIO2_3       PIN_46
 """,
     },
     "q32": {
         "device": "AGRV2KQ32",
-        "usb_pins": {"PIN_21", "PIN_22"},
-        "jtag_pins": {"PIN_23", "PIN_24", "PIN_25", "PIN_26", "PIN_27"},
+        "num_pads": 16,
+        "usb_pins": {"PIN_22", "PIN_23"},
+        "jtag_pins": {"PIN_24", "PIN_25"},
         "fpga_ve": """SYSCLK 160
 BUSCLK 80
 HSECLK 8
@@ -253,26 +262,31 @@ PLLVCO 480.0
 
 USB0 device
 
-# CDC-UART bridge (UART0 on adjacent QFN32 pins 28/29)
-UART0_UARTTXD PIN_28
-UART0_UARTRXD PIN_29
+# CDC-UART bridge (UART0 on official 32-pin main U4 header: U4-19=PIN_29 TX, U4-20=PIN_31 RX)
+# Note: ROM UART0 ISP (BOOT0=1) still uses hardware boot pins J1 PIN_20/21 before FPGA loads.
+UART0_UARTTXD PIN_29
+UART0_UARTRXD PIN_31
 
-# GPIO8 pins for 0-LUT fallback / status LED
-GPIO8_0       PIN_7
-GPIO8_1       PIN_18
-GPIO8_2       PIN_19
-GPIO8_3       PIN_20
-GPIO4_0       PIN_1
-
-# 8-pin software-routable debug pad pool (PA1..PA7 + PIN_15; remap in pure C via PIN_MUX @ 0x30!)
-dbg_pad[0]    PIN_12
-dbg_pad[1]    PIN_14
-dbg_pad[2]    PIN_13
+# 16-pin software-routable debug pad pool covering all 14 remaining U4 IOs + J1 spare PIN_20/21!
+# Reserved: PIN_1(50M CLK), PIN_2/3(8M HSE crystal), PIN_15(BOOT1), PIN_22/23(USB1 Type-C),
+#           PIN_24/25(SWD), PIN_29/31(CDC-UART0 on U4-19/20)
+# Default U4-7..11 + U4-5: SWCLK=PIN_8, SWDIO=PIN_9, TDI=PIN_10, TDO=PIN_11, nRST=PIN_12, nTRST=PIN_5
+dbg_pad[0]    PIN_8
+dbg_pad[1]    PIN_9
+dbg_pad[2]    PIN_10
 dbg_pad[3]    PIN_11
-dbg_pad[4]    PIN_15
-dbg_pad[5]    PIN_10
-dbg_pad[6]    PIN_9
-dbg_pad[7]    PIN_8
+dbg_pad[4]    PIN_12
+dbg_pad[5]    PIN_5
+dbg_pad[6]    PIN_28
+dbg_pad[7]    PIN_13
+dbg_pad[8]    PIN_14
+dbg_pad[9]    PIN_18
+dbg_pad[10]   PIN_19
+dbg_pad[11]   PIN_7
+dbg_pad[12]   PIN_26
+dbg_pad[13]   PIN_27
+dbg_pad[14]   PIN_20
+dbg_pad[15]   PIN_21
 """,
         "allpins_ve": """SYSCLK 200
 BUSCLK 100
@@ -282,32 +296,31 @@ PLLVCO 600.0
 
 USB0 device
 
-# UART0 (GPIO7_6=TXD, GPIO6_1=RXD)
-GPIO7_6       PIN_28
-GPIO6_1       PIN_29
+# UART0 (GPIO7_6=TXD=PIN_29 U4-19, GPIO6_1=RXD=PIN_31 U4-20 — official 32-pin main U4 header)
+GPIO7_6       PIN_29
+GPIO6_1       PIN_31
 
-# SPI0 (GPIO0_0=SI, GPIO0_1=SO, GPIO4_5=SCK, GPIO4_6=CSN)
-GPIO0_0       PIN_14
-GPIO0_1       PIN_13
-GPIO4_5       PIN_12
-GPIO4_6       PIN_11
-
-# I2C0 (GPIO3_4=SCL, GPIO3_5=SDA)
-GPIO3_4       PIN_18
-GPIO3_5       PIN_19
-
-# GPIO8 bank + all remaining free QFN32 user pins (excludes USB PIN_21/22 & JTAG PIN_23..27)
-GPIO8_0       PIN_7
+# GPIO8 bank aligned to official 32-pin U4-7..11 + U4-5 so 0-LUT matches FPGA default pins:
+#   GPIO8_0=SWDIO(PIN_9),  GPIO8_1=SWCLK(PIN_8),  GPIO8_2=nRST(PIN_12),
+#   GPIO8_3=TDI(PIN_10),   GPIO8_4=TDO(PIN_11)
+GPIO8_0       PIN_9
 GPIO8_1       PIN_8
-GPIO8_2       PIN_9
+GPIO8_2       PIN_12
 GPIO8_3       PIN_10
-GPIO8_4       PIN_15
-GPIO8_5       PIN_20
-GPIO8_6       PIN_31
-GPIO8_7       PIN_1
-GPIO1_0       PIN_2
-GPIO1_1       PIN_3
-GPIO1_2       PIN_5
+GPIO8_4       PIN_11
+GPIO8_5       PIN_5
+GPIO8_6       PIN_28
+GPIO8_7       PIN_13
+
+# Remaining usable QFN32 pins (excludes PIN_1 CLK, PIN_2/3 HSE, PIN_15 BOOT1, PIN_22/23 USB1, PIN_24/25 SWD)
+GPIO1_0       PIN_14
+GPIO1_1       PIN_18
+GPIO1_2       PIN_19
+GPIO1_3       PIN_7
+GPIO1_4       PIN_26
+GPIO1_5       PIN_27
+GPIO1_6       PIN_20
+GPIO1_7       PIN_21
 """,
     },
 }
@@ -391,7 +404,7 @@ set_false_path -from rv32|sys_ctrl_stop
 
 TOP_IP_V = r"""`timescale 1ns/1ps
 module ag32_fpga_probex_ip (
-  inout       [7:0]  dbg_pad,
+  inout       [{pad_msb}:0]  dbg_pad,
   input              sys_clock,
   input              bus_clock,
   input              resetn,
@@ -439,7 +452,8 @@ module ag32_fpga_probex_ip (
     .TX_ADDR_W    (8),
     .RX_ADDR_W    (9),
     .FAB_CLK_HZ   (80000000),
-    .ENABLE_PACED (1)
+    .ENABLE_PACED (1),
+    .NUM_PADS     ({num_pads})
   ) u_agpx (
     .sys_clock     (sys_clock),
     .fab_clk       (bus_clock),
@@ -467,7 +481,7 @@ module ag32_fpga_probex_ip (
   assign ext_dma_DMACLBREQ = 4'd0;
   assign ext_dma_DMACSREQ  = 4'd0;
   assign ext_dma_DMACLSREQ = 4'd0;
-  assign local_int         = {3'd0, irq_w};
+  assign local_int         = {{3'd0, irq_w}};
 endmodule
 """
 
@@ -520,8 +534,9 @@ def build_one(pkg: str, mode: str, args, sdk: Path) -> None:
     (work / f"{design}.pre_map.asf").write_text("", encoding="utf-8")
 
     if mode == "fpga":
+        num_pads = spec.get("num_pads", 8)
         ip_path = work / "ag32_fpga_probex_ip.v"
-        ip_path.write_text(TOP_IP_V, encoding="utf-8")
+        ip_path.write_text(TOP_IP_V.format(num_pads=num_pads, pad_msb=num_pads - 1), encoding="utf-8")
         rtl_files = [
             RTL_DIR / "sync_fifo_sdp.v",
             RTL_DIR / "dbg_cmd_streamer.v",

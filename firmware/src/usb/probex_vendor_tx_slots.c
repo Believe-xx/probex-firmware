@@ -182,10 +182,6 @@ tunnel_reply_t *probex_vendor_tx_slot_acquire(probex_vendor_tx_slot_t **slot)
     candidate->reply.body_length = 0U;
     candidate->reply.deferred = false;
     candidate->state = PROBER_VENDOR_TX_SLOT_BUILD;
-#if PROBEX_PA6_EZH_30
-    _Static_assert(PROBER_VENDOR_TX_SLOT_COUNT == 2, "matching USB SRAM banks");
-    pa6_init_reply(candidate == &s_slots[1], (uint8_t *)candidate);
-#endif
     *slot = candidate;
     return &candidate->reply;
 }

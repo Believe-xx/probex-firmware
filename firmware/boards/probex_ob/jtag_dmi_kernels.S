@@ -9785,8 +9785,8 @@ probex_ob_dmi_30:
     li a5, 1 << PROBEX_OB_TMS_PIN
     bexti t1, a0, 0
     slli t1, t1, PROBEX_OB_TDI_PIN
-    nop
-    nop
+    csrrci t0, 0x7d0, 8
+    andi t0, t0, 8
     sw a4, PROBEX_OB_GPIOB_CLEAR(a3)
     sw a2, PROBEX_OB_GPIOA_TOGGLE(a3)
     sw t1, PROBEX_OB_GPIOB_TOGGLE(a3)
@@ -10354,6 +10354,7 @@ probex_ob_dmi_30:
     bnez t5, .Ldmi_idle_30
 .Ldmi_done_30:
     sw a4, PROBEX_OB_GPIOB_CLEAR(a3)
+    csrs 0x7d0, t0
     srli a1, a6, 23
     mv a0, a7
     ret

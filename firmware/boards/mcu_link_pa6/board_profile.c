@@ -1,14 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include "scan_profile.h"
 #include "board_hal.h"
-#if PROBEX_PA6_FAST_GPIO
 #include "fast_gpio.h"
-#endif
 #ifdef PA6_UF2_APP
 #include "uf2/update.h"
-#if PROBEX_PA6_EZH_PROFILE
-#include "ezh.h"
-#endif
 #include "usbd_core.h"
 #include <string.h>
 
@@ -16,24 +11,6 @@
 int pa6_image_info(uint8_t bus, struct usb_setup_packet *s, uint8_t **data, uint32_t *len)
 {
     (void)bus;
-#if PROBEX_PA6_EZH_PROFILE
-    if (s->bmRequestType == 0xc0 && s->bRequest == 0x55 && s->wValue == 0x5041 &&
-        s->wIndex == 6 && s->wLength == sizeof(pa6_path_t)) {
-        pa6_path_t path = pa6_path;
-        memcpy(*data, &path, sizeof(path));
-        *len = sizeof(path);
-        return 0;
-    }
-    if (s->bmRequestType == 0xc0 && s->bRequest == 0x54 && s->wValue == 0x5041 &&
-        s->wIndex == 6 && s->wLength == sizeof(pa6_scan_time_t)) {
-        pa6_scan_time_t sample;
-        if (!pa6_profile_read(&sample)) return -1;
-        memcpy(*data, &sample, sizeof(sample));
-        *len = sizeof(sample);
-        return 0;
-    }
-#endif
-#if PROBEX_PA6_FAST_GPIO
     if (s->bmRequestType == 0xc0 && s->bRequest == 0x5a && s->wValue == 0x5041 &&
         s->wIndex == 6 && s->wLength == sizeof(pa6_rv_ticks)) {
         memcpy(*data, pa6_rv_ticks, sizeof(pa6_rv_ticks));
@@ -70,7 +47,6 @@ int pa6_image_info(uint8_t bus, struct usb_setup_packet *s, uint8_t **data, uint
         *len = sizeof(pa6_gpio_ticks);
         return 0;
     }
-#endif
     if (s->bmRequestType != 0xc0 || s->bRequest != 0x53 || s->wValue != 0x5041 ||
         s->wIndex != 6 || s->wLength != sizeof(image_t)) return -1;
     memcpy(*data, (const void *)ACTIVE_META, sizeof(image_t));
@@ -86,9 +62,6 @@ int pa6_image_info(uint8_t bus, struct usb_setup_packet *s, uint8_t **data, uint
 #include "fsl_clock.h"
 #include "fsl_iocon.h"
 #include "fsl_reset.h"
-#if PROBEX_PA6_EZH
-#include "ezh.h"
-#endif
 
 static probex_board_info_t info = {
     .cpu_clock_hz = BOARD_BOOTCLOCKPLL100M_CORE_CLOCK,
@@ -149,27 +122,15 @@ void probex_board_init(void)
     probex_pal_delay_us(10);
     vcom_enabled = GPIO->B[0][PA6_VCOM_DISABLE] != 0;
     debug_enabled = GPIO->B[0][PA6_DEBUG_DISABLE] != 0;
-#if PROBEX_PA6_EZH
-    if (debug_enabled) pa6_ezh_init();
-#endif
-#if PROBEX_PA6_EZH_BURST || PROBEX_PA6_FAST_GPIO
     info.cpu_clock_hz = probex_pal_cycles_hz();
     if (debug_enabled && info.cpu_clock_hz == BOARD_BOOTCLOCKPLL150M_CORE_CLOCK) {
-#if PROBEX_PA6_FAST_GPIO
         info.swd_clock_bitmap_word0 = info.arm_jtag_clock_bitmap_word0 = PA6_GPIO_MHZ;
         /* Protocol bit 103 is 200 kHz. */
         info.swd_clock_bitmap_word3 |= 1U << 7;
         info.arm_jtag_clock_bitmap_word3 |= 1U << 7;
-#elif PROBEX_PA6_EZH_30
-        info.swd_clock_bitmap_word0 |= 1U << 30;
-        info.arm_jtag_clock_bitmap_word0 |= 1U << 30;
-#else
-        info.swd_clock_bitmap_word1 = info.arm_jtag_clock_bitmap_word1 = 1U << (50 - 32);
-#endif
     } else {
         info.swd_max_clock_hz = info.arm_jtag_max_clock_hz = info.jtag_max_clock_hz = 4000000U;
     }
-#endif
     info.cjtag_supported = debug_enabled;
     info.cjtag_max_clock_hz = debug_enabled ? PROBER_FIRMWARE_CJTAG_MAX_HZ : 0;
     if (!debug_enabled) {

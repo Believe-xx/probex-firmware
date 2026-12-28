@@ -417,7 +417,7 @@ static void build_data_window_program_buffer(uint32_t words[7], bool write, uint
         words[4] = 0xC04CC008UL; /* c.sw a0,0(s0);  c.sw a1,4(s0) */
         words[5] = 0xC454C410UL; /* c.sw a2,8(s0);  c.sw a3,12(s0) */
     } else {
-#if PROBEX_PA6_FAST_GPIO
+#if PROBEX_RISCV_DMI_STREAM
         /* Reuse a0/a1 for the second pair. Both loads in each pair
          * precede its stores to the debug module's DATA window. */
         words[0] = 0x404C4008UL; /* c.lw a0,0(s0); c.lw a1,4(s0) */
@@ -851,7 +851,7 @@ static probex_status_t program_buffer_data_window_read(uint64_t address, uint8_t
         }
 
         if ((status == PROBER_STATUS_OK) && (chunk_count > 1U)) {
-#if PROBEX_PA6_FAST_GPIO
+#if PROBEX_RISCV_DMI_STREAM
             /* The PA6 reader schedules extra idle only after DATA3.
              * Retain the DTM minimum, clock guard and BUSY backoff. */
             const debug_transport_status_t link = debug_transport_get_status();
@@ -2570,7 +2570,15 @@ probex_status_t rd_try_wch_sdi_aligned_memory(uint64_t address, uint8_t access_s
     return PROBER_STATUS_OK;
 }
 
-PROBER_DEBUG_RAMFUNC
+/* On small ILM targets reserve space for USB control during paced SBA.
+ * Keep the inner DMI scan loops in RAM. */
+#ifdef PROBEX_PROGBUF_ENTRY_XIP
+#define PROGBUF_ENTRY_RAMFUNC
+#else
+#define PROGBUF_ENTRY_RAMFUNC PROBER_DEBUG_RAMFUNC
+#endif
+
+PROGBUF_ENTRY_RAMFUNC
 probex_status_t riscv_debug_read_memory_progbuf(uint64_t address, uint8_t access_size, uint8_t *data, size_t length)
 {
     wch_scratch_t scratch;
@@ -2636,7 +2644,7 @@ probex_status_t riscv_debug_read_memory_progbuf(uint64_t address, uint8_t access
 #endif
     {
         burst = program_buffer_stream_available(access_size, length);
-#if PROBEX_PA6_FAST_GPIO
+#if PROBEX_RISCV_DMI_STREAM
         data_window_candidate = program_buffer_data_window_candidate(access_size, length, xlen_bytes, &data_base);
         /* A qualified full window needs neither a DATA0 trigger nor
          * a second MISA read. Keep the scalar fallback if DATA3 is unavailable. */
@@ -2665,7 +2673,7 @@ probex_status_t riscv_debug_read_memory_progbuf(uint64_t address, uint8_t access
         saved_s1_valid = (status == PROBER_STATUS_OK);
     }
     unsigned scratch_count = 4U;
-#if PROBEX_PA6_FAST_GPIO
+#if PROBEX_RISCV_DMI_STREAM
     /* First-time window qualification still writes all four registers. */
     if (data_window_cached) scratch_count = 2U;
 #endif
@@ -2745,7 +2753,7 @@ probex_status_t riscv_debug_read_memory_progbuf(uint64_t address, uint8_t access
     return status;
 }
 
-PROBER_DEBUG_RAMFUNC
+PROGBUF_ENTRY_RAMFUNC
 probex_status_t riscv_debug_write_memory_progbuf(uint64_t address, uint8_t access_size, const uint8_t *data, size_t length)
 {
     wch_scratch_t scratch;

@@ -6,7 +6,7 @@ PA6 探针 PXML-CB1D4D86，LPC55S69 1B，CPU1 150 MHz，USB HS，UF2 应用 CRC3
 
 ## 时钟和各档实测
 
-`PROBEX_PA6_FAST_GPIO` 与 EZH 互斥。CPU1 使用 [LPC55S69 的 AHB GPIO](https://www.nxp.com/docs/en/data-sheet/LPC55S6x.pdf#page=51)。仅在 1B 修订、150 MHz 且 J5 允许调试时开放下表全部档位。100 MHz 回退档沿用原有计时器路径和 100、500 kHz、1、2、4 MHz。WCH 的 SDI 和 RVSWD 仍用各自时序。
+CPU1 使用 [LPC55S69 的 AHB GPIO](https://www.nxp.com/docs/en/data-sheet/LPC55S6x.pdf#page=51)。仅在 1B 修订、150 MHz 且 J5 允许调试时开放下表全部档位。100 MHz 回退档沿用原有计时器路径和 100、500 kHz、1、2、4 MHz。WCH 的 SDI 和 RVSWD 仍用各自时序。
 
 常用频率取自协议附录 A。SWD、Arm JTAG、四线 JTAG 的频率位图为 `4214977f 00000000 00000000 000008a0`。位周期按 `ceil(150000000 / 请求Hz)` 取整，低电平取整周期的一半向下取整，余下为高电平。段内频率按主频除以整周期计算。表中读写为主机每次等待一个 1,024 B 命令的实际有效吞吐，含 USB 和协议时间，1 MB = 1,000,000 B。
 
@@ -112,7 +112,7 @@ CPU0 管 USB、VCOM 和 SWO，CPU1 处理协议、调试访问和采样。高速
 ```sh
 b=firmware/build/pa6-gpio30-check
 cmake -S firmware -B "$b" -G Ninja -DPROBEX_PORT=lpc55s69 \
-    -DPROBEX_PA6_FAST_GPIO=ON -DPROBEX_PA6_EZH=OFF -DPROBEX_PA6_UF2=ON \
+    -DPROBEX_PA6_UF2=ON \
     -DCMAKE_TOOLCHAIN_FILE="$PWD/firmware/ports/lpc55s69/arm-gcc.cmake" \
     -DMCUX_SDK_DIR="$deps/mcux-sdk" -DCMSIS_DIR="$deps/CMSIS_6" \
     -DPROBEX_CHERRYUSB_DIR="$deps/CherryUSB"

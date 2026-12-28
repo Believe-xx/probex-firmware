@@ -23,11 +23,9 @@ void lpc55_init(void)
     flash_config_t flash = {0};
     uid_valid = FLASH_Init(&flash) == kStatus_Success && FFR_Init(&flash) == kStatus_Success &&
                 FFR_GetUUID(&flash, (uint8_t *)uid) == kStatus_Success;
-#if PROBEX_PA6_EZH_BURST || PROBEX_PA6_FAST_GPIO
     /* ROM flash/FFR access stays at 100 MHz. Board PA6 does not identify
      * the silicon. Unknown revisions retain the 100 MHz profile. */
     if (Chip_GetVersion() == 1U) BOARD_BootClockPLL150M();
-#endif
     /* MAIN_CLK = AHB. One free-running counter, independent of
      * either core's optional debug/trace hardware. No MAT pin is muxed. */
     CLOCK_AttachClk(kMAIN_CLK_to_CTIMER0);

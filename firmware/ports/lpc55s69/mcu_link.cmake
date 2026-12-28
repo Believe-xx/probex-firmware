@@ -43,57 +43,15 @@ if(PROBEX_PA6_UF2)
         "\nASSERT(SIZEOF(.core1_code) == 0, \"PA6 requires a shared dual-core image\")"
         "\nASSERT(__RPMSG_SH_MEM_END__ <= 0x20032fe0, \"PA6 mailbox overlap\")\n")
 endif()
-option(PROBEX_PA6_EZH "Experimental LPC55S69 EZH-B SWD/JTAG engine" OFF)
-option(PROBEX_PA6_FAST_GPIO "CPU1 AHB GPIO bursts on LPC55S69 1B" OFF)
-if(PROBEX_PA6_FAST_GPIO AND PROBEX_PA6_EZH)
-    message(FATAL_ERROR "Choose one PA6 scan engine")
-endif()
-option(PROBEX_PA6_EZH_FAST "Expose unmeasured 2/4 MHz EZH SWD/JTAG settings" OFF)
-option(PROBEX_PA6_EZH_30 "Experimental 5-cycle EZH stream on LPC55S69 1B" OFF)
-option(PROBEX_PA6_EZH_PROFILE "Read back PA6 raw JTAG timing over EP0" OFF)
-if(PROBEX_PA6_EZH_PROFILE AND NOT (PROBEX_PA6_EZH_30 AND PROBEX_PA6_UF2))
-    message(FATAL_ERROR "PA6 profiling requires the 30 MHz UF2 image")
-endif()
-option(PROBEX_PA6_EZH_50 "Experimental 3-cycle EZH bursts on LPC55S69 1B" OFF)
-if(PROBEX_PA6_EZH_30 AND PROBEX_PA6_EZH_50)
-    message(FATAL_ERROR "Choose one PA6 EZH burst rate per image")
-endif()
-set(PROBEX_PA6_EZH_BURST OFF)
-if(PROBEX_PA6_EZH_30 OR PROBEX_PA6_EZH_50)
-    set(PROBEX_PA6_EZH_BURST ON)
-    set(PROBEX_PA6_EZH_FAST ON)
-endif()
-if(PROBEX_PA6_EZH)
-    set(probex_debug_scan_backend ezh)
-else()
-    set(probex_debug_scan_backend gpio)
-endif()
-set(probex_build_jtag_max_hz 1000000)
-if(PROBEX_PA6_EZH_FAST)
-    if(NOT PROBEX_PA6_EZH)
-        message(FATAL_ERROR "PROBEX_PA6_EZH_FAST requires PROBEX_PA6_EZH")
-    endif()
-    set(probex_build_jtag_max_hz 4000000)
-endif()
-set(pa6_usb_fast OFF)
-if(PROBEX_PA6_EZH_30 OR PROBEX_PA6_FAST_GPIO)
-    set(pa6_usb_fast ON)
-    set(probex_build_jtag_max_hz 30000000)
-elseif(PROBEX_PA6_EZH_50)
-    set(probex_build_jtag_max_hz 50000000)
-endif()
+set(probex_debug_scan_backend gpio)
+set(probex_build_jtag_max_hz 30000000)
 set(probex_build_cjtag_max_hz 4000000)
 configure_file(cmake/probex_build_info.h.in generated/probex_build_info.h @ONLY)
 
 set(port_sources boards/mcu_link_pa6/board_profile.c boards/mcu_link_pa6/wire.c boards/mcu_link_pa6/cjtag.c
     ports/lpc55s69/pal.c ports/lpc55s69/cdc.c ports/lpc55s69/swo.c ports/lpc55s69/usb_dc.c
     ports/lpc55s69/dual_core.c ports/lpc55s69/debug_client.c)
-if(PROBEX_PA6_EZH)
-    list(APPEND port_sources boards/mcu_link_pa6/ezh.c boards/mcu_link_pa6/ezh_program.S)
-endif()
-if(PROBEX_PA6_FAST_GPIO)
-    list(APPEND port_sources boards/mcu_link_pa6/fast_gpio.S)
-endif()
+list(APPEND port_sources boards/mcu_link_pa6/fast_gpio.S)
 set_source_files_properties(${port_sources} PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 # Replace the single-core scheduler. Only protocol and target code sees the
 # CPU1 client API. CherryUSB, the endpoint queues and the UART stay on CPU0.
@@ -121,17 +79,9 @@ target_include_directories(probex SYSTEM PRIVATE
     ${device} ${device}/drivers ${clocks} ${CMSIS_DIR}/CMSIS/Core/Include
     ${drivers}/common ${drivers}/iap1 ${drivers}/lpc_iocon ${drivers}/wwdt ${drivers}/flexcomm ${drivers}/mailbox ${drivers}/lpc_dma
     ${usb}/core ${usb}/common ${usb}/osal ${usb}/class/cdc)
-target_compile_definitions(probex PRIVATE CPU_LPC55S69JBD64_cm33_core0 __START=main __STARTUP_CLEAR_BSS
-    PROBEX_PA6_USB_FAST=$<BOOL:${pa6_usb_fast}>
-    PROBEX_PA6_FAST_GPIO=$<BOOL:${PROBEX_PA6_FAST_GPIO}>
-    PROBEX_PA6_EZH=$<BOOL:${PROBEX_PA6_EZH}>
+target_compile_definitions(probex PRIVATE PA6_FAST_USB_APP CPU_LPC55S69JBD64_cm33_core0 __START=main __STARTUP_CLEAR_BSS
     # Run each protected SBA response as one DR41, retaining the two guard clocks.
-    $<$<OR:$<BOOL:${PROBEX_PA6_EZH_BURST}>,$<BOOL:${PROBEX_PA6_FAST_GPIO}>>:PROBEX_JTAG_FENCED_SCAN=1>
-    PROBEX_PA6_EZH_BURST=$<BOOL:${PROBEX_PA6_EZH_BURST}>
-    PROBEX_PA6_EZH_PROFILE=$<BOOL:${PROBEX_PA6_EZH_PROFILE}>
-    PROBEX_PA6_EZH_30=$<BOOL:${PROBEX_PA6_EZH_30}>
-    PROBEX_PA6_EZH_50=$<BOOL:${PROBEX_PA6_EZH_50}>
-    PROBEX_PA6_EZH_FAST=$<BOOL:${PROBEX_PA6_EZH_FAST}>
+    PROBEX_JTAG_FENCED_SCAN=1 PROBEX_RISCV_DMI_STREAM=1 PROBEX_USB_PACKET_PREFETCH=1
     NDEBUG PROBEX_ENABLE_CJTAG=1 PROBEX_ENABLE_WCH=0 PROBEX_ENABLE_RISCV=1 PROBEX_USE_SCAN_OVERLAY=0
     PROBEX_ENABLE_ARM_NATIVE_DEBUG=1 PROBEX_ENABLE_RV32_NATIVE_DEBUG=1
     PROBEX_ARM_MEM_PIPELINE=1 PROBEX_ARM_APV2_BLOCK=1 PROBEX_ARM_FAST_IR=1 PROBEX_JTAG_DIRECT_SEQUENCE=1
@@ -139,76 +89,56 @@ target_compile_definitions(probex PRIVATE CPU_LPC55S69JBD64_cm33_core0 __START=m
     PROBEX_JTAG_PROGBUF_BATCH=1 PROBEX_JTAG_CHECKED_JOBS=1 PROBEX_JTAG_PACED_SAMPLES=1
     PROBEX_USB_ARM_HANDOFF=1 PROBEX_ENABLE_ARM_SWO=1 PROBEX_SWO_REQUIRES_SWD=1
     PROBEX_USB_PORT_CONFIG_HEADER="probex_usb_port_config.h" PROBEX_USB_REMOTE_ENGINE=1
-    $<$<BOOL:${pa6_usb_fast}>:PROBEX_USB_JOIN_RX=1>
-    $<$<BOOL:${pa6_usb_fast}>:PROBEX_USB_POLL_RAMFUNC=1>
+    PROBEX_USB_JOIN_RX=1 PROBEX_USB_POLL_RAMFUNC=1
     PROBEX_USB_OUT_PACKET_BYTES=512U
-    PROBER_USB_RX_QUEUE_BUFFER_COUNT=$<IF:$<BOOL:${pa6_usb_fast}>,32U,18U>)
+    PROBER_USB_RX_QUEUE_BUFFER_COUNT=32U)
 # Both cores execute this image. CPU1 lacks the DSP and FP extensions.
 set(arch -mcpu=cortex-m33+nodsp -mthumb -mfloat-abi=soft)
 target_compile_options(probex PRIVATE ${arch} -O2 -ffunction-sections -fdata-sections)
-if(PROBEX_PA6_EZH_BURST)
-    # Insert the fixed SRAM2 buffer in address order. Move the SDK dummy
-    # stack to the actual CPU0 stack, keeping its normal size and limits.
-    set(stream_ld "${CMAKE_CURRENT_LIST_DIR}/ezh_stream.ld")
-    file(READ "${linker}" script)
-    if(NOT script MATCHES "[.]stack :")
-        message(FATAL_ERROR "Cannot locate SDK CPU0 stack section")
-    endif()
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${device}/gcc/LPC55S69_cm33_core0_flash.ld")
-    string(REPLACE ".stack :" "INCLUDE \"${stream_ld}\"\n  .stack 0x2002d800 :" script "${script}")
-    if(PROBEX_PA6_EZH_30)
-        # Put the two-frame OUT array after the other BSS allocations.
-        string(REPLACE ".bss :" ".bss (NOLOAD) :" script "${script}")
-        string(REPLACE "*(.bss*)" "*(.bss*)\n    *(.pa6_out)" script "${script}")
-    endif()
-    set(linker "${CMAKE_CURRENT_BINARY_DIR}/pa6-burst.ld")
-    file(WRITE "${linker}" "${script}")
-    set_property(TARGET probex APPEND PROPERTY LINK_DEPENDS "${stream_ld}")
-endif()
-if(PROBEX_PA6_FAST_GPIO)
-    # Keep UF2 slots unchanged. Optimize cold native command dispatch for
-    # size, leaving the wire engines and the sample loop at -O2.
-    set_property(SOURCE ${native_sources} src/protocol/riscv/tunnel_riscv.c
-        APPEND PROPERTY COMPILE_OPTIONS -Os)
-    # SRAMX has its own instruction path. The SDK copies only .data.
-    file(READ "${linker}" script)
-    string(REPLACE "  m_usb_sram " "  sramx (RX) : ORIGIN = 0x04000000, LENGTH = 32K\n  m_usb_sram " script "${script}")
-    # Collect CPU1-only hot paths before the SDK's .text* wildcard.
-    # Their flash load image precedes .text so SDK __etext stays intact.
-    # Give the NOLOAD slot its own SRAMX load address so it cannot
-    # inherit the flash offset and make the resident code segment RWX.
-    string(REPLACE "  .text :" "  .pa6_fast : {
-    __fast_begin = .;
-    *(.pa6_fast) *(.pa6_fast.c)
-    *(.text.dap_memory .text.arm_dap_memory .text.mem_ap_read_words .text.dap_read_pair)
-    *(.text.arm_dap_mem_run_* .text.arm_dap_batch_word .text.batch_word .text.batch_write*)
-    *(.text.instruction .text.dr_frame .text.read_completion .text.word_checked .text.prepare_dap)
-    *(.text.ap_scan .text.drain .text.drain_read_with_status .text.arm_jtag_read_regions .text.arm_jtag_mem_scan)
-    *(.text.pa6_swd_accelerated .text.probex_board_voltage_matched_for_debug .text.arm_dap_tar_high_needs_clear)
-    *(.text.batch_complete_ap .text.batch_restore_csw .text.arm_dap_prepare_legacy_tar_high .text.arm_dap_batch_memory)
-    *(.text.arm_dap_read_selected .text.arm_dap_batch_register .text.batch_check_status .text.arm_jtag_batch_word)
-    *(.text.tunnel_arm_periodic_dump_handle .text.tunnel_arm_rtt_handle .text.arm_rtt_*)
-    *(.text.arm_dap_rtt_memory .text.probex_swd_exchange .text.probex_swd_mem_ap_burst)
-    *(.text.tunnel_arm_handle .text.tunnel_arm_memory_queued .text.tunnel_arm_memory_kind)
-    . = ALIGN(4);
+# Keep UF2 slots unchanged. Optimize cold native command dispatch for
+# size, leaving the wire engines and the sample loop at -O2.
+set_property(SOURCE ${native_sources} src/protocol/riscv/tunnel_riscv.c src/protocol/tunnel_arm.c
+    APPEND PROPERTY COMPILE_OPTIONS -Os)
+# Keep cold request handlers out of the SRAMX dispatcher.
+set_property(SOURCE src/protocol/tunnel_arm.c APPEND PROPERTY COMPILE_OPTIONS -fno-inline-functions-called-once)
+# SRAMX has its own instruction path. The SDK copies only .data.
+file(READ "${linker}" script)
+string(REPLACE "  m_usb_sram " "  sramx (RX) : ORIGIN = 0x04000000, LENGTH = 32K\n  m_usb_sram " script "${script}")
+# Collect CPU1-only hot paths before the SDK's .text* wildcard.
+# Their flash load image precedes .text so SDK __etext stays intact.
+# Give the NOLOAD slot its own SRAMX load address so it cannot
+# inherit the flash offset and make the resident code segment RWX.
+string(REPLACE "  .text :" "  .pa6_fast : {
+__fast_begin = .;
+*(.pa6_fast) *(.pa6_fast.c)
+*(.text.dap_memory .text.arm_dap_memory .text.mem_ap_read_words .text.dap_read_pair)
+*(.text.arm_dap_mem_run_* .text.arm_dap_batch_word .text.batch_word .text.batch_write*)
+*(.text.instruction .text.dr_frame .text.read_completion .text.word_checked .text.prepare_dap)
+*(.text.ap_scan .text.drain .text.drain_read_with_status .text.arm_jtag_read_regions .text.arm_jtag_mem_scan)
+*(.text.pa6_swd_accelerated .text.probex_board_voltage_matched_for_debug .text.arm_dap_tar_high_needs_clear)
+*(.text.batch_complete_ap .text.batch_restore_csw .text.arm_dap_prepare_legacy_tar_high .text.arm_dap_batch_memory)
+*(.text.arm_dap_read_selected .text.arm_dap_batch_register .text.batch_check_status .text.arm_jtag_batch_word)
+*(.text.tunnel_arm_periodic_dump_handle .text.tunnel_arm_rtt_handle .text.arm_rtt_*)
+*(.text.arm_dap_rtt_memory .text.probex_swd_exchange .text.probex_swd_mem_ap_burst)
+*(.text.tunnel_arm_handle .text.tunnel_arm_memory_queued .text.tunnel_arm_memory_kind)
+. = ALIGN(4);
   } > sramx AT> m_text
   .pa6_slot (NOLOAD) : AT(ADDR(.pa6_slot)) { . = ALIGN(4); KEEP(*(.pa6_slot)) } > sramx
   __fast_end = ADDR(.pa6_fast) + SIZEOF(.pa6_fast);
   __fast_flash = LOADADDR(.pa6_fast);
   .text :" script "${script}")
-    # Isolate CPU1's downward-growing stack from USB/SWO data. The SDK
-    # normally places a dummy stack after the heap instead of at MSP.
-    string(REPLACE ".stack :" ".pa6_stack 0x20024000 (NOLOAD) : { KEEP(*(.pa6_stack)) } > m_data
+# Isolate CPU1's downward-growing stack from USB/SWO data. The SDK
+# normally places a dummy stack after the heap instead of at MSP.
+string(REPLACE ".stack :" ".pa6_stack 0x20024000 (NOLOAD) : { KEEP(*(.pa6_stack)) } > m_data
   .stack 0x2002d800 (NOLOAD) :" script "${script}")
-    string(APPEND script "
+string(APPEND script "
 ASSERT(__HeapLimit <= ADDR(.pa6_stack), \"CPU1 stack overlaps data\")
 ASSERT(SIZEOF(.pa6_stack) == 0x4000 && ADDR(.stack) == __StackLimit, \"PA6 stack layout\")
 ASSERT(__fast_end <= ADDR(.pa6_slot) && ADDR(.pa6_slot) + SIZEOF(.pa6_slot) <= 0x04008000, \"CPU1 SRAMX overflow\")
 ")
-    set(linker "${CMAKE_CURRENT_BINARY_DIR}/pa6-gpio.ld")
-    file(WRITE "${linker}" "${script}")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${device}/gcc/LPC55S69_cm33_core0_flash.ld")
-endif()
+set(linker "${CMAKE_CURRENT_BINARY_DIR}/pa6-gpio.ld")
+file(WRITE "${linker}" "${script}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${device}/gcc/LPC55S69_cm33_core0_flash.ld")
 # SDK startup handles .data and .bss. Reserve its NOLOAD shared RAM for the fault record.
 target_link_options(probex PRIVATE ${arch} -nostartfiles --specs=nano.specs --specs=nosys.specs
     -Wl,--gc-sections,--print-memory-usage,-Map=probex.map

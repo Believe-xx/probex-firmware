@@ -59,11 +59,11 @@ static uint64_t arm_monitor_ticks(void)
     return probex_pal_timer_ticks();
 }
 
-#ifdef PROBEX_PA6_REGION_LIMIT
+#ifdef PROBEX_ARM_REGION_LIMIT
 /* Compile the validated descriptor list once. Preserve order, repeated
  * locations and exact widths. Never coalesce across the 1 KiB TAR wrap.
  * Peripheral, external and system regions retain per-region checks. */
-static unsigned plan_regions(const uint8_t *p, unsigned length, pa6_region_t *runs)
+static unsigned plan_regions(const uint8_t *p, unsigned length, probex_arm_region_t *runs)
 {
     unsigned count = 0;
     for (unsigned at = 5; at < length; at = at == 5 ? ARM_DUMP_REQUEST_SIZE : at + ARM_DUMP_REGION_SIZE) {
@@ -76,8 +76,8 @@ static unsigned plan_regions(const uint8_t *p, unsigned length, pa6_region_t *ru
                 runs[count - 1U].address + 4U * runs[count - 1U].words == address) {
                 runs[count - 1U].words += span / 4U;
             } else {
-                if (count == PROBEX_PA6_REGION_LIMIT) return 0;
-                runs[count++] = (pa6_region_t){address, span / 4U};
+                if (count == PROBEX_ARM_REGION_LIMIT) return 0;
+                runs[count++] = (probex_arm_region_t){address, span / 4U};
             }
             left -= span;
             address += span;
@@ -224,8 +224,8 @@ probex_status_t tunnel_arm_periodic_dump_handle(const probex_session_t *session,
             completed += count;
         }
     }
-#ifdef PROBEX_PA6_REGION_LIMIT
-    pa6_region_t runs[PROBEX_PA6_REGION_LIMIT];
+#ifdef PROBEX_ARM_REGION_LIMIT
+    probex_arm_region_t runs[PROBEX_ARM_REGION_LIMIT];
     const bool jtag = arm_jtag_selected();
     const unsigned n = fixed || !PROBEX_SWD_MONITOR_ACTIVE() ||
         (jtag && (arm_jtag_sample_bypass() || arm_jtag_uses_protocol_v1()))
@@ -241,11 +241,11 @@ probex_status_t tunnel_arm_periodic_dump_handle(const probex_session_t *session,
             now = arm_monitor_ticks();
         } while (now < next);
         uint8_t *data = record + 8U;
-#ifdef PROBEX_PA6_REGION_LIMIT
+#ifdef PROBEX_ARM_REGION_LIMIT
         if (n) {
             if (jtag)
                 status = arm_jtag_read_regions(ap, runs, n, data);
-            else if (!pa6_swd_regions(runs, n, data))
+            else if (!PROBEX_SWD_REGIONS(runs, n, data))
                 status = probex_usb_protocol_reset_pending() ? PROBER_STATUS_CANCELLED : PROBER_STATUS_IO_FAULT;
             if (status != PROBER_STATUS_OK) goto done;
         } else

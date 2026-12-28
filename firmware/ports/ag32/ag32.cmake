@@ -15,6 +15,7 @@ include(cmake/probex_core.cmake)
 set(AG32_SDK_DIR "" CACHE PATH "Path to AG32VF407/VH407 SDK directory (containing src/alta.h)")
 set(PROBEX_CHERRYUSB_DIR "" CACHE PATH "Path to upstream CherryUSB directory (with port/chipidea)")
 set(AG32_LINKER_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/ag32_flash.ld" CACHE FILEPATH "AG32 linker script (.ld)")
+option(AG32_TCX "Use official L48/Q32 TCX wiring and patchable pin map" OFF)
 set(AG32_PACKAGE "l100" CACHE STRING "AG32 package for embedded prebuilt FPGA bitstream: l100, l48, or q32")
 set(AG32_BITSTREAM_MODE "fpga" CACHE STRING "Embedded FPGA bitstream mode: fpga, gpio-allpins, or none")
 
@@ -38,7 +39,7 @@ set(HPM_BUILD_TYPE "flash_xip")
 set(lite_uf2_address "0x80000000")
 set(probex_debug_scan_backend "fpga_streamer")
 set(probex_build_jtag_max_hz 20000000)
-set(probex_build_cjtag_max_hz 0)
+set(probex_build_cjtag_max_hz 4000000)
 configure_file(cmake/probex_build_info.h.in generated/probex_build_info.h @ONLY)
 
 file(GLOB AG32_SDK_SOURCES "${AG32_SDK_DIR}/src/*.c")
@@ -49,13 +50,14 @@ set(AG32_PORT_SOURCES
     ports/ag32/ag32_usb_dcd.c
     ports/ag32/ag32_cdc_uart.c
     boards/ag32_fpga/ag32_arm_stream.c
+    boards/ag32_fpga/ag32_cjtag.c
     boards/ag32_fpga/ag32_dbg_fpga.c
     boards/ag32_fpga/ag32_dbg_gpio.c
     boards/ag32_fpga/board_profile.c
     src/protocol/tunnel_arm_native.c
 )
 set_source_files_properties(${AG32_PORT_SOURCES} PROPERTIES COMPILE_OPTIONS "-std=gnu11;-Wall;-Wextra;-Werror")
-set_source_files_properties(boards/ag32_fpga/ag32_dbg_fpga.c boards/ag32_fpga/ag32_dbg_gpio.c boards/ag32_fpga/ag32_arm_stream.c
+set_source_files_properties(boards/ag32_fpga/ag32_dbg_fpga.c boards/ag32_fpga/ag32_dbg_gpio.c boards/ag32_fpga/ag32_arm_stream.c boards/ag32_fpga/ag32_cjtag.c
     PROPERTIES COMPILE_OPTIONS "-std=gnu11;-O2;-Wall;-Wextra;-Werror")
 
 add_executable(probex
@@ -102,7 +104,7 @@ target_include_directories(probex SYSTEM PRIVATE
 )
 
 target_compile_definitions(probex PRIVATE
-    PROBEX_ENABLE_CJTAG=0
+    PROBEX_ENABLE_CJTAG=1
     PROBEX_ENABLE_WCH=1
     PROBEX_WCH_PIO=1
     PROBEX_WCH_RVSWD_BURST=1
@@ -121,14 +123,46 @@ target_compile_definitions(probex PRIVATE
     _CRT_NO_RETARGET=1
 )
 
+if(AG32_PACKAGE STREQUAL "l48")
+    target_compile_definitions(probex PRIVATE AG32_PKG_L48=1)
+elseif(AG32_PACKAGE STREQUAL "q32")
+    target_compile_definitions(probex PRIVATE AG32_PKG_Q32=1)
+elseif(AG32_PACKAGE STREQUAL "l100")
+    target_compile_definitions(probex PRIVATE AG32_PKG_L100=1)
+else()
+    message(FATAL_ERROR "Unsupported AG32_PACKAGE='${AG32_PACKAGE}' (expected l48, q32, or l100)")
+endif()
+
+set(_ag32_prefix "")
+if(AG32_TCX)
+    if(AG32_PACKAGE STREQUAL "l100")
+        message(FATAL_ERROR "AG32_TCX requires l48 or q32")
+    endif()
+    target_compile_definitions(probex PRIVATE AG32_TCX=1)
+elseif(NOT AG32_PACKAGE STREQUAL "l100")
+    # Keep the original eight-pad bitstreams for existing wiring.
+    set(_ag32_prefix "legacy/")
+endif()
+
+foreach(_pin_var AG32_PIN_SWCLK AG32_PIN_SWDIO AG32_PIN_TDI AG32_PIN_TDO AG32_PIN_NRST AG32_PIN_NTRST AG32_PIN_DIR)
+    if(DEFINED ${_pin_var} AND NOT "${${_pin_var}}" STREQUAL "")
+        if(NOT AG32_TCX)
+            message(FATAL_ERROR "${_pin_var} requires AG32_TCX=ON")
+        endif()
+        target_compile_definitions(probex PRIVATE "${_pin_var}=${${_pin_var}}")
+    endif()
+endforeach()
+
 if(AG32_BITSTREAM_MODE STREQUAL "fpga")
     target_compile_definitions(probex PRIVATE
-        AG32_EMBED_BITSTREAM_INC="ag32_fpga_probex_${AG32_PACKAGE}.inc"
+        AG32_MODE_FPGA=1
+        AG32_EMBED_BITSTREAM_INC="${_ag32_prefix}ag32_fpga_probex_${AG32_PACKAGE}.inc"
         BOARD_PLL_FREQUENCY=160000000
     )
 elseif(AG32_BITSTREAM_MODE STREQUAL "gpio-allpins")
     target_compile_definitions(probex PRIVATE
-        AG32_EMBED_BITSTREAM_INC="ag32_gpio_allpins_${AG32_PACKAGE}.inc"
+        AG32_MODE_ALLPINS=1
+        AG32_EMBED_BITSTREAM_INC="${_ag32_prefix}ag32_gpio_allpins_${AG32_PACKAGE}.inc"
         BOARD_PLL_FREQUENCY=200000000
     )
 else()

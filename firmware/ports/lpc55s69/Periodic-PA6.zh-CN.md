@@ -140,7 +140,7 @@ PA6 PXML-CB1D4D86，LPC55S69 1B，CPU1 150 MHz，USB HS，快速 AHB GPIO，应�
 
 ## 实现和验证边界
 
-- 使用 `PROBEX_PA6_FAST_GPIO=ON` 和 `PROBEX_PA6_UF2=ON`。CPU1 在 SRAMX 展开单 TAP、零额外 idle 的 35 位扫描和四位指令，保留 ACK、末尾回读、状态校验和 USB 取消。多 TAP 保留通用路径。SWD 在至少 8 MHz 且周期不超过 10 µs 时整帧校验，去掉每 64 点的回读间隔。失败时整帧报告完成 0 点。其他 SWD 档位保留 64 点检查，4 MHz 可见长尾。
+- 使用 `PROBEX_PA6_UF2=ON`。CPU1 在 SRAMX 展开单 TAP、零额外 idle 的 35 位扫描和四位指令，保留 ACK、末尾回读、状态校验和 USB 取消。多 TAP 保留通用路径。SWD 在至少 8 MHz 且周期不超过 10 µs 时整帧校验，去掉每 64 点的回读间隔。失败时整帧报告完成 0 点。其他 SWD 档位保留 64 点检查，4 MHz 可见长尾。
 - 直接利用回复缓冲区暂存采样。SRAMX 代码 23,640 B，内核槽 6,912 B，合计 30,552 / 32,768 B，余 2,216 B。未增加整帧副本。启动加载器与原包逐字节相同。
 - SWJ 切换时曾看到 AP0 的 DeviceEn 延后有效。现仅在状态正常、DeviceEn 未置位时以 250 µs 间隔轮询 CSW，等待预算 20 ms，实际返回还包括总线事务时间。遇到粘滞错误或取消即退出，不重放数据访问。独立切换 6 轮，首个 CPUID 请求全部成功，JTAG 首读 7.025–7.070 ms，SWD 首读 0.480–0.497 ms。JTAG 切换后仍读到 S_RESET_ST，不能保证目标应用连续运行。
 - 实测不发目标复位或停机请求，未写目标 RAM 和 Flash。临时设置 DP 和 AP，结束回到 SWD，核对 AP0 CSW、CTRL/STAT 和 8 KiB SRAMX 参考内容。当前测试不能代替 JTAG 写入、持续流、并发 SWO 或长时间温压测试。
