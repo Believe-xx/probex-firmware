@@ -1,10 +1,12 @@
-## v0.6.0 · 调试与采样 / Debug and capture
+## v0.6.1 · Cortex-M 调试 / Cortex-M debug
 
-- MCU-Link Base PA6 新增双核 Fast GPIO 固件。CPU1 执行 SWD/JTAG，CPU0 处理 USB、VCOM 和 SWO。请按探针报告的时钟档位选速。
-- DAP 事务在退出时处理未完成的访问并按状态恢复 CSW。DFP recovery v2 可报告原始 ACK 和终止结果，同时保留旧版响应。
-- ProbeX OB 优化 30 MHz 连续采样和停止响应。akaLink Lite 支持只读 SWO 速率查询。
+- 支持 APv2 的 SWD 探针可通过 DFP v2 声明块写能力。旧版空查询保持兼容。写入失败时，部分数据可能已生效，请勿自动重发。
+- 停核后可批量设置 APv1、APv2 硬件执行断点。回执报告已安装或回滚后仍需清理的断点数，并区分 FPB 已满和访问故障。
+- 等待停核时保留首次复位或锁死状态。主机收到超时回执时也应检查有效的 DHCSR。
 
-MCU-Link Base PA6 now runs Fast GPIO on CPU1 while CPU0 handles USB, VCOM and SWO. Select clock rates advertised by the probe. DAP teardown handles outstanding transfers and conditional CSW restoration. DFP recovery v2 reports the original ACK and abort outcome while retaining legacy replies. This release also improves OB continuous capture and cancellation at 30 MHz and adds read-only SWO rate discovery on akaLink Lite.
+SWD probes can advertise APv2 block writes through DFP v2. Legacy capability queries remain compatible. A failed write may have committed a prefix. Do not replay it.
+
+On halted APv1 and APv2 cores, grouped breakpoint receipts report the installed prefix or the points retained after rollback. Hosts can distinguish FPB exhaustion from access faults. WAIT preserves the first reset or lockup observation, including valid DHCSR evidence on timeout.
 
 ## 固件选择与升级 · Firmware guide
 
