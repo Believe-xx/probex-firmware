@@ -20,7 +20,7 @@ SIZE, BLOCK = 32768, 512
 class Capture(Probe):
     def __init__(self, build, **kw):
         super().__init__(build, revision=1, **kw)
-        assert self.word(17*4) == self.sym["DMA0_IRQHandler"] | 1
+        assert self.word(self.sym["__Vectors"] + 17*4) == self.sym["DMA0_IRQHandler"] | 1
         self.flags = dict.fromkeys((ERR, A, B, FC+8, FC+0xe04), 0)
         for addr in self.flags:
             self.cpu.hook_add(UC_HOOK_MEM_READ, self.read_flag, begin=addr, end=addr)
@@ -180,6 +180,11 @@ def functional(build):
     p.interrupt(1 << 31, 1 << 26)
     p.poll()
     p.released()
+    p = Capture(build)
+    p.start(8000000)
+    assert p.control(1, pack("<BBBH", 2, 2, 0, 8180))[:2] == bytes([2, 0])
+    p.released()
+    p.cmd(2, status=3)
     p = Capture(build, vcom=False)
     p.start(9600000)
     p.cmd(5)

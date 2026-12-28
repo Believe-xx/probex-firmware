@@ -18,6 +18,7 @@ VTOR, WWDT_FEED = 0xe000ed08, 0x4000c008
 IOCON, PHY_RX = 0x40001000, 0x40038020
 FORCE_FS, ENVADJ = 1 << 21, 7
 BUF, EXIT = 0x20033000, 0x70000  # emulator scratch beyond SDK SRAM allocations
+RATE_SLOT = 8000  # SRAMX overlay in wire.c
 ACTIVE, STALL = 1 << 31, 1 << 29
 
 
@@ -40,6 +41,22 @@ def check_core_boundary(build):
     swd = subprocess.check_output(["arm-none-eabi-objdump", "-d", "--disassemble=swd_packet",
                                   build / "probex.elf"], text=True)
     assert "<swd_packet>:" in swd and "__parity" not in swd and "__popcount" not in swd
+    if "pa6_images" in subprocess.check_output(["arm-none-eabi-nm", build / "probex.elf"], text=True):
+        # On MCXN947 late sampling returned 0b100 instead of 0b001.
+        # Require exactly one ALU instruction between the rising MPIN store
+        # and each byte sample, including ACK, parity, and JTAG tails.
+        import re
+        for name in ("pa6", "k0", "k6", "k8", "k9", "k10", "k13", "k15", "k17"):
+            for op, count in (("fast_rx", 32), ("fast_jtag", 8), ("jtag_drw", 40),
+                              ("drw_read", 36), ("drw_write", 3)):
+                code = subprocess.check_output(["arm-none-eabi-objdump", "-d", "--no-show-raw-insn",
+                    "--disassemble=" + name + "_" + op, build / "probex.elf"], text=True)
+                ops = re.findall(r"^\s*[0-9a-f]+:\s+(\w+)", code, re.M)
+                samples = [i for i, insn in enumerate(ops) if insn == "ldrb"]
+                assert len(samples) == count, (name, op, samples)
+                for i in samples:
+                    assert ops[i-2:i] == ["str", "lsrs" if op == "fast_jtag" else "orr"], (name, op, i)
+        print("PASS  GPIO all kernel images sample before high-phase delay")
     print("PASS  inline SWD parity, no out-of-line parity or popcount helper")
     print("PASS  shared Armv8-M Mainline image, no FP/DSP requirement or direct engine USB/CDC access")
 
@@ -53,29 +70,33 @@ class Probe:
         if not metadata.exists():
             metadata = build / "TESTS.txt"
         meta = metadata.read_text() if metadata.exists() else ""
-        self.experimental = "PROBER_FIRMWARE_JTAG_MAX_HZ 50000000U" in meta
+        self.burst_hz = next((hz for hz in (30000000, 50000000)
+                              if f"PROBER_FIRMWARE_JTAG_MAX_HZ {hz}U" in meta), 0)
+        self.experimental = bool(self.burst_hz)
         self.fast = self.experimental or "PROBER_FIRMWARE_JTAG_MAX_HZ 4000000U" in meta
         if self.fast:
             self.rates += (2000000, 4000000)
         self.burst = self.experimental and revision & 15 == 1
         if self.burst:
-            self.rates += (50000000,)
+            self.rates += (self.burst_hz,)
         self.hz = 150000000 if self.burst else 100000000
         self.stall_timer = stall_timer
         nm = subprocess.check_output(["arm-none-eabi-nm", str(build / "probex.elf")], text=True)
         self.sym = {name: int(addr, 16) for addr, _, name in
                     (row.split() for row in nm.splitlines() if len(row.split()) == 3)}
+        origin = self.sym["__Vectors"]
+        assert origin in (0, 0x10000)
         image = (build / "probex-mcu-link-pa6.bin").read_bytes()
         self.cpu = cpu = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
         self.worker = worker = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
         # Shared normal SRAM and peripheral registers, separate NVICs, VTORs,
-        # registers and stacks. Leave USB and UART unmapped on CPU1.
+        # registers and stacks. Keep USB controller and UART registers unmapped on CPU1.
         self.ram = ctypes.create_string_buffer(0x40000)
         self.io = ctypes.create_string_buffer(0x110000)
         for core in (cpu, worker):
             core.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M33)
             core.mem_map(0, 0xA0000)
-            core.mem_write(0, image)
+            core.mem_write(origin, image)
             core.mem_map(0xE0000000, 0x100000)
             core.mem_map_ptr(0x20000000, 0x40000, UC_PROT_ALL, ctypes.addressof(self.ram))
         cpu.mem_map_ptr(0x40000000, 0x110000, UC_PROT_ALL, ctypes.addressof(self.io))
@@ -83,25 +104,53 @@ class Probe:
         for start, size in ((IOCON, 4096), (TIMER - 8, 4096), (MAILBOX, 0x4000)):
             worker.mem_map_ptr(start, size, UC_PROT_ALL, ctypes.addressof(self.io) + start - 0x40000000)
         s = self.sym
+        if "tx_bulk" in s:
+            worker.mem_map_ptr(DPRAM, 0x4000, UC_PROT_ALL, ctypes.addressof(self.io) + 0x100000)
+            def verify_bank(cpu, access, address, size, value, user):
+                bank = self.word(s["building"])
+                start = s["tx_bulk"] + 4160 * bank
+                assert bank < 2 and size == 4 and not address % 4 and start+12 <= address < start+4160
+                desc = self.word(s["list"] + 24)
+                assert not desc & ACTIVE or start != DPRAM + (desc & 0x7ff)*64
+            worker.hook_add(UC_HOOK_MEM_WRITE, verify_bank, begin=DPRAM, end=DPRAM + 0x3fff)
+        self.gpio_fast = "pa6_fast_rx" in s
+        if self.gpio_fast and self.burst:
+            self.rates = (100000, 200000, 500000) + tuple(m*1000000 for m in
+                (1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 15, 18, 20, 25, 30))
+        if self.gpio_fast:
+            assert "pa6_ezh_image" not in s
+            assert 0x04000000 == s["__fast_begin"] < s["__fast_end"] <= 0x04008000
+            assert s["__HeapLimit"] <= s["cpu1_stack"] == 0x20024000
+            assert s["cpu1_stack"] + 16384 <= s["__StackLimit"] == 0x2002d800
+            assert s["gpio_in"] + 8192 <= DPRAM + 0x4000
+            worker.mem_map(0x04000000, 32768)
+            # CTIMER is a polled model. Count instructions separately in
+            # the straight-line DRW guards and require the PIN readback.
+            def drw_step(*_):
+                self.drw_steps += 1
+            assert s["__fast_end"] <= s["rate_slot"] <= 0x04008000 - RATE_SLOT
+            worker.hook_add(UC_HOOK_CODE, drw_step, begin=s["rate_slot"], end=s["rate_slot"] + RATE_SLOT - 1)
+            worker.hook_add(UC_HOOK_CODE, drw_step, begin=s["pa6_drw_read"], end=s["pa6_drw_end"]-1)
+            worker.hook_add(UC_HOOK_MEM_READ, self.read, begin=GPIO+2, end=GPIO+3)
         self.ezh = None
         if "pa6_ezh_image" in s:
             from pa6_ezh import Ezh
             self.ezh = Ezh(self)
-        assert self.word(0) == s["__StackTop"] and self.word(4) == s["Reset_Handler"] | 1
-        assert self.word(63 * 4) == s["USB1_IRQHandler"] | 1
-        assert self.word(30 * 4) == s["FLEXCOMM0_IRQHandler"] | 1
-        assert not any(self.word(offset) for offset in (0x20, 0x24, 0x28, 0x34))
-        assert s["__DATA_END"] == len(image) < 0x72000
+        assert self.word(origin) == s["__StackTop"] and self.word(origin + 4) == s["Reset_Handler"] | 1
+        assert self.word(origin + 63 * 4) == s["USB1_IRQHandler"] | 1
+        assert self.word(origin + 30 * 4) == s["FLEXCOMM0_IRQHandler"] | 1
+        assert not any(self.word(origin + offset) for offset in (0x20, 0x24, 0x28, 0x34))
+        assert s["__DATA_END"] == origin + len(image) <= (0x4fe00 if origin else 0x72000)
         assert s["__StackTop"] - s["__StackLimit"] >= 16384 and s["__StackTop"] <= 0x20040000
         for name, size, align in [("list", 96, 256), ("packet", 6144, 64), ("setup", 8, 64)]:
             assert DPRAM <= s[name] <= DPRAM + 16384 - size and not s[name] % align
         assert s["__HeapLimit"] <= s["__StackLimit"] and s["__StackTop"] <= BUF <= 0x2003c000
         # Start at the reset vector with dirty SRAM. Check the real SDK copy/clear loops.
         cpu.mem_write(0x20000000, b"\xa5" * 0x33000)
-        cpu.emu_start(self.word(4), s["main"], count=1000000)
+        cpu.emu_start(self.word(origin + 4), s["main"], count=1000000)
         assert cpu.reg_read(UC_ARM_REG_PC) == s["main"]
         assert cpu.reg_read(UC_ARM_REG_SP) == s["__StackTop"]
-        data = image[s["__etext"]:]
+        data = image[s["__etext"] - origin:]
         assert cpu.mem_read(s["__data_start__"], len(data)) == data
         bss = s["__bss_end__"] - s["__bss_start__"]
         assert cpu.mem_read(s["__bss_start__"], bss) == bytes(bss)
@@ -129,6 +178,8 @@ class Probe:
         self.dir = self.latch = 0
         self.stuck_low = 0
         self.u4_change = 0
+        self.drw_steps = 0
+        self.drw_guard = self.drw_checked = False
         self.falling = []
         self.booted = False
         self.stall_boot = stall_boot
@@ -216,13 +267,18 @@ class Probe:
         # Stop when CPU1 waits for the USB owner to finish initialization.
         hook = worker.hook_add(UC_HOOK_MEM_READ, lambda c, *_: c.emu_stop(),
                                begin=s["usb_ready"], end=s["usb_ready"])
-        worker.emu_start(self.word(vectors + 4), EXIT, count=100000)
+        # Include SRAMX copy, byte-wise readback and the 18 rate images
+        # copied and measured at boot. Hardware still has a 100 ms timeout.
+        size = s["__fast_end"] - s["__fast_begin"] if self.gpio_fast else 0
+        worker.emu_start(self.word(vectors + 4), EXIT, count=100000 + 160*size + (150 * RATE_SLOT if size else 0))
         worker.hook_del(hook)
         if self.stall_timer:
             assert worker.mem_read(s["cpu1_ready"], 1) == b"\0"
             return
-        assert worker.mem_read(s["cpu1_ready"], 1) == b"\1" and self.word(VTOR) == 0
+        assert worker.mem_read(s["cpu1_ready"], 1) == b"\1" and self.word(VTOR) == s["__Vectors"]
         assert int.from_bytes(worker.mem_read(VTOR, 4), "little") == vectors
+        if size:
+            assert worker.mem_read(s["__fast_begin"], size) == worker.mem_read(s["__fast_flash"], size)
         assert int.from_bytes(worker.mem_read(0xe000e100, 4), "little") == 1 << 31
         assert not worker.reg_read(UC_ARM_REG_PRIMASK)
 
@@ -312,6 +368,15 @@ class Probe:
         elif addr == UART + 0xff8:
             self.put(addr, self.word(addr) | 0x10)  # USARTPRESENT is read-only.
         else:
+            if addr in (GPIO+2, GPIO+3):
+                # The fast loop samples the byte alias after the rising edge.
+                index = len(self.trace) - 1
+                value = self.samples[index] if 0 <= index < len(self.samples) else 0
+                cpu.mem_write(addr, bytes([(value >> (addr-GPIO)) & 1]))
+                return
+            if self.drw_guard and addr == GPIO + 0x2100:
+                assert self.drw_steps >= (10 if self.latch & (1 << 28) else 5)
+                self.drw_checked = True
             self.pin_reads += 1
             inputs = self.samples[len(self.trace)] if len(self.trace) < len(self.samples) else 0
             if self.wch:
@@ -329,7 +394,7 @@ class Probe:
         if off == 0x2380:
             if value & 4:
                 assert self.latch & ~self.stuck_low & (1 << 28)
-                assert self.ticks - self.u4_change >= 10
+                assert self.drw_checked if self.drw_guard else self.ticks - self.u4_change >= 10
             if value & (1 << 19):
                 assert self.latch & ~self.stuck_low & (1 << 13), "U7 is still driving the MCU side"
                 assert not self.latch & (1 << 19), "nRESET must only drive low"
@@ -348,11 +413,22 @@ class Probe:
             self.latch = (old & mask) | (value & ~mask)
             if self.latch & 1 and not old & 1:
                 assert self.dir & 1 and bool(self.dir & 4) == bool(self.latch & (1 << 28))
+                if self.drw_guard:
+                    assert self.drw_steps >= 10
+                    assert self.drw_checked
                 self.trace.append(((self.latch >> 1) & 3, bool(self.dir & 4)))
         if (old ^ self.latch) & (1 << 28):
             assert not self.dir & 4, "U4 must switch while P0_2 is an input"
             self.u4_change = self.ticks
+            self.drw_checked = False
+            self.drw_steps = 0
+            pc = cpu.reg_read(UC_ARM_REG_PC)
+            self.drw_guard = self.gpio_fast and (
+                self.sym["pa6_drw_read"] <= pc < self.sym["pa6_drw_end"] or
+                self.sym["rate_slot"] <= pc < self.sym["rate_slot"] + RATE_SLOT)
         if old & 1 and not self.latch & 1 and self.dir & 1:
+            if self.drw_guard:
+                assert self.drw_steps >= 8 and self.drw_checked
             self.falling.append(bool(self.latch & (1 << 28)))
         if self.wch:
             self.wch.edge(self, old, old_dir)
@@ -376,7 +452,10 @@ class Probe:
                 stop = interrupt_at() if callable(interrupt_at) else len(self.trace) == interrupt_at and self.latch & 1
                 if stop:
                     cpu.emu_stop()
-            hook = core.hook_add(UC_HOOK_MEM_READ, stop_on_clock, begin=TIMER, end=TIMER)
+            if self.gpio_fast and self.burst and not callable(interrupt_at):
+                hook = core.hook_add(UC_HOOK_MEM_WRITE, stop_on_clock, begin=GPIO+0x2180, end=GPIO+0x2180)
+            else:
+                hook = core.hook_add(UC_HOOK_MEM_READ, stop_on_clock, begin=TIMER, end=TIMER)
         # A full 8180-byte MEM_WRITE can clock eight complete TAR windows.
         budget = 16000000 if name == "cpu1_poll" else 1000000
         core.emu_start(self.sym[name] | 1, EXIT, count=budget)
@@ -475,7 +554,7 @@ class Probe:
         def check(label, old, new):
             counts = len(self.trace), self.ezh.scans
             assert counts == (old if previous else new), (label, counts)
-            print(f"COUNT {'r5' if previous else 'r11'} EZH {label}: {counts[0]} clocks, {counts[1]} scans")
+            print(f"COUNT {'r5' if previous else 'packed' if self.ezh.packed else 'r11'} EZH {label}: {counts[0]} clocks, {counts[1]} scans")
         self.cpu.mem_write(BUF, bytes(64))
         assert self.call("probex_swd_start", 1000000)
         self.ezh.scans = 0
@@ -555,10 +634,11 @@ class Probe:
                 assert [v for v, _ in self.trace] == expected and not self.latch & 1
                 if self.ezh:
                     limit = (4096 if "stream_code" in self.sym else 64) if hz == 50000000 else 640 if raw else 1280
+                    if hz == 30000000: limit = 32768
                     self.check_scans((n+limit-1)//limit)
                 packed = sum(bit << i for i, bit in enumerate(rx)).to_bytes(count, "little")
                 assert self.cpu.mem_read(dst-1, count+2) == b"!" + packed + b"!"
-        if self.ezh and hz != 50000000:
+        if self.ezh and hz != self.burst_hz:
             assert self.ezh.loop_lengths == set(range(1, 33))
         for idle in (30, 31, 32, 33, 287):
             self.dr_script(41, idle, [0x1faad123456])
@@ -587,6 +667,14 @@ class Probe:
         assert not self.call("probex_swd_start", 1000000)
         parked()
         e.stall = False
+        if e.packed:
+            for slots in (0, 1):
+                e.branch_slots = slots
+                assert not self.call("probex_swd_start", 1000000)
+                assert not e.connections
+                parked()
+            e.branch_slots = 2
+            print("PASS  missing scheduled branch slots rejected before pinmux")
         for offset in (20, 24, 28):
             e.corrupt = e.base + offset
             assert not self.call("probex_swd_start", 1000000)
@@ -615,8 +703,149 @@ class Probe:
         parked()
         print("PASS  EZH SRAMX corruption, boot timeout, stalled write, CLK demux first, release nRESET, no replay, restart")
 
-    def ezh_drw_test(self):
-        if not self.ezh:
+    def gpio30_test(self):
+        from random import Random
+        # Check the actual linked Thumb code, including suffix entry addresses.
+        assert self.gpio_fast and self.burst and not self.trace and not self.dir & 7
+        for name in ("pa6_fast_tx", "pa6_fast_rx", "pa6_fast_jtag", "fast_packet", "swd_turn",
+                     "fast_train", "pa6_drw_read", "pa6_drw_write", "arm_dap_memory", "tunnel_arm_handle"):
+            assert self.sym["__fast_begin"] <= self.sym[name] < self.sym["__fast_end"]
+        assert self.call("probex_swd_start", 30000000)
+        rng = Random(947)
+        for n in range(1, 33):
+            word = rng.getrandbits(n)
+            self.samples, self.trace = [], []
+            assert self.call("probex_swd_sequence", n, 1, word, 0, 0)
+            assert self.trace == [(bit << 1, True) for bit in bits(word, n)]
+            self.samples, self.trace = [bit << 2 for bit in bits(word, n)], []
+            assert self.call("probex_swd_sequence", n, 0, 0, 0, BUF)
+            assert self.word(BUF) == word and len(self.trace) == n
+        assert self.call("probex_board_debug_pins_acquire", 30000000)
+        count = 32708
+        symbols = rng.randbytes(count // 4)
+        tdo = [rng.getrandbits(1) for _ in range(count)]
+        self.samples, self.trace = [bit << 3 for bit in tdo], []
+        src, dst = BUF+1, BUF+8193
+        self.cpu.mem_write(src, symbols)
+        self.cpu.mem_write(dst, b"!"*4090)
+        assert self.call("probex_board_jtag_execute", src, dst, count, 3, 30000000)
+        assert self.trace == [((symbols[i//4] >> (2*(i%4))) & 3, True) for i in range(count)]
+        expected = bytes(sum(v << j for j, v in enumerate(tdo[i:i+8])) for i in range(0, count, 8))
+        assert self.cpu.mem_read(dst, 4090) == expected + b"!"
+        print("PASS  GPIO30 SRAMX, 1..32 SWD tails, all 32708 TDI/TMS/TDO bits and guard byte")
+
+    def gpio_monitor_test(self):
+        assert self.call("probex_swd_start", 30000000)
+        expected = self.swd_script([(8, 0), (3, 0), (14, 0x52)])
+        assert self.call("probex_swd_transaction", 0, 0, 1, 0, BUF)
+        self.check_swd(expected)
+        dst, count = BUF + 1, BUF + 2048
+        # No access beyond the TAR window. Include posted stale words.
+        expected = self.swd_script([(5, 0x200003fc), (15, 17), (14, 2), (5, 0x20000400),
+                                    (15, 42), (15, 3), (14, 4), (6, 0)])
+        assert self.call("pa6_swd_region", 0x200003fc, 3, dst)
+        self.check_swd(expected)
+        assert self.cpu.mem_read(dst, 12) == struct.pack("<III", 2, 3, 4)
+        assert not self.call("pa6_swd_region", 0xfffffffc, 2, dst)
+        # Short high-rate frames have no periodic DP drain. The whole
+        # frame is withheld on a late sticky error or parity failure.
+        for tail, ok in [([(14, 65), (6, 0)], True), ([(14, 65), (6, 0x20)], False)]:
+            expected = self.swd_script([(15, i) for i in range(65)] + tail)
+            self.put(count, 0)
+            assert bool(self.call("pa6_swd_samples", dst, 65, 0, 0, self.ticks, 0, count)) == ok
+            self.check_swd(expected)
+            assert self.word(count) == (65 if ok else 0)
+            if ok:
+                assert [self.word(dst+12*i+8) for i in range(65)] == list(range(1,66))
+        # Three TAR windows in caller order, including a repeated word.
+        raw = struct.pack("<6I", 0x200003fc, 1, 0x20000400, 2, 0x200003fc, 1)
+        self.cpu.mem_write(count, raw)
+        packets = [(5, 0x200003fc), (15, 0), (14, 1), (5, 0x20000400), (15, 0, 2),
+                   (15, 0), (15, 2), (14, 3), (5, 0x200003fc), (15, 0), (14, 4)]
+        for status in (0, 0x20):
+            expected = self.swd_script(packets + [(6, status)])
+            assert bool(self.call("pa6_swd_regions", count, 3, dst)) == (status == 0)
+            self.check_swd(expected)
+            assert self.cpu.mem_read(dst, 16) == struct.pack("<4I", 1, 2, 3, 4)
+        expected = self.swd_script(packets[:3] + [(5, 0x20000400, 4)])
+        assert not self.call("pa6_swd_regions", count, 3, dst)
+        self.check_swd(expected)
+        print("PASS  ordered SWD regions, WAIT without replay, sticky and early FAULT")
+        assert self.call("probex_swd_start", 4000000)
+        expected = self.swd_script([(8, 0), (3, 0), (14, 0x52)])
+        assert self.call("probex_swd_transaction", 0, 0, 1, 0, BUF)
+        self.check_swd(expected)
+        for last, completed in [([(15, 0, 4)], 64), ([(15, 0), (14, 65), (6, 0x20)], 64),
+                                ([(15, 0, 2), (15, 99), (14, 65), (6, 0)], 65)]:
+            packets = [(15, i) for i in range(64)] + [(14, 64), (6, 0)] + last
+            expected = self.swd_script(packets)
+            self.put(count, 0)
+            self.ticks = 0xfffffff0
+            self.u4_change = self.ticks - 40
+            # The 64-bit timestamp is passed at an aligned stack offset.
+            ok = self.call("pa6_swd_samples", dst, 65, 91, 0, self.ticks, 0, count)
+            assert bool(ok) == (completed == 65) and self.word(count) == completed
+            self.check_swd(expected)
+            stamp = 0xfffffff0
+            for i in range(completed):
+                tick, value = struct.unpack("<QI", self.cpu.mem_read(dst + i*12, 12))
+                assert tick >= stamp + (91 if i else 0) and value == i + 1
+                stamp = tick
+            assert stamp > 0xffffffff
+        self.put(count, 0)
+        self.swd_script([(15, 0)] * 3)
+        self.speed = 2
+        assert not self.call("pa6_swd_samples", dst, 3, 0, 0, 0, 0, count, interrupt_at=70)
+        assert not self.word(count) and not self.dir & 7 and len(self.trace) == 70
+        print("PASS  SWD monitor TAR wrap, 65 and 64+1 posted samples, timer wrap, WAIT, FAULT, sticky, cancel")
+
+    def gpio_jtag_monitor_test(self):
+        self.speed = 2
+        dst = BUF + 1
+        for hz in self.rates:
+            assert self.call("probex_wire_arm_jtag_start", hz)
+            self.trace = []
+            self.samples = [8]*4 + [x << 3 for x in bits(0xa6bc0477, 32)] + [8]*2
+            assert self.call("pa6_jtag_idcode", BUF)
+            assert self.word(BUF) == 0xa6bc0477 and self.word(BUF+4) == 0
+            assert [v for v, _ in self.trace] == [0, 2] + [0]*33 + [2, 2, 0]
+            # Changing TDI and independent TDO on the TAR and DRW edges.
+            for op in range(8):
+                value = (0x80000001 ^ (op*0x1b638f1d)) & 0xffffffff
+                reply = (0xc13579ab << 3) | op
+                self.dr_script(35, 0, [reply])
+                assert self.call("pa6_jtag_scan35", op, value, BUF)
+                self.check_dr(35, 0, [(value << 3) | op])
+                assert struct.unpack("<Q", self.cpu.mem_read(BUF, 8))[0] == reply
+            for ack in (1, 2, 4):
+                self.dr_script(35, 0, [2, 2 | (0x81cda537 << 3), ack | (0xfa8bcdef << 3)])
+                # Nonzero TDO during TAP navigation must not leak into ACK or data.
+                for edge in (0, 1, 2, 38, 39):
+                    self.samples[edge::40] = [8]*3
+                self.ticks = 0xfffffff0
+                self.cpu.mem_write(dst, b"!"*36)
+                assert bool(self.call("pa6_jtag_samples", dst, 3, 300, 0, self.ticks, 0)) == (ack == 2)
+                self.check_dr(35, 0, [7]*3)
+                assert self.word(dst+8) == 0x81cda537
+                assert self.word(dst+20) == (0xfa8bcdef if ack == 2 else 0x21212121)
+                assert self.word(dst+32) == 0x21212121
+                if ack == 2:
+                    stamps = [struct.unpack("<Q", self.cpu.mem_read(dst+12*i, 8))[0] for i in range(3)]
+                    assert stamps[-1] > 0xffffffff and all(y-x >= 300 for x,y in zip(stamps, stamps[1:]))
+        # A rejected scan cannot issue another DRW or store a stale word.
+        for ack in (0, 1, 3, 4, 5, 6, 7):
+            self.dr_script(35, 0, [ack | (0xffffffff << 3), 2, 2])
+            self.cpu.mem_write(dst, b"!"*36)
+            assert not self.call("pa6_jtag_samples", dst, 3, 0, 0, self.ticks, 0)
+            self.check_dr(35, 0, [7])
+            assert self.cpu.mem_read(dst, 36) == b"!"*36
+        self.dr_script(35, 0, [2]*3)
+        assert not self.call("pa6_jtag_samples", dst, 3, 0, 0, self.ticks, 0, interrupt_at=47)
+        assert len(self.trace) == 47 and not self.dir & 7
+        print("PASS  JTAG timed DRW, RTI, posted data, WAIT, bad ACK and mid-scan USB reset")
+
+    def chained_drw_test(self):
+        if not self.ezh and not (self.gpio_fast and self.burst):
             return
         assert self.call("probex_swd_start", self.rates[-1])
         values = [0x01234567, 0xffffffff, 0x80000000, 0x12345670, 0, 1, 0x55aa55aa, 0x155aa5a5]
@@ -641,14 +870,14 @@ class Probe:
                     if not write:
                         n = 32 if ok else 4*index
                         assert self.cpu.mem_read(dst, 32) == raw[:n] + b"!"*(32-n)
-        print("PASS  EZH chained DRW, 56 WAIT/retry/exhaustion/FAULT/parity cases at all 8 positions")
+        print("PASS  chained DRW, 56 WAIT/retry/exhaustion/FAULT/parity cases at all 8 positions")
         # USB reset part way through the next header inside a combined TX.
         self.speed = 2
         self.swd_script([(13, v) for v in values])
         self.cpu.mem_write(BUF+1, raw)
         assert not self.call("probex_swd_mem_ap_burst", 8, BUF+1, 0, interrupt_at=51)
-        assert len(self.trace) == 51 and not self.ezh.mux and not self.dir & 7
-        print("PASS  EZH USB reset four clocks into chained header, no subsequent data")
+        assert len(self.trace) == 51 and (not self.ezh or not self.ezh.mux) and not self.dir & 7
+        print("PASS  USB reset four clocks into chained header, no subsequent data")
 
     def swd_batch_test(self):
         data, result = BUF + 1, BUF + 128
@@ -656,6 +885,24 @@ class Probe:
         values = [0x81234567, 0, 0xffffffff, 0x80000000]
         raw = struct.pack("<4I", *values)
         setup = [(8, 0), (3, 0xdeadbeef), (14, 0x52)]
+        if self.gpio_fast and self.burst:
+            # DeviceEn may lag DP power ACK on SWJ switching. Check status
+            # before retrying CSW. A sticky error must stop before TAR.
+            for sticky in (0, 0x20):
+                packets = [(8, 0), (3, 0), (14, 0x12), (6, sticky)]
+                if not sticky:
+                    packets += [(3, 0), (14, 0x52), (5, addr), (15, 0)]
+                    packets += [(15, x) for x in values[:-1]] + [(14, values[-1]), (6, 0)]
+                expected = self.swd_script(packets)
+                # Scalar CTRL/STAT ends with eight idle clocks.
+                expected[4*47:4*47] = [0]*7
+                self.samples[4*47:4*47] = [0]*7
+                self.cpu.mem_write(data, b"!" * 16)
+                status = self.call("arm_dap_memory", self.burst_hz, 0, addr, 4, 0, data, 0)
+                self.check_swd(expected)
+                assert status == (8 if sticky else 0)
+                assert self.cpu.mem_read(data, 16) == (b"!" * 16 if sticky else raw)
+            print("PASS  SWJ DeviceEn recovery and sticky error before TAR")
         for hz in self.rates:
             # The SELECT/CSW sequence is posted, as is each DRW read.
             for start, split in ((addr, 4), (addr + 1016, 2), (addr + 1020, 1)):
@@ -709,7 +956,8 @@ class Probe:
         # One full 1 KiB auto-increment window, with no speculative extra DRW.
         values = [(i * 0x90047135) & 0xffffffff for i in range(256)]
         raw = struct.pack("<256I", *values)
-        assert self.call("probex_swd_start", 1000000)
+        hz = 30000000 if self.gpio_fast and self.burst else 1000000
+        assert self.call("probex_swd_start", hz)
         expected = self.swd_script([(5, addr), (15, 0)] + [(15, v) for v in values[:-1]] + [(14, values[-1])])
         assert self.call("probex_swd_rtt_read_burst", addr, 256, data)
         self.check_swd(expected)
@@ -752,6 +1000,15 @@ class Probe:
                 self.trace = []
                 assert self.call("probex_arm_jtag_fast_ir", ir)
                 assert [x for x, _ in self.trace] == [0, 2, 2, 0, 0] + bits(ir, 4) + [1]*4 + [3, 2, 0]
+            if self.gpio_fast and self.burst:
+                for ir in (8, 10, 11, 14):
+                    self.trace = []
+                    assert self.call("pa6_jtag_ir4", ir)
+                    assert [x for x, _ in self.trace] == [0, 2, 2, 0, 0] + bits(ir, 3) + [3, 2, 0]
+                self.dr_script(35, 0, [2, 2, 2])
+                self.cpu.mem_write(data, raw)
+                assert self.call("probex_wire_arm_jtag_mem_batch", 0, 3, data, 0, 0, ack) == 3
+                self.check_dr(35, 0, [(v << 3) | 6 for v in values])
             for bypass in (0, 1):
                 width = 35 + bypass
                 self.cpu.mem_write(data, raw)
@@ -806,7 +1063,7 @@ class Probe:
         data, ack, stream = BUF+1, BUF+96, BUF+128
         values = [0xf0000000 + i * 0x10101 for i in range(17)]
         raw = struct.pack("<17I", *values)
-        assert self.call("probex_wire_arm_jtag_start", 50000000 if self.burst else 1000000)
+        assert self.call("probex_wire_arm_jtag_start", self.burst_hz if self.burst else 1000000)
         for width in (35, 36):
             for stop in (0, 4, 7, 8, 15, 17):
                 for write in (False, True):
@@ -821,7 +1078,7 @@ class Probe:
                     if not write:
                         expected = raw[4:stop*4]
                         assert self.cpu.mem_read(data, 68) == expected.ljust(68, b"!")
-        assert self.call("debug_transport_configure", 1, 50000000 if self.burst else 1000000) == 0
+        assert self.call("debug_transport_configure", 1, self.burst_hz if self.burst else 1000000) == 0
         assert self.call("debug_transport_dmi_stream_bind", stream) == 0
         for write in (False, True):
             for stop, status in ((0, 2), (3, 3), (7, 3), (8, 2), (10, 1), (15, 3), (16, 0)):
@@ -852,10 +1109,10 @@ class Probe:
     def bind_dtm(self):
         # Attach a discovered 7-bit DTM already in DMI/RTI, matching the
         # public riscv_dtm_info_t layout and riscv_dtm_context_t IR cache.
-        assert self.call("debug_transport_configure", 1, 50000000 if self.burst else 1000000) == 0
+        assert self.call("debug_transport_configure", 1, self.burst_hz if self.burst else 1000000) == 0
         assert self.call("dtm_synchronize_transport", 0) == 0
         self.cpu.mem_write(self.sym["g_dtm"]+16, bytes([1, 1, 7, 1, 0, 0, 8, 0, 1, 0, 17, 0]))
-        self.idle = 14 if self.burst else 0
+        self.idle = {30000000: 6, 50000000: 14}[self.burst_hz] if self.burst else 0
         self.frame = 46 + self.idle
         assert self.call("dtm_dmi_additional_idle_cycles") == self.idle
 
@@ -1107,8 +1364,11 @@ class Probe:
         for name in ("shift", "scan_dr", "swd_wire_phase", "swd_packet", "swd_drw", "swd_read_window",
                      "probex_swd_transaction", "probex_wire_arm_jtag_mem_batch", "probex_board_jtag_sequence",
                      "probex_wire_jtag_sba_burst", "scan_dmi_status", "scan_dmi_data"):
-            assert s["__data_start__"] <= s[name] < s["__data_end__"]
-        for hz in (3000000, 5000000, 30000000):
+            if self.gpio_fast and name == "swd_drw":
+                assert s["__fast_begin"] <= s[name] < s["__fast_end"]
+            else:
+                assert s["__data_start__"] <= s[name] < s["__data_end__"]
+        for hz in {0, 199999, 200000, 3000000, 5000000, 7000000, 25000001, 30000000, 50000000}.difference(self.rates):
             assert not self.call("probex_swd_start", hz)
         if not self.fast:
             for hz in (2000000, 4000000):
@@ -1149,7 +1409,7 @@ class Probe:
         if self.ezh:
             widths = self.ezh.minimum
             print("PASS  EZH SWD modeled minimum low/high ticks",
-                  [(h, widths[h, 0], widths[h, 1]) for h in sorted({(self.hz//2 + hz - 1)//hz for hz in self.rates if hz != 50000000})])
+                  [(h, widths[h, 0], widths[h, 1]) for h in sorted({(self.hz//2 + hz - 1)//hz for hz in self.rates if hz != self.burst_hz})])
         self.trace = []
         assert self.call("probex_board_debug_pins_acquire", 1000000)
         tx = [3, 0, 2, 1, 1, 3, 0, 2, 3, 2, 0]
@@ -1211,7 +1471,14 @@ class Probe:
         assert desc & ACTIVE and not desc & STALL, (i, hex(desc))
         size = (desc >> 11) & 0x7fff
         buf = DPRAM + (desc & 0x7ff)*64
-        assert buf == self.sym["packet"] + 512*i and size <= 512
+        if i == 3 and "tx_bulk" in self.sym and buf - self.sym["tx_bulk"] in (0, 4160):
+            assert self.speed == 2 and 512 < size <= 4160
+        elif i == 3 and buf == self.sym.get("gpio_in"):
+            assert self.speed == 2 and 512 < size <= 8192 and buf + size <= DPRAM + 0x4000
+        elif i == 4 and buf == self.sym.get("rx_alt"):
+            assert self.speed == 2 and size == 512
+        else:
+            assert buf == self.sym["packet"] + 512*i and size <= 512
         if i & 1:
             data = bytes(self.cpu.mem_read(buf, size))
         else:
@@ -1314,7 +1581,7 @@ class Probe:
                 self.poll()
         print("PASS  paired USB MEM_READ and MEM_WRITE, one SELECT/CSW setup per pair, ordered replies")
         self.control(0x23)
-        hz = 50000000 if self.burst else 1000000
+        hz = self.burst_hz if self.burst else 1000000
         assert self.control(0x21, struct.pack("<II", 1, hz))[0] == 1
         info = self.control(1, tunnel=2)
         assert not info[4] & 8 and info[24:] == bytes(16)  # no raw cJTAG
@@ -1334,8 +1601,8 @@ class Probe:
         result = self.control(2, body, tunnel=2)
         assert result == struct.pack("<H", count) + b"\x49" * 512 + b"\x09"
         assert [v for v, _ in self.trace] == [i % 4 for i in range(count)]
-        if self.burst and self.ezh.stream:
-            assert self.ezh.bursts[-2:] == [4096, 5]
+        if self.burst and self.ezh and (self.ezh.stream or self.ezh.serial):
+            assert self.ezh.bursts[-1] == 4101
             # Fill the entire negotiated 8180-byte payload, including
             # command header. The last four TDO bits must be zero padded.
             count = (8180 - 3)*4
@@ -1344,8 +1611,19 @@ class Probe:
             body = struct.pack("<BH", 0, count) + b"\xe4"*(count//4)
             assert self.control(2, body, tunnel=2) == struct.pack("<H", count) + b"\x49"*(count//8) + b"\x09"
             assert [v for v, _ in self.trace] == [i % 4 for i in range(count)]
-            assert self.ezh.bursts[-8:] == [4096]*7 + [4036]
-            print(f"PASS  USB speed {self.speed}, 32708-clock Raw JTAG, seven 4096-bit runs and 4036-bit tail")
+            assert self.ezh.bursts[-1] == count
+            print(f"PASS  USB speed {self.speed}, periodic 32708-clock Raw JTAG in one EZH loop")
+            # Change only the final TDI bit. All seven long prefixes must
+            # detect the mismatch rather than silently repeating the pattern.
+            self.trace = []
+            body = body[:-1] + bytes([body[-1] ^ 0x40])
+            assert self.control(2, body, tunnel=2) == struct.pack("<H", count) + b"\x49"*(count//8) + b"\x09"
+            assert [v for v, _ in self.trace] == [i % 4 for i in range(count-1)] + [2]
+            if self.ezh.serial:
+                assert self.ezh.bursts[-1] == count
+            else:
+                assert self.ezh.bursts[-8:] == [4096]*7 + [4036]
+                print(f"PASS  USB speed {self.speed}, final TDI mismatch, seven 4096-bit runs and 4036-bit tail")
         self.control(0x23)
         assert not self.dir & 7
 
@@ -1490,8 +1768,12 @@ class Probe:
         for kind in (1, 3, 4, 6):
             fast = self.fast and kind != 6
             expected = (4000000, 0x17) if fast else (1000000, 3)
-            cap = (50000000, 0x17, 1 << 18) if self.burst and fast else (*expected, 0)
-            assert struct.unpack_from("<5I", transports, 8 + (kind-1)*24) == (*cap, 0, 0x820)
+            high = (30000000, 0x40000017, 0) if self.burst_hz == 30000000 else (50000000, 0x17, 1 << 18)
+            cap = high if self.burst and fast else (*expected, 0)
+            sub = 0x820
+            if self.gpio_fast and self.burst and fast:
+                cap, sub = (30000000, 0x4214977f, 0), 0x8a0
+            assert struct.unpack_from("<5I", transports, 8 + (kind-1)*24) == (*cap, 0, sub)
         assert struct.unpack_from("<5I", transports, 8 + 4*24) == (8000000, 0x137, 0, 0, 0x820)
         assert self.control(0x2a)[1:3] == bytes([12, 0x31])
         if wch:
@@ -1500,6 +1782,8 @@ class Probe:
             return
         if apv2:
             from pa6_apv2 import check_apv2
+            if self.gpio_fast and self.burst:
+                check_gpio_regions(self)
             check_apv2(self)
             return
         self.tunnel_test()
@@ -1553,11 +1837,11 @@ class Probe:
             assert self.control(1, hello)[:2] == b"\2\0"
         # Preempt an SRAM scan with a USB reset while TCK is high. Preserve the
         # suspended CPU's registers and stack, but keep all IRQ memory writes.
-        hz = 50000000 if self.burst else 1000000
+        hz = self.burst_hz if self.burst else 1000000
         assert self.call("probex_board_debug_pins_acquire", hz)
         assert self.call("probex_board_target_reset", 1, BUF)
         self.trace = []
-        assert not self.call("probex_board_jtag_execute", BUF, BUF+16, 32, 2 if self.burst else 50, hz, interrupt_at=5)
+        assert not self.call("probex_board_jtag_execute", BUF, BUF+16, 32, (self.hz//2 + hz-1)//hz, hz, interrupt_at=5)
         assert len(self.trace) == 5 and self.word(GPIO + 0x2080) == 0xffffffff
         assert not self.dir & (7 | 1 << 19) and not self.latch & (1 | 1 << 13 | 1 << 28)
         self.interrupt(1 << 31, 1 << 24)  # detach
@@ -1566,6 +1850,93 @@ class Probe:
         assert self.word(PHY_RX) & ENVADJ == 2
         print(f"PASS  USB MPS {mps}, USB.4/.5 model, WinUSB, CDC/UART, ZLP, HELLO, SWD probe, "
               "direct JTAG sequences, 4101-bit JTAG, reset interlock, mid-scan USB reset and detach")
+
+
+def check_gpio_regions(p):
+    """TAR wrap, adjacency, repeated addresses and delayed responses over USB."""
+    from pa6_apv2 import Wire, attach, APACC, DPACC
+    hz = 20000000
+    a = 0x200003fc
+    # Adjacent descriptors at 0x400/0x404 may merge, the first and last
+    # require separate TAR writes. Every DRW value is deliberately unique.
+    body = struct.pack("<IBIHHI", hz, 0, a, 4, 2, 0)
+    body += b"".join(struct.pack("<IH", addr, 4) for addr in (a+4, a+8, a))
+    expected = [0x3ffc1234, 0xff35dcba, 0x80000000, 0xdeadbeef]
+
+    def check(reply):
+        assert reply[:8] == struct.pack("<IHH", 150000000, 16, 2)
+        assert len(reply) == 56
+        for i in range(2):
+            assert struct.unpack_from("<4I", reply, 16+24*i) == tuple(v ^ i for v in expected)
+
+    w = Wire(p)
+    for req, v in [(8, 0), (3, 0), (14, 0x52)]:
+        w.swd(req, v, 1)
+    for i in range(2):
+        v0, v1, v2, v3 = [v ^ i for v in expected]
+        for req, v in [(5, a), (15, 0), (14, v0), (5, a+4), (15, 0), (15, v1),
+                       (14, v2), (5, a), (15, 0), (14, v3), (6, 0)]:
+            w.swd(req, v, 1)
+    check(w.send(7, body))
+    w = Wire(p)
+    req = struct.pack("<IBBH", hz, 3, 0, 2)
+    for op, v in [(8, 0xf0), (6, 0), (15, 0), (14, 0x84770001), (6, 0), (7, 0), (14, 2), (6, 0)]:
+        w.swd(op, v, 1)
+    req += b"".join(struct.pack("<BBBBBBI", 6, 8, 3, 0, offset, 0, 0) for offset in [252, 244])
+    assert w.send(11, req) == struct.pack("<HHIIQIQ", 2, 65535, 0, 1, 0x84770001, 1, 2)
+    # A successful write must not be issued again if the next read
+    # stalls. CSW restoration is permitted only after a confirmed abort.
+    for failure in ("ok", "wait", "fault", "sticky", "status_wait"):
+        w = Wire(p)
+        req = struct.pack("<IBBH", hz, 3, 0, 2)
+        req += struct.pack("<BBBBBBII", 5, 12, 0, 32, 0, 0, a, 0x98765432)
+        req += struct.pack("<BBBBBBII", 5, 12, 0, 32, 1, 0, a, 0)
+        for op, v in [(8, 0), (6, 0), (3, 0), (14, 0x52), (6, 0), (1, 0x42),
+                      (3, 0), (14, 0x42), (6, 0), (5, a), (13, 0x98765432), (14, 0), (6, 0)]:
+            w.swd(op, v, 1)
+        if failure == "wait":
+            for _ in range(8):
+                w.swd(15, 0, ack=2)
+            w.swd(0, 0x1f)
+        elif failure == "fault":
+            w.swd(15, 0, ack=4)
+        else:
+            w.swd(15, 0, 1)
+            w.swd(14, 0x12345678, 1)
+            if failure == "status_wait":
+                for _ in range(8):
+                    w.swd(6, 0, ack=2)
+            else:
+                w.swd(6, 0x20 if failure == "sticky" else 0, 1)
+        if failure in ("ok", "wait"):
+            for op, v in [(1, 0x52), (14, 0), (6, 0)]:
+                w.swd(op, v, 1)
+        if failure == "ok":
+            assert w.send(11, req) == struct.pack("<HHIIQIQ", 2, 65535, 0, 0, 0, 0, 0x12345678)
+        else:
+            assert w.send(11, req, 4 if failure.endswith("wait") else 8) == struct.pack("<HHIIQ", 1, 1, 0, 0, 0)
+    print("PASS  SWD DFP mixed read/write, TAR reuse, WAIT cleanup, fault index and sticky status")
+    attach(p, 0, hz, False)
+    w = Wire(p, True)
+    for ir, op, data, result in [(DPACC, 4, 0, 0), (APACC, 1, 0, 0x52),
+                                  (APACC, 0, 0x52, 0), (DPACC, 3, 0, 0)]:
+        w.instruction(ir)
+        w.dr(op, data, ack=2)
+        w.instruction(DPACC)
+        w.dr(7, result=result, ack=2)
+    for i in range(2):
+        v0, v1, v2, v3 = [v ^ i for v in expected]
+        w.instruction(APACC)
+        for op, data, previous in [(2, a, 0), (7, 0, 0), (2, a+4, v0), (7, 0, 0),
+                                   (7, 0, v1), (2, a, v2), (7, 0, 0)]:
+            w.dr(op, data, previous, 2)
+        w.instruction(DPACC)
+        w.dr(7, result=v3, ack=2)
+        w.dr(3, ack=2)
+        w.dr(7, ack=2)
+    check(w.send(7, body))
+    assert p.control(0x23) == b""
+    print("PASS  SWD/JTAG region plan and AP bank reuse, USB to pin traces and replies")
 
 
 if __name__ == "__main__":
@@ -1579,7 +1950,23 @@ if __name__ == "__main__":
     Probe(build, stall_irq=True)
     probe = Probe(build)
     probe.wire_test()
-    if probe.experimental:
+    if probe.gpio_fast:
+        fast = Probe(build, revision=1)
+        fast.wire_test()
+        fast = Probe(build, revision=1)
+        Probe(build, revision=1).gpio30_test()
+        Probe(build, revision=1).gpio_monitor_test()
+        Probe(build, revision=1).gpio_jtag_monitor_test()
+        fast.field_boundaries(30000000)
+        Probe(build, revision=1).chained_drw_test()
+        fast.swd_batch_test()
+        Probe(build, revision=1).jtag_batch_test()
+        Probe(build, revision=1).usb_test(2)
+        Probe(build, revision=1).usb_test(2, apv2=True)
+    elif probe.burst_hz == 30000000:
+        from pa6_ezh30 import check_30mhz
+        check_30mhz(build, Probe)
+    elif probe.experimental:
         from pa6_ezh50 import check_50mhz
         check_50mhz(build, Probe)
     for directory in sys.argv[2:]:
@@ -1592,7 +1979,7 @@ if __name__ == "__main__":
     Probe(build).count_io()
     Probe(build).field_boundaries()
     Probe(build).ezh_failures()
-    Probe(build).ezh_drw_test()
+    Probe(build).chained_drw_test()
     Probe(build).swd_batch_test()
     Probe(build).jtag_batch_test()
     Probe(build).checked_burst_test()

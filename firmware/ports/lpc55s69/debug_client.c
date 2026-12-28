@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+#include "scan_profile.h"
 #include "debug_client.h"
 #include "engine_ipc.h"
 #include "board_pins.h"
@@ -7,24 +8,84 @@
 /* A synchronous handoff is needed only at buffer ownership changes and
  * for diagnostics. No work here runs on the per-bit or idle polling path.
  * If CPU0 stops servicing requests the hardware watchdog resets both cores. */
+#if PROBEX_PA6_USB_FAST
+__attribute__((section(".ramfunc.pa6")))
+#endif
 static __attribute__((noinline)) void request(enum pa6_command operation)
 {
     atomic_store_explicit(&pa6_ipc.command, operation, memory_order_release);
     while (atomic_load_explicit(&pa6_ipc.command, memory_order_acquire) != IDLE) {}
 }
 
-size_t pa6_rx_peek(uint8_t **data)
+#if PROBEX_PA6_EZH_30
+void pa6_preview_fence(void)
 {
+    request(PREVIEW_FENCE);
+}
+#endif
+
+#if PROBEX_PA6_EZH_30
+/* A large raw frame remains borrowed until the reply is committed, or
+ * until the very next peek if dispatch produced no immediate reply. */
+static bool previewed;
+#endif
+#if PROBEX_PA6_USB_FAST
+static size_t pending_return;
+#define PA6_CLIENT_CODE __attribute__((section(".ramfunc.pa6")))
+#else
+#define PA6_CLIENT_CODE
+#endif
+
+PA6_CLIENT_CODE size_t pa6_rx_peek(uint8_t **data)
+{
+#if PROBEX_PA6_USB_FAST
+    if (pending_return) {
+        pa6_ipc.consumed = pending_return;
+        pending_return = 0;
+        request(CONSUME);
+    }
+#endif
     unsigned n = atomic_load_explicit(&pa6_ipc.rx_length, memory_order_acquire);
     if (probex_usb_protocol_reset_pending()) n = 0;
+#if PROBEX_PA6_EZH_30
+    previewed = false;
+    if (n >= 11 && n < 8188 && data) {
+        unsigned span = pa6_preview(pa6_ipc.rx, n);
+        previewed = span > n;
+        n = span;
+    }
+#endif
+    if (n) PATH_MARK(peek);
     if (data) *data = n ? pa6_ipc.rx : NULL;
     return n;
 }
 
-void pa6_rx_consume(size_t n)
+PA6_CLIENT_CODE void pa6_rx_consume(size_t n)
 {
+#if PROBEX_PA6_EZH_PROFILE
+    uint32_t now = probex_pal_cycles32_now();
+    pa6_path.parse_ticks += now - pa6_path.peek;
+#endif
+#if PROBEX_PA6_EZH_30
+    pa6_discard_preview();
+    if (previewed) {
+        pending_return = n;
+        previewed = false;
+        return;
+    }
+#elif PROBEX_PA6_FAST_GPIO
+    /* Merge the return of an entire loan with the response. A fragmented
+     * request returns it at the next peek, before reading any more data. */
+    if (n && n == atomic_load_explicit(&pa6_ipc.rx_length, memory_order_acquire)) {
+        pending_return = n;
+        return;
+    }
+#endif
     pa6_ipc.consumed = n;
     request(CONSUME);
+#if PROBEX_PA6_EZH_PROFILE
+    pa6_path.consume_ticks += probex_pal_cycles32_now() - now;
+#endif
 }
 
 /* The engine calls reset_session_state() and then rx_flush(). Keep the
@@ -38,17 +99,29 @@ bool pa6_take_reset(void)
 
 void pa6_rx_flush(void)
 {
+#if PROBEX_PA6_EZH_30
+    pa6_discard_preview();
+    previewed = false;
+#endif
+#if PROBEX_PA6_USB_FAST
+    pending_return = 0;
+#endif
     request(resetting ? RESET_DONE : FLUSH);
     resetting = false;
 }
 
-bool pa6_tx_ready(void)
+PA6_CLIENT_CODE bool pa6_tx_ready(void)
 {
     return atomic_load(&pa6_ipc.tx_ready) && !probex_usb_protocol_reset_pending();
 }
 
-bool pa6_tx_submit(probex_vendor_tx_slot_t *slot, probex_bootloader_t reboot)
+PA6_CLIENT_CODE bool pa6_tx_submit(probex_vendor_tx_slot_t *slot, probex_bootloader_t reboot)
 {
+#if PROBEX_PA6_USB_FAST
+    pa6_ipc.return_on_submit = pending_return;
+    pending_return = 0;
+#endif
+    PATH_MARK(submit);
     pa6_ipc.slot = slot;
     pa6_ipc.reboot = reboot;
     request(SUBMIT);

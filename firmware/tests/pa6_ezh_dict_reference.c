@@ -3,7 +3,9 @@
 #include "bunny_build.h"
 #include <stdio.h>
 
-#if defined(CROSS_WINDOWS)
+#if defined(THREE_DROPS)
+#define NWORDS 583
+#elif defined(CROSS_WINDOWS)
 #define NWORDS 578
 #elif defined(SHARED_WINDOWS)
 #define NWORDS 515
@@ -100,6 +102,13 @@ static void alphabet(void)
     E_RLSL_ADDS(PC, R2, RA, R3);
     E_RLSL_ADDS(PC, R6, RA, R3);
     E_RLSL_ADDS(PC, R7, RA, R3);
+#ifdef THREE_DROPS
+    E_LDRB_PRE(R6, GPO, 18);
+    E_LDRB_PRE(R6, GPO, 20);
+    E_SUB(GPO, GPO, R6);
+    E_ADD_IMM(GPO, GPO, 9);
+    E_ADD_IMM(GPO, GPO, 11);
+#endif
 #endif
 }
 

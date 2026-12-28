@@ -22,7 +22,7 @@ RESULT = BASE-4
 RX = 0x20020000
 
 
-def assemble(tmp, ref, lookahead=False, stream=False, windows=False, cross=False):
+def assemble(tmp, ref, lookahead=False, stream=False, windows=False, cross=False, three=False):
     obj, data = tmp / "dict.o", tmp / "dict.bin"
     flags = ["-DLOOKAHEAD"] if lookahead else []
     count = 159 if lookahead else 78
@@ -34,6 +34,10 @@ def assemble(tmp, ref, lookahead=False, stream=False, windows=False, cross=False
     if cross:
         flags.append("-DCROSS_WINDOWS")
         count = 578
+    if three:
+        assert cross
+        flags.append("-DTHREE_DROPS")
+        count = 583
     subprocess.run(["arm-none-eabi-gcc", *flags, "-c", Path(__file__).with_suffix(".S"),
                     "-o", obj], check=True)
     subprocess.run(["arm-none-eabi-objcopy", "-O", "binary", "-j", ".rodata.dict",
@@ -57,12 +61,12 @@ class Block:
         return 12*len(self.sequence) + (16 if self.end else 0)
 
 
-def split(data):
+def split(data, early=6):
     # Cut only where there are no early rises. Keep a full clock
     # between the prefetch at entry and the scheduled branch at exit.
     start = 0
     for i in range(1, len(data)):
-        if i-start >= 2 and not data[i] & ~data[i-1]:
+        if i-start >= 2 and not data[i] & ~data[i-1] & early:
             yield Block(data[start] | (start & 1), data[start+1:i+1], False)
             start = i
     yield Block(data[start] | (start & 1), data[start+1:], True)
@@ -141,7 +145,7 @@ def correction(words, delta):
     return words[130+(delta+23)//2 if delta < -15 else 13+(delta+15)//2]
 
 
-def dictionary(words, blocks, rows=None, code_space=CODE_SPACE, rewrite=None):
+def dictionary(words, blocks, rows=None, code_space=CODE_SPACE, rewrite=None, *, early=6):
     bases, shifts, slots, limit = layout(blocks, code_space)
     # Entry jump at t=0, followed by a low setup tick and first rise.
     code = {CODE: words[65], CODE+4: words[0], CODE+8: words[1]}
@@ -170,7 +174,7 @@ def dictionary(words, blocks, rows=None, code_space=CODE_SPACE, rewrite=None):
                 odd = row[j] & 1
                 advance = 8 if not j else (row[j] & ~7)-(row[j-1] & ~7)
                 state = new | (1-block.phase)
-            rise = new & ~old
+            rise = new & ~old & early
             if j == 0 and not block.end:
                 # With two-block lookahead fetch into the opposite register.
                 if block.phase < 0:
@@ -185,8 +189,11 @@ def dictionary(words, blocks, rows=None, code_space=CODE_SPACE, rewrite=None):
                 body.append(words[branch+5*state+shifts[state]-5])
             else:
                 body.append(words[6+rise])
-            delta = advance-1-(old & ~new)
-            body.extend((correction(words, delta), words[1+odd]))
+            # +2 may also have to raise a lane with fixed one-tick setup.
+            delta = advance-1+new-(old | rise)
+            assert delta <= 7 or (early != 6 and delta in (9, 11))
+            fall = correction(words, delta) if delta <= 7 else words[581+(delta-9)//2]
+            body.extend((fall, words[1+odd]))
             old = new
         if block.end:
             body.extend((words[0], words[0], words[3], words[4]))
@@ -420,7 +427,7 @@ class BranchEngine(Linear):
         raise Deadline("no tail capture")
 
 
-def run(words, data, cfg=Schedule(), delay=(10., 24.), delay_slots=2, img=None):
+def run(words, data, cfg=Schedule(), delay=(10., 24.), delay_slots=2, img=None, *, tx=None):
     img = img or compile_stream(words, data)
     if not delay or any(not aperture(4, 1)[0] < d < aperture(4, 1)[1] for d in delay):
         raise Deadline("TDO aperture")
@@ -448,8 +455,8 @@ def run(words, data, cfg=Schedule(), delay=(10., 24.), delay_slots=2, img=None):
     assert [p-img.rx for p in e.addresses] == positions and len(set(positions)) == n
     assert all((p & 6) == v for p, v in zip(positions, data))
     assert [e.ram[k] >> 3 & 1 for k in positions[1:]]+[e.result >> 3] == samples
-    verify_tx(e.levels, e.rises, list(data), {1: (2, 1), 2: (2, 1)},
-              ARTIX, {1: PAIRED, 2: PAIRED})
+    plans, skews = tx or ({1: (2, 1), 2: (2, 1)}, {1: PAIRED, 2: PAIRED})
+    verify_tx(e.levels, e.rises, list(data), plans, ARTIX, skews)
     return img, e
 
 

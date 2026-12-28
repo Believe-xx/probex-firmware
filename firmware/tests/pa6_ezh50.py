@@ -17,7 +17,7 @@ def check_revision(build, probe):
     p = probe(build, revision=0xa1)
     e = p.ezh
     assert p.hz == 150000000
-    for offset in (20, 24, 28, 32, 36, 37):
+    for offset in (20, 24, 28, 32, 36, 37, 40):
         e.corrupt = e.base + offset
         assert not p.call("probex_swd_start", HZ)
         assert not e.connections and not e.active and not p.dir & 7
@@ -135,6 +135,74 @@ def check_stream(build, probe):
     print("PASS  rejected incorrect RX end pointer and discarded partial 4096-bit stream on USB reset")
 
 
+def check_periodic(build, probe):
+    """Different random TDO in every iteration. Exercise partial-byte padding,
+    first/last data mismatches, bank reuse, direction and reset at a loop seam."""
+    rng = Random(0x14650)
+    p = probe(build, revision=1)
+    e = p.ezh
+    src, dst = BUF + 1, BUF + 8201
+    assert p.call("probex_board_debug_pins_acquire", HZ)
+
+    def run(n, raw, capture, fault=None):
+        per_byte = 4 if raw else 8
+        stride = 1024 // per_byte
+        count = (n + per_byte - 1) // per_byte
+        period = rng.randbytes(stride)
+        tx = bytearray((period * 32)[:count])
+        if n % per_byte:  # ignored padding differs from the matching period
+            tx[-1] ^= 0x80
+        if fault is not None:
+            tx[fault // per_byte] ^= 1 << ((fault % per_byte) * (1 + raw))
+        p.cpu.mem_write(src, bytes(tx))
+        reply = rng.getrandbits(n)
+        p.trace, p.samples = [], [b << 3 for b in bits(reply, n)]
+        e.bursts.clear()
+        size = (n + 7) // 8
+        p.cpu.mem_write(dst - 1, b"!" * (size + 2))
+        before = e.reads
+        out = dst if capture else 0
+        if raw:
+            assert p.call("probex_board_jtag_execute", src, out, n, 2, HZ)
+        else:
+            assert p.call("probex_board_jtag_sequence", src, out, n, n & 1, HZ)
+        expected = [tx[i//4] >> (2*(i%4)) & 3 if raw else
+                    (tx[i//8] >> (i%8) & 1) | ((n & 1) << 1) for i in range(n)]
+        assert p.trace == [(v, True) for v in expected] and not p.latch & 1
+        assert e.reads - before == n * capture and sum(e.bursts) == n
+        assert (e.bursts == [n]) == (fault is None)
+        if fault is None:
+            assert e.store_count == n * capture
+        data = reply.to_bytes(size, "little") if capture else b"!" * size
+        assert p.cpu.mem_read(dst - 1, size + 2) == b"!" + data + b"!"
+
+    for raw in (False, True):
+        for n in (4097, 5120, 5121, 16319, 32707, 32708):
+            run(n, raw, True)
+        run(8195, raw, False)
+        for fault in (0, 1024, 7168, 8194):
+            run(8195, raw, True, fault)
+    run(32768, True, True)
+    p.trace = []
+    assert p.call("probex_board_jtag_repeat", 1, 0, 16320, 2, HZ)
+    assert p.trace == [(2, True)]*16320 and e.bursts[-1] == 16320
+    print("PASS  1024-clock periodic JTAG, random TDO, 4097..32768, tail, fallback and bank reuse")
+    # Store bandwidth remains a constraint even when all output symbols fit.
+    e.store_interval = 4
+    e.stream_stalls = 0
+    run(5121, True, True)
+    assert e.stream_stalls == 5120
+    e.store_interval = 2
+    p.speed = 2
+    p.trace = []
+    p.cpu.mem_write(src, bytes(8177))
+    p.cpu.mem_write(dst, b"!"*4089)
+    assert not p.call("probex_board_jtag_execute", src, dst, 32708, 2, HZ, interrupt_at=1025)
+    assert len(p.trace) == 1025 and not e.mux and not p.dir & 7
+    assert p.cpu.mem_read(dst, 4089) == b"!"*4089
+    print("PASS  periodic three-tick bandwidth negative control and USB reset at loop seam")
+
+
 def count_work(build, probe):
     for mode in ("Sequence", "Raw", "SWD-read", "SWD-write"):
         p = probe(build, revision=1)
@@ -147,6 +215,8 @@ def count_work(build, probe):
             count += 1
 
         p.worker.hook_add(UC_HOOK_CODE, issued)
+        # Include blocks Unicorn translated during startup before the hook.
+        p.worker.ctl_flush_tb()
         submissions = []
         address = p.ezh.base + 8
         p.worker.hook_add(UC_HOOK_MEM_WRITE, lambda *_: submissions.append(count),
@@ -176,8 +246,9 @@ def check_50mhz(build, probe):
     check_patterns(probe(build, revision=1))
     count_work(build, probe)
     check_stream(build, probe)
+    check_periodic(build, probe)
     probe(build, revision=1).field_boundaries(HZ)
-    for name in ("wire", "ezh_drw", "swd_batch", "jtag_batch", "checked_burst", "progbuf",
+    for name in ("wire", "chained_drw", "swd_batch", "jtag_batch", "checked_burst", "progbuf",
                  "register", "dmi_busy", "dmi_job", "stream", "fixed_sample", "periodic"):
         p = probe(build, revision=1)
         getattr(p, name + "_test")()
@@ -203,7 +274,10 @@ if __name__ == "__main__":
             length = 196 if not snapshots else 100
             snapshots.append(cpu.mem_read(SRAMX + 4096, 4*length))
         elif value == 5:
-            snapshots.append(cpu.mem_read(p.ezh.stream, (3*4096+4)*4))
+            if p.word(p.ezh.base + 24) == p.ezh.stream:
+                snapshots.append(cpu.mem_read(p.ezh.stream, (3*4096+4)*4))
+            else:
+                snapshots.append(cpu.mem_read(SRAMX + 0x1800, 5973*4))
 
     address = p.ezh.base + 8
     p.worker.hook_add(UC_HOOK_MEM_WRITE, snapshot, begin=address, end=address)
@@ -216,5 +290,7 @@ if __name__ == "__main__":
     assert p.call("probex_board_debug_pins_acquire", HZ)
     p.cpu.mem_write(BUF, b"\xe4"*1024)
     assert p.call("probex_board_jtag_execute", BUF, BUF+1024, 4096, 2, HZ)
-    assert len(snapshots) == 4
+    p.cpu.mem_write(BUF, b"\xe4"*8177)
+    assert p.call("probex_board_jtag_execute", BUF, BUF+8200, 32708, 2, HZ)
+    assert len(snapshots) == 5
     Path(argv[2]).write_bytes(b"".join(snapshots))

@@ -11,12 +11,23 @@
  * Preserves word-aligned burst behavior when both buffers share 4-byte
  * alignment while remaining safe on unaligned byte spans.
  */
+#if PROBEX_PA6_USB_FAST
+__attribute__((section(".ramfunc.pa6")))
+#endif
 void *probex_memcpy(void *destination, const void *source, size_t length)
 {
     uint8_t *dst = (uint8_t *)destination;
     const uint8_t *src = (const uint8_t *)source;
 
     if ((((uintptr_t)dst | (uintptr_t)src) & 3U) == 0U) {
+#if PROBEX_PA6_USB_FAST
+        while (length >= 32) {
+            __builtin_memcpy(__builtin_assume_aligned(dst, 4), __builtin_assume_aligned(src, 4), 32);
+            dst += 32;
+            src += 32;
+            length -= 32;
+        }
+#endif
         while (length >= sizeof(uint32_t)) {
             *(uint32_t *)dst = *(const uint32_t *)src;
             dst += sizeof(uint32_t);

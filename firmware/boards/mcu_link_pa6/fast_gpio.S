@@ -1,0 +1,564 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// CPU1, Cortex-M33 without DSP. All edge stores go through masked MPIN.
+// Tails enter the unrolled suffix. No timer polling or spills inside a bit.
+.syntax unified
+.thumb
+.section .pa6_fast,"ax",%progbits
+
+.macro entry name
+.balign 4
+.global \name
+.type \name,%function
+.thumb_func
+\name:
+.endm
+
+// r0 = MPIN, r1 = first data byte alias, r2 = LSB-first word,
+// r3 = bit count (1..32 for SWD or 1..8 for JTAG).
+.macro suffix count, stride, label
+    rsb r3,r3,#\count
+    movs r4,#\stride
+    mul r4,r3,r4
+    adr.w r5,\label
+    adds.n r5,#1
+    add r4,r5
+.endm
+
+
+// period=5 stays resident. Other kernels are copied one at a time to
+// the same SRAMX slot. The slow template calls two register-neutral
+// delays, so its stride is independent of the requested slow period.
+.macro low
+.if slow
+    bl .Llow
+.else
+    .rept (period/2-2)
+        mov r8,r8
+    .endr
+.endif
+.endm
+
+.macro high
+.if slow
+    bl .Lhigh
+.else
+    .rept ((period+1)/2-3)
+        mov r8,r8
+    .endr
+.endif
+.endm
+
+.macro tx32
+.rept 32
+    str.n r1,[r0]
+    adds.n r3,r1,#1
+    low
+    str.n r3,[r0]
+    high
+    lsrs.n r2,#1
+    lsls.n r1,r2,#2
+.endr
+.endm
+
+// Keep the sample close to the rising edge, including ACK and parity.
+// Stretch high only AFTER LDRB. Some targets advance during high.
+.macro rx32
+.set pos,31
+.rept 32
+    str.n r2,[r0]
+    adds.n r7,r2,#1
+    low
+    str.n r7,[r0]
+    orr.w r6,r6,r5,lsl #pos
+    ldrb.n r5,[r1]
+    high
+.set pos,(pos+1)&31
+.endr
+.endm
+
+.macro jt8 first=r4
+.irp dst,\first,r5,r6,r7,r8,r9,r10,r11
+    str.n r2,[r0]
+    adds.n r3,r2,#1
+    low
+    str.n r3,[r0]
+    lsrs.n r2,#3
+    ldrb.w \dst,[r1]
+    high
+.endr
+.endm
+
+// One train of identical SWD requests. r0 MPIN, r1 DIO byte alias,
+// r2 SRAM buffer (possibly unaligned), r3 (count << 8) | request byte.
+// Return zero on success or (remaining << 8) | ACK/error. Do not access
+// any subsequent word after a failed ACK or a parity error.
+.macro drw_begin
+    push {r4-r11,lr}
+    mov r8,r2
+    lsr.w r9,r3,#8
+    mrs r10,primask
+    uxtb r3,r3
+    lsl.w r11,r3,#2
+    sub.w ip,r0,#0x180
+    movs r4,#4
+    movs r2,#0
+    .balign 4
+1:  mov r3,r11
+    .rept 7
+        str.n r3,[r0]
+        adds.n r5,r3,#1
+        low
+        str.n r5,[r0]
+        high
+        lsrs.n r3,#1
+        bic.w r3,r3,#3
+    .endr
+    // Park high. Make P0_2 an input before switching U4. Hold CLK
+    // high through PIN readback, six instructions after DSB before
+    // Trn falls and a full turnaround clock before the first ACK.
+    str.n r4,[r0]
+    adds.n r5,r4,#1
+    low
+    str.n r5,[r0]
+    high
+    str.w r4,[ip,#0x400]
+    strb r2,[r1,#26]
+    dsb
+    // Fixed delay before reading the DIR pad.
+    movs r3,#0
+    eors r3,r2
+    eors r3,r2
+    ldr.w r3,[ip,#0x100]
+    tst.w r3,#(1<<28)
+    bne.w 8f
+    // Clear the pipeline during Trn. The first real sample is ACK[0].
+    str.n r2,[r0]
+    adds.n r7,r2,#1
+    low
+    str.n r7,[r0]
+    high
+    movs r5,#0
+    movs r6,#0
+    .irp shift,31,0,1
+        str.n r2,[r0]
+        adds.n r7,r2,#1
+        low
+        str.n r7,[r0]
+        orr.w r6,r6,r5,lsl #\shift
+        ldrb.n r5,[r1]
+        high
+    .endr
+    orr.w r6,r6,r5,lsl #2
+.endm
+
+// Fold the abort check into the final turnaround clock. Do not
+// re-enable P0_2 after an abort even if it interrupted the ACK.
+.macro host_dir
+    low
+    cpsid i
+    ldr.w r3,[ip,#0x80]
+    str.n r7,[r0]
+    lsls r3,#31
+    bne.w 7f
+    strb r7,[r1,#26]
+    dsb
+.endm
+
+.macro drive
+    ldr.w r5,[ip,#0x100]
+    tst.w r5,#(1<<28)
+    beq.w 7f
+    str.w r4,[ip,#0x380]
+    msr primask,r10
+    high
+.endm
+
+.macro drw_end
+    // Count down during the idle clock, with data low.
+    str.n r2,[r0]
+    subs.w r9,r9,#1
+    low
+    str.n r7,[r0]
+    high
+    bne.w 1b
+    movs r0,#0
+    pop {r4-r11,pc}
+7:  msr primask,r10
+8:  movs r6,#0x20
+9:  orr.w r0,r6,r9,lsl #8
+    pop {r4-r11,pc}
+.endm
+
+
+// One single-TAP DPACC/APACC scan, RTI to RTI. r2 request, r3 data.
+// In periods >= 6 use one low-phase slot to form the next TDI level.
+// At five cycles the resident loop has no spare ALU slot and handles
+// only 111/0 (DRW or RDBUFF read). Other requests use the lane shifter.
+// Fold TDO one cycle late. Return ACK in r0 and data in r1.
+.macro jt_drw
+.if period==5
+    push {r4-r7,lr}
+    movs r2,#0
+    movs r3,#4
+    movs r4,#2
+    mov ip,r2
+.else
+    push {r4-r9,lr}
+    mov r8,r2
+    movs r2,#2
+    movs r4,#4
+    lsr.w r9,r3,#31
+    orr.w r9,r4,r9,lsl #1
+    mov.w ip,#0
+.endif
+    movs r5,#0
+    movs r6,#0
+    .balign 4
+.set edge,0
+.rept 40
+    .if period!=5
+        str.n r4,[r0]
+        adds.n r7,r4,#1
+    .elseif edge==0 || edge==37 || edge==38
+        str.n r3,[r0]
+        adds.n r7,r3,#1
+    .elseif edge>=3 && edge<=5
+        str.n r4,[r0]
+        adds.n r7,r4,#1
+    .else
+        str.n r2,[r0]
+        adds.n r7,r2,#1
+    .endif
+    .if period==5
+        low
+    .else
+        // Prepare edge+1. P0_1 is TDI, P0_2 TMS. Edge 37 drives
+        // data[31] together with TMS, followed by Update-DR and idle.
+        .if edge==2
+            and.w r4,r2,r8,lsl #1
+        .elseif edge==3
+            and.w r4,r2,r8
+        .elseif edge==4
+            and.w r4,r2,r8,lsr #1
+        .elseif edge==5
+            and.w r4,r2,r3,lsl #1
+        .elseif edge==6
+            and.w r4,r2,r3
+        .elseif edge>=7 && edge<=35
+            and.w r4,r2,r3,lsr #(edge-6)
+        .elseif edge==36
+            mov r4,r9
+        .elseif edge==37
+            movs r4,#4
+        .else
+            movs r4,#0
+        .endif
+        .if slow
+            bl .Llow+2
+        .else
+            .rept (period/2-3)
+                mov r8,r8
+            .endr
+        .endif
+    .endif
+    str.n r7,[r0]
+    .if edge>=4 && edge<=6
+        orr.w ip,ip,r5,lsl #(edge-4)
+    .elseif edge>=7 && edge<=38
+        orr.w r6,r6,r5,lsl #(edge-7)
+    .else
+        orr.w r5,r5,r5
+    .endif
+    ldrb.n r5,[r1]
+    high
+.set edge,edge+1
+.endr
+.if period==5
+    str.n r2,[r0]
+.else
+    str.n r4,[r0]
+.endif
+    mov r0,ip
+    mov r1,r6
+.if period==5
+    pop {r4-r7,pc}
+.else
+    pop {r4-r9,pc}
+.endif
+.endm
+
+.macro image prefix,cycles
+.set period,\cycles
+.set slow,0
+.set extra,2*(period-5)
+.if period==0
+    .set slow,1
+    .set extra,8
+.endif
+.balign 4
+.L\prefix\()_fast_tx:
+entry \prefix\()_fast_tx
+    .if slow
+    push {r4,r5,lr}
+    .else
+    push {r4,r5}
+    .endif
+    suffix 32,(10+extra),99f
+    lsls.n r1,r2,#2
+    bx r4
+.balign 4
+99:
+    tx32
+.if (. - 99b) != 32*(10+extra)
+.error "TX stride"
+.endif
+    .if slow
+    pop {r4,r5,pc}
+    .else
+    pop {r4,r5}
+    bx lr
+    .endif
+.size \prefix\()_fast_tx,.-\prefix\()_fast_tx
+
+.balign 4
+.L\prefix\()_fast_rx:
+entry \prefix\()_fast_rx
+    .if slow
+    push {r4-r7,lr}
+    .else
+    push {r4-r7}
+    .endif
+    suffix 32,(12+extra),98f
+    movs r2,#0
+    movs r5,#0
+    movs r6,#0
+    bx r4
+.balign 4
+98:
+    rx32
+.if (. - 98b) != 32*(12+extra)
+.error "RX stride"
+.endif
+    orr.w r6,r6,r5,lsl #31
+    lsr.w r0,r6,r3
+    .if slow
+    pop {r4-r7,pc}
+    .else
+    pop {r4-r7}
+    bx lr
+    .endif
+.size \prefix\()_fast_rx,.-\prefix\()_fast_rx
+
+// Eight 3-bit symbols (0,TDI,TMS). Save samples in registers so no
+// stack or lookup-table access competes with GPIO during the burst.
+.balign 4
+.L\prefix\()_fast_jtag:
+entry \prefix\()_fast_jtag
+    .if slow
+    push {r4-r11,lr}
+    .else
+    push {r4-r11}
+    .endif
+    suffix 8,(12+extra),97f
+    mov ip,r3
+    movs r5,#0
+    movs r6,#0
+    movs r7,#0
+    mov r8,r5
+    mov r9,r5
+    mov r10,r5
+    mov r11,r5
+    mov r3,r4
+    movs r4,#0
+    bx r3
+.balign 4
+97:
+    jt8
+.if (. - 97b) != 8*(12+extra)
+.error "JTAG stride"
+.endif
+    orr.w r0,r4,r5,lsl #1
+    orr.w r0,r0,r6,lsl #2
+    orr.w r0,r0,r7,lsl #3
+    orr.w r0,r0,r8,lsl #4
+    orr.w r0,r0,r9,lsl #5
+    orr.w r0,r0,r10,lsl #6
+    orr.w r0,r0,r11,lsl #7
+    lsr.w r0,r0,ip
+    .if slow
+    pop {r4-r11,pc}
+    .else
+    pop {r4-r11}
+    bx lr
+    .endif
+.size \prefix\()_fast_jtag,.-\prefix\()_fast_jtag
+
+.balign 4
+.L\prefix\()_drw_read:
+entry \prefix\()_drw_read
+    drw_begin
+    subs r6,#1
+    bne.w 6f
+    // ACK[2] in r5 is zero for OK. Both accumulators start clear.
+    rx32
+    str.n r2,[r0]
+    adds.n r7,r2,#1
+    low
+    str.n r7,[r0]
+    orr.w r6,r6,r5,lsl #31
+    ldrb.n r5,[r1]
+    high
+    str.n r2,[r0]
+    host_dir
+    strb r2,[r1]
+    eor.w r3,r6,r6,lsr #16
+    eor.w r3,r3,r3,lsr #8
+    eor.w r3,r3,r3,lsr #4
+    eor.w r3,r3,r3,lsr #2
+    eor.w r3,r3,r3,lsr #1
+    eors r3,r5
+    ands r3,r3,#1
+    drive
+    .if slow
+    cmp r3,#0
+    bne.w 5f
+    .else
+    cbnz r3,5f
+    .endif
+    str.w r6,[r8],#4
+    drw_end
+5:  movs r6,#16
+    b 9b
+6:  adds r6,#1
+    b 9b
+.size \prefix\()_drw_read,.-\prefix\()_drw_read
+
+.balign 4
+.L\prefix\()_drw_write:
+entry \prefix\()_drw_write
+    drw_begin
+    str.n r2,[r0]
+    cmp r6,#1
+    bne.w 6f
+    ldr.w r2,[r8],#4
+    host_dir
+    strb r2,[r1]
+    eor.w r6,r2,r2,lsr #16
+    eor.w r6,r6,r6,lsr #8
+    eor.w r6,r6,r6,lsr #4
+    eor.w r6,r6,r6,lsr #2
+    eor.w r6,r6,r6,lsr #1
+    and.w r6,r6,#1
+    lsls r6,#2
+    drive
+    mov r5,r1
+    lsls r1,r2,#2
+    tx32
+    str.n r6,[r0]
+    adds.n r3,r6,#1
+    low
+    str.n r3,[r0]
+    high
+    mov r1,r5
+    movs r2,#0
+    drw_end
+6:  low
+    str.n r7,[r0]
+    high
+    b 9b
+.size \prefix\()_drw_write,.-\prefix\()_drw_write
+.balign 4
+.L\prefix\()_jtag_drw:
+entry \prefix\()_jtag_drw
+    jt_drw
+.size \prefix\()_jtag_drw,.-\prefix\()_jtag_drw
+.balign 4
+.global \prefix\()_drw_end
+\prefix\()_drw_end:
+
+.endm
+
+image pa6,5
+// Boot-only CTIMER0 measurement. Three passes of 32 clocks each. Use r4
+// as loop counter instead of a discarded TDO destination. GPIO stays
+// masked. The empty case measures the same loop, counter and DSB costs.
+// r0 MPIN, r1 input, r2 timer, r3 mode. No flash fetches inside the sample.
+.macro timed body,count
+    .balign 4
+    movs r4,#3
+    ldr.w lr,[ip]
+88: .rept \count
+        .ifc \body,jt8
+        jt8 r11
+    .else
+        \body
+    .endif
+    .endr
+    subs r4,#1
+    bne.w 88b
+    dsb
+    ldr.w r0,[ip]
+    sub r0,lr
+    pop {r4-r11,pc}
+.endm
+
+entry pa6_gpio_time
+    push {r4-r11,lr}
+    mov ip,r2
+    movs r2,#0
+    movs r5,#0
+    movs r6,#0
+    cmp r3,#1
+    beq .Ltime_tx
+    cmp r3,#2
+    beq.w .Ltime_rx
+    cmp r3,#3
+    beq.w .Ltime_jt
+    timed tx32,0
+.Ltime_tx:
+    movw r2,#0x5a93
+    movt r2,#0x069d
+    lsls r1,r2,#2
+    timed tx32,1
+.Ltime_rx:
+    timed rx32,1
+.Ltime_jt:
+    movw r2,#0x2492
+    movt r2,#0x52
+    timed jt8,4
+.size pa6_gpio_time,.-pa6_gpio_time
+
+
+// After the flash source pointer, all entry offsets are relative. Each image is halfword-aligned Thumb
+// code, including the interior BX tail targets and local BL calls.
+.section .rodata.pa6_rates,"a",%progbits
+.balign 4
+.global pa6_images
+pa6_images:
+.macro descriptor prefix
+    .word .L\prefix\()_fast_tx
+    .short \prefix\()_drw_end - .L\prefix\()_fast_tx
+    .short .L\prefix\()_fast_rx - .L\prefix\()_fast_tx
+    .short .L\prefix\()_fast_jtag - .L\prefix\()_fast_tx
+    .short .L\prefix\()_drw_read - .L\prefix\()_fast_tx
+    .short .L\prefix\()_drw_write - .L\prefix\()_fast_tx
+    .short .L\prefix\()_jtag_drw - .L\prefix\()_fast_tx
+.endm
+.irp n,6,8,9,10,13,15,17,0
+    descriptor k\n
+.endr
+.section .text.pa6_rates,"ax",%progbits
+.irp n,6,8,9,10,13,15,17,0
+    image k\n,\n
+.endr
+
+// The second delay starts at a fixed offset in SRAMX. Only the
+// suffixes actually needed for this rate are copied there.
+.Llow:
+.set .Lhigh,.Llow+1504
+.global pa6_wait_code
+pa6_wait_code:
+.rept 750
+    mov r8,r8
+.endr
+    bx lr

@@ -134,3 +134,13 @@
     .word 0x83000219 | (pc_reg<<10) | (\base<<14) | (index_reg<<20)
 .endr
 #endif
+
+#ifdef THREE_DROPS
+/* Third falling correction in R6, loaded ahead of both PC tokens. */
+.irp delta,2,4
+    .word 0x00100001 | (6<<10) | (gpo<<14) | ((16+\delta)<<24)
+.endr
+.word 0x00622008 /* SUB GPO,GPO,R6 */
+/* The late lane can rise on the row advance. */
+.word 0x00962006, 0x00b62006
+#endif

@@ -147,8 +147,8 @@ class Wire:
             assert len(actual) == len(self.expected), (len(actual), len(self.expected))
             for i, (v, expected) in enumerate(zip(actual, self.expected)):
                 assert v == expected, (i, v, expected)
-            # A three-cycle burst stops at every conditional DR boundary.
-            burst = p.ezh and p.ezh.half == 2
+            # A high-speed burst stops at every conditional DR boundary.
+            burst = p.ezh and p.ezh.half in (2, 3)
             p.check_scans(self.jobs if burst else self.jobs - self.merged)
         else:
             p.check_swd(self.expected)
@@ -194,9 +194,10 @@ def block(p, jtag, write, addr, count, bypass=False, hz=HZ, wide=False,
             error = 8
         addr += size*4
         offset += size
-    if last_high or mismatch or (long and not error and addr == 1 << 32):
+    # A failed transfer must not trigger speculative TAR_HIGH/CSW writes.
+    if not error and (last_high or (long and addr == 1 << 32)):
         w.high(0)
-    if error != 13:
+    if not error:
         w.close()
     reply = w.send(4 if write else 3, body + (payload if write else b""), error)
     assert reply == (b"" if write or error else payload)
@@ -270,9 +271,30 @@ def overrun_mode(p):
     w.swd(15, 0, ack=2)
     w.expected[-8:-8] = [None] * 33
     w.samples[-8:-8] = [0] * 33
+    w.reg(0, 0x1f)  # DAPABORT and sticky clear before restoring CSW
     w.close()
     assert not w.send(3, pack("<IIHBBQ", HZ, 0, 2, 0, 1, BASE), 4)
     print("PASS  APv2 SWD ORUNDETECT scalar reads/writes and WAIT data phase")
+
+
+def terminal_wait(p):
+    for hz in (HZ, p.rates[-1]):
+        for write in (False, True):
+            for abort_ok in (False, True):
+                w = Wire(p)
+                w.setup(long=False)
+                w.swd(5, 0, 1)
+                w.swd(13 if write else 15, 11 if write else 0, 1)
+                for _ in range(8):
+                    w.swd(13 if write else 15, 0, ack=2)
+                w.swd(0, 0x1f, ack=1 if abort_ok else 4)
+                if abort_ok:
+                    w.close()
+                body = pack("<IIHBBQ", hz, 0, 4, 0, 1, BASE)
+                if write:
+                    body += pack("<4I", 11, 22, 33, 44)
+                assert not w.send(4 if write else 3, body, 4 if abort_ok else 8)
+    print("PASS  APv2 terminal WAIT, no replay, CSW only after acknowledged DAPABORT")
 
 
 def cancel_block(p, jtag):
@@ -306,6 +328,7 @@ def check_apv2(p):
     reject_invalid(p)
     selection(p, False)
     overrun_mode(p)
+    terminal_wait(p)
     block(p, False, True, 0xfffffffc, 1, hz=100000)
     block(p, False, False, 0x3fc, 4, hz=500000, long=False)
     for hz in p.rates[3:]:

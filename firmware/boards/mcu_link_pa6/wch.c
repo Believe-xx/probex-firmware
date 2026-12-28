@@ -19,7 +19,7 @@
 enum mode { NONE, SDI, RVSWD };
 static volatile enum mode owner;
 static unsigned tick, sdi_reset_ticks;
-#if PROBEX_PA6_EZH_50
+#if PROBEX_PA6_EZH_BURST || PROBEX_PA6_FAST_GPIO
 static unsigned turn_ticks;
 #else
 #define turn_ticks 10U
@@ -68,7 +68,7 @@ static probex_status_t acquire(enum mode mode, uint32_t hz)
     probex_board_debug_pins_release();
     guard = probex_usb_bind_reset_guard();
     owner = mode;
-#if PROBEX_PA6_EZH_50
+#if PROBEX_PA6_EZH_BURST || PROBEX_PA6_FAST_GPIO
     turn_ticks = probex_pal_cycles_hz() / 10000000U;
 #endif
     /* SDI uses 2T units. Round up 37.5 ticks at 150 MHz / 8 MHz. */

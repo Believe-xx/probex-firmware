@@ -357,6 +357,11 @@ for slots in 2 3 4 130; do
         src/usb/probex_usb_rx_queue.c tests/probex_usb_rx_queue_test.c -o "${WORK}/probex_usb_rx_queue_test"
     "${WORK}/probex_usb_rx_queue_test"
 done
+gcc -std=c11 -Wall -Wextra -Werror -DPROBER_USB_RX_QUEUE_BUFFER_COUNT=32 -DPROBEX_USB_JOIN_RX=1 \
+    "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" \
+    src/usb/probex_usb_rx_queue.c tests/pa6_usb_join_test.c -o "${WORK}/pa6_usb_join_test"
+"${WORK}/pa6_usb_join_test"
+echo "PA6 joined USB RX queue passed"
 mkdir -p "${WORK}/scan_overlay"
 printf '%s\n' '#include <stdbool.h>' 'bool probex_hpm_sampling_irq_active(void);' > "${WORK}/scan_overlay/hpm_board_hw.h"
 printf '%s\n' 'SCAN_IMAGE(SCAN_OVERLAY_SWD, 6, scan_arm_swd_6)' \

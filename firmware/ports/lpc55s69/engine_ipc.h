@@ -10,11 +10,14 @@
  * read-modify-write instruction, spinning interrupt, or inter-core IRQ lock.
  * Normal SRAM is coherent on this device. */
 enum pa6_command {
-    IDLE, CONSUME, FLUSH, RESET_DONE, SUBMIT, ACK_ABANDONED, USB_STATS, UART_STATS, UART_RESET, SWO_REQUEST
+    IDLE, CONSUME, FLUSH, RESET_DONE, SUBMIT, ACK_ABANDONED, USB_STATS, UART_STATS, UART_RESET, SWO_REQUEST, PREVIEW_FENCE
 };
 typedef struct {
     atomic_uint command;
     size_t consumed;
+#if PROBEX_PA6_USB_FAST
+    size_t return_on_submit;
+#endif
     probex_vendor_tx_slot_t *slot;
     probex_bootloader_t reboot;
     bool submitted;
@@ -36,5 +39,9 @@ typedef struct {
 } pa6_ipc_t;
 
 extern pa6_ipc_t pa6_ipc;
+#if PROBEX_PA6_EZH_30
+void pa6_assist(unsigned offset, unsigned bytes);
+void pa6_preview_fence(void);
+#endif
 void pa6_swo_service(void);
 enum { PA6_SWO_MAX_BAUD = 9600000 };

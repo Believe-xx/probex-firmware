@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-3-Clause
-"""Compare a PA6 r10 EZH image to a new EZH build without hardware.
+"""Compare PA6 EZH images without hardware. Use --same-rate for two Fast builds
+or --long-jtag for two 50 MHz builds. The default baseline is r10.
 
 Use the same wire samples and both actual binaries. Ticks cover EZH work
 only, excluding CPU1 job preparation, inter-command waits and USB. Optional
@@ -13,11 +14,12 @@ import sys
 from mcu_link_pa6_test import BUF, Probe
 
 
-def measure(build, hz, wait):
+def measure(build, hz, wait, latency=2, interval=1):
     p = Probe(build, reference=True)
     e = p.ezh
     assert e
     e.memory_wait = wait
+    e.load_latency, e.bus_interval = latency, interval
     results = {}
     data = pack("<16I", *[(i*0x841f3157 + 7) & 0xffffffff for i in range(16)])
     words = [int.from_bytes(data[i:i+4], "little") for i in range(0, 64, 4)]
@@ -80,6 +82,8 @@ def measure(build, hz, wait):
             assert len(p.trace) == 4096
 
         case("RAW" if raw else "SEQ", scan)
+    if e.packed:
+        assert {-5, -9} <= e.read_offsets and e.scheduled > 0
     return results
 
 
@@ -103,5 +107,67 @@ def compare(old, new):
     print("PASS  r10 wire and data equivalence, shorter modeled EZH work, 0/8 memory wait ticks")
 
 
+def same_rate(old, new):
+    """Hold clock, data and endpoint buffers fixed and vary DFETCH independently."""
+    for hz in (1000000, 4000000):
+        for latency, interval in ((2, 1), (4, 2), (8, 3)):
+            ref = measure(old, hz, 0, latency, interval)
+            updated = measure(new, hz, 0, latency, interval)
+            print(f"{hz//1000000} MHz, latency {latency}, issue interval {interval}")
+            for name, (trace, counts) in updated.items():
+                expected, previous = ref[name]
+                assert trace == expected, name
+                assert counts[:2] == previous[:2] and counts[2] < previous[2]
+                assert counts[-1] < previous[-1], (name, counts, previous)
+                pct = 100*(1-counts[-1]/previous[-1])
+                print(f"{name:6} loads {previous[2]}->{counts[2]} ticks {previous[-1]}->{counts[-1]} (-{pct:.2f}%)")
+    print("PASS  identical wire symbols, directions, clocks and response buffers at both settings")
+
+
+def long_jtag(old, new):
+    """Count CPU1 work for a compressible stream and a last-symbol mismatch."""
+    from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_WRITE
+
+    n, dst, hz = 32708, BUF + 8300, 50000000
+    reply = sum(1 << i for i in range(0, n, 3))
+
+    def run(build, mismatch):
+        p = Probe(build, revision=1)
+        assert p.call("probex_board_debug_pins_acquire", hz)
+        p.trace, p.samples = [], [8 * (i % 3 == 0) for i in range(n)]
+        p.cpu.mem_write(BUF, b"\xe4"*8176 + (b"\xa4" if mismatch else b"\xe4"))
+        count, submissions = 0, []
+
+        def issued(*_):
+            nonlocal count
+            count += 1
+
+        p.worker.hook_add(UC_HOOK_CODE, issued)
+        address = p.ezh.base + 8
+        p.worker.hook_add(UC_HOOK_MEM_WRITE, lambda *_: submissions.append(count),
+                          begin=address, end=address)
+        p.worker.ctl_flush_tb()  # include instructions cached before installing the hook
+        assert p.call("probex_board_jtag_execute", BUF, dst, n, 2, hz)
+        expected = [(i % 4, True) for i in range(n)]
+        if mismatch:
+            expected[-1] = (2, True)
+        assert p.trace == expected and len(p.ezh.bursts) == len(submissions)
+        assert int.from_bytes(p.cpu.mem_read(dst, (n+7)//8), "little") == reply
+        return count, submissions[0], p.ezh.bursts
+
+    for mismatch in (False, True):
+        before, after = run(old, mismatch), run(new, mismatch)
+        assert before[2] == [4096]*7 + [4036]
+        assert after[2] == (before[2] if mismatch else [n])
+        # A failed check must not rescan the nearly identical prefix per chunk.
+        assert after[0] < before[0] * (1.01 if mismatch else 0.5)
+        print("PASS", "last mismatch" if mismatch else "periodic",
+              f"CPU1 instructions {before[0]}->{after[0]}, before first submit "
+              f"{before[1]}->{after[1]}, EZH runs {before[2]}->{after[2]}")
+
+
 if __name__ == "__main__":
-    compare(Path(sys.argv[1]), Path(sys.argv[2]))
+    methods = {"": compare, "--same-rate": same_rate, "--long-jtag": long_jtag}
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in methods):
+        raise SystemExit("expected OLD NEW [--same-rate|--long-jtag]")
+    methods[sys.argv[3] if len(sys.argv) == 4 else ""](Path(sys.argv[1]), Path(sys.argv[2]))

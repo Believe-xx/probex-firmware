@@ -14,16 +14,18 @@ enum {
 };
 #define PA6_BIT(pin) (1U << (pin))
 #define PA6_SCAN_MASK (PA6_BIT(PA6_CLK) | PA6_BIT(PA6_TDI) | PA6_BIT(PA6_DIO))
-#if PROBEX_PA6_EZH_FAST
+#if PROBEX_PA6_EZH_FAST || PROBEX_PA6_FAST_GPIO
 #define PA6_CLOCKS_MHZ 0x17U /* sub-MHz presence, 1, 2, 4 MHz */
 #else
 #define PA6_CLOCKS_MHZ 0x03U
 #endif
+#define PA6_GPIO_MHZ 0x4214977fU /* 1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 15, 18, 20, 25, 30 MHz */
 #define PA6_CLOCKS_SUB_MHZ ((1U << 5) | (1U << 11))
 
-/* Conservative software guard for an unknown target and VTref.
+/* Timer-based paths. At 150 MHz CPU clock the checked assembler uses separate
+ * instruction guards plus pad readback for each direction instead.
  * 100 ns is not a 74LVC1T45 requirement or the SWD Trn length. */
-#if PROBEX_PA6_EZH_50
+#if PROBEX_PA6_EZH_BURST || PROBEX_PA6_FAST_GPIO
 #define PA6_TURN_TICKS 15U
 #else
 #define PA6_TURN_TICKS 10U

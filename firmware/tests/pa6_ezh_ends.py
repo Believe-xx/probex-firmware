@@ -16,7 +16,8 @@ from pa6_ezh_lookahead import pattern, phased, plan, token_offset, validate
 END_REGS = (1, 3, 4, 5, 6, 7, CFM)
 RX_LIMIT = 0x20040000
 DENSE_RX = 0x20030000
-DENSE_LIMIT = 0x20041000  # use at most the first 4 KiB of SRAM4
+DENSE_LIMIT = 0x20041000  # default to the first 4 KiB of SRAM4
+SRAM4_END = 0x20044000
 DENSE_CODE = 190*1024
 LOOKBACK = 4
 
@@ -69,12 +70,26 @@ def slots(data, stride):
         previous = i
 
 
-def choose(opportunities, capacity, budget):
+def refill_slots(data, opportunities):
+    """Extra word reads immediately before isolated loop candidates."""
+    for k, (i, loop) in enumerate(opportunities):
+        if (loop and k and i-opportunities[k-1][0] >= 8
+                and (k+1 == len(opportunities) or opportunities[k+1][0]-i >= 8)
+                and not data[i-1] & ~data[i-2]):
+            yield i-1, None
+        yield i, loop
+
+
+def choose(opportunities, capacity, budget, *, cold=False):
     # At a slot either consume a ready end, or make a register
     # available to a later loop by prefetching an aligned word. There
     # is never a benefit to withholding a free refill in this model.
-    states = {capacity: (0, ())}
-    for i, loop in opportunities:
+    preload = 0 if cold else capacity
+    states = {preload: (0, ())}
+    for k, (i, loop) in enumerate(opportunities):
+        # A refill three ticks before TIGHT_LOOP may still be in flight.
+        # Consume only an older FIFO entry, including after a cold start.
+        reserve = int(k > 0 and opportunities[k-1][0] == i-1)
         updated = {}
 
         def offer(stock, value):
@@ -83,21 +98,22 @@ def choose(opportunities, capacity, budget):
 
         for stock, (score, path) in states.items():
             offer(min(capacity, stock+1), (score, path))
-            if loop and stock:
+            if loop and stock > reserve:
                 offer(stock-1, (score+loop.saved, path+((i, loop),)))
         states = updated
     chosen = max(states.values(), key=lambda item: item[0])[1]
     # The data region is bounded. Dropping loops cannot break stock
     # feasibility. This conservative cap is not a global packing optimum.
-    return dict(sorted(chosen, key=lambda t: -t[1].saved)[:capacity+budget])
+    return dict(sorted(chosen, key=lambda t: -t[1].saved)[:preload+budget])
 
 
-def allocate(opportunities, chosen, capacity):
+def allocate(opportunities, chosen, capacity, *, cold=False):
     # FIFO of already initialized registers. Only materialize a refill
     # when a subsequent loop will actually use it.
-    queue = deque(range(min(capacity, len(chosen))))
+    queue = deque() if cold else deque(range(min(capacity, len(chosen))))
     remaining = len(chosen)-len(queue)
-    assigned, refills, empty = {}, {}, deque()
+    assigned, refills = {}, {}
+    empty = deque(range(capacity)) if cold else deque()
     for i, _ in opportunities:
         if i in chosen:
             reg = queue.popleft()
@@ -132,13 +148,15 @@ def pack_rx(data, starts):
     return positions, row+16
 
 
-def stream(words, data, capacity=len(END_REGS), dense=False):
+def stream(words, data, capacity=len(END_REGS), dense=False, *, dense_limit=DENSE_LIMIT):
     validate(data)
     if not 1 <= capacity <= len(END_REGS):
         raise ValueError("invalid loop register count")
     opportunities = list(slots(data, 4 if dense else 2))
     if dense:
-        rx, limit, code_limit = DENSE_RX, DENSE_LIMIT, DENSE_CODE
+        if not DENSE_LIMIT <= dense_limit <= SRAM4_END:
+            raise ValueError("dense RX limit outside SRAM4")
+        rx, limit, code_limit = DENSE_RX, dense_limit, DENSE_CODE
         positions, rx_bytes = pack_rx(data, [i for i, _ in opportunities])
     else:
         rx, limit, code_limit = RX, RX_LIMIT, CODE_SPACE
@@ -156,11 +174,23 @@ def stream(words, data, capacity=len(END_REGS), dense=False):
     memory = bytearray([0xa5]*(rx_bytes+4*len(refills)))
     assert CODE+size <= rx and rx+len(memory) <= limit
     registers = [BASE, 0, rx+rx_bytes, 0, 0, 0, 0, 0]
-    cfm = 0
     initial = selected[0].count if 0 in selected else 0
+    program, indices, counts, ends, cfm = emit_linear(
+        words, data, positions, selected, assigned, refills, memory, rx_bytes, registers, BASE, 0)
+    assert size == 64+4*len(program)
+    return Image(registers, {BASE+4*j: op for j, op in enumerate(program)},
+                 BASE, rx+data[0], memory, indices, len(counts), len(refills),
+                 size, loops=len(counts), seed=cfm, destinations=[], counts=counts,
+                 initial_ra=initial, ends=ends, rx=rx, positions=positions)
+
+
+def emit_linear(words, data, positions, selected, assigned, refills, memory, rx_bytes,
+                registers, pc, first_clock):
+    """Emit at pc. A dictionary predecessor already supplied clock zero."""
+    cfm = 0
     program, indices, counts, ends = [], [], [], []
     pending, table = {}, rx_bytes
-    i = 0
+    i = first_clock
     while i < len(data):
         if not i:
             first = second = words[0]
@@ -199,7 +229,7 @@ def stream(words, data, capacity=len(END_REGS), dense=False):
             op = 72+3*(data[j+1]//2-1)
             move = (positions[j+1] >> 3)-(positions[j] >> 3)
             program.extend((words[1+(positions[j] & 1)], words[op+move], words[op+2]))
-        end = BASE+4*len(program)
+        end = pc+4*len(program)
         ends.append(end)
         counts.append(loop.count)
         if slot in pending:
@@ -215,11 +245,7 @@ def stream(words, data, capacity=len(END_REGS), dense=False):
         i += 1
     assert not pending and table == len(memory)
     program.extend((words[0], words[0], words[3], words[4]))
-    assert size == 64+4*len(program)
-    return Image(registers, {BASE+4*j: op for j, op in enumerate(program)},
-                 BASE, rx+data[0], memory, indices, len(counts), len(refills),
-                 size, loops=len(counts), seed=cfm, destinations=[], counts=counts,
-                 initial_ra=initial, ends=ends, rx=rx, positions=positions)
+    return program, indices, counts, ends, cfm
 
 
 def dense_dictionary(words, data):

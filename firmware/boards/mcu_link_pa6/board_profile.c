@@ -1,5 +1,77 @@
 // SPDX-License-Identifier: BSD-3-Clause
+#include "scan_profile.h"
 #include "board_hal.h"
+#if PROBEX_PA6_FAST_GPIO
+#include "fast_gpio.h"
+#endif
+#ifdef PA6_UF2_APP
+#include "uf2/update.h"
+#if PROBEX_PA6_EZH_PROFILE
+#include "ezh.h"
+#endif
+#include "usbd_core.h"
+#include <string.h>
+
+/* The loader validated these 16 bytes against the running image. */
+int pa6_image_info(uint8_t bus, struct usb_setup_packet *s, uint8_t **data, uint32_t *len)
+{
+    (void)bus;
+#if PROBEX_PA6_EZH_PROFILE
+    if (s->bmRequestType == 0xc0 && s->bRequest == 0x55 && s->wValue == 0x5041 &&
+        s->wIndex == 6 && s->wLength == sizeof(pa6_path_t)) {
+        pa6_path_t path = pa6_path;
+        memcpy(*data, &path, sizeof(path));
+        *len = sizeof(path);
+        return 0;
+    }
+    if (s->bmRequestType == 0xc0 && s->bRequest == 0x54 && s->wValue == 0x5041 &&
+        s->wIndex == 6 && s->wLength == sizeof(pa6_scan_time_t)) {
+        pa6_scan_time_t sample;
+        if (!pa6_profile_read(&sample)) return -1;
+        memcpy(*data, &sample, sizeof(sample));
+        *len = sizeof(sample);
+        return 0;
+    }
+#endif
+#if PROBEX_PA6_FAST_GPIO
+    if (s->bmRequestType == 0xc0 && s->bRequest == 0x59 && s->wValue == 0x5041 &&
+        s->wIndex == 6 && s->wLength == sizeof(pa6_periods)) {
+        memcpy(*data, pa6_periods, sizeof(pa6_periods));
+        *len = sizeof(pa6_periods);
+        return 0;
+    }
+    /* Diagnostic only, lengths in bytes, CPU0 then CPU1. */
+    if (s->bmRequestType == 0xc0 && s->bRequest == 0x58 && s->wValue == 0x5041 &&
+        s->wIndex == 6 && s->wLength == 8) {
+        uint32_t unused[2];
+        pa6_stack_reserve(unused);
+        memcpy(*data, unused, sizeof(unused));
+        *len = sizeof(unused);
+        return 0;
+    }
+    /* Read cumulative CPU1 counters between batches, while idle. */
+    if (s->bmRequestType == 0xc0 && s->bRequest == 0x57 && s->wValue == 0x5041 &&
+        s->wIndex == 6 && s->wLength == sizeof(pa6_drw_stats)) {
+        uint32_t stats[6];
+        for (unsigned i = 0; i < 6; ++i) stats[i] = pa6_drw_stats[i];
+        memcpy(*data, stats, sizeof(stats));
+        *len = sizeof(stats);
+        return 0;
+    }
+    if (s->bmRequestType == 0xc0 && s->bRequest == 0x56 && s->wValue == 0x5041 &&
+        s->wIndex == 6 && s->wLength == sizeof(pa6_gpio_ticks)) {
+        memcpy(*data, pa6_gpio_ticks, sizeof(pa6_gpio_ticks));
+        *len = sizeof(pa6_gpio_ticks);
+        return 0;
+    }
+#endif
+    if (s->bmRequestType != 0xc0 || s->bRequest != 0x53 || s->wValue != 0x5041 ||
+        s->wIndex != 6 || s->wLength != sizeof(image_t)) return -1;
+    memcpy(*data, (const void *)ACTIVE_META, sizeof(image_t));
+    *len = sizeof(image_t);
+    return 0;
+}
+#endif
 #include "board_pins.h"
 #include "probex_build_info.h"
 #include "probex_pal.h"
@@ -73,10 +145,20 @@ void probex_board_init(void)
 #if PROBEX_PA6_EZH
     if (debug_enabled) pa6_ezh_init();
 #endif
-#if PROBEX_PA6_EZH_50
+#if PROBEX_PA6_EZH_BURST || PROBEX_PA6_FAST_GPIO
     info.cpu_clock_hz = probex_pal_cycles_hz();
     if (debug_enabled && info.cpu_clock_hz == BOARD_BOOTCLOCKPLL150M_CORE_CLOCK) {
+#if PROBEX_PA6_FAST_GPIO
+        info.swd_clock_bitmap_word0 = info.arm_jtag_clock_bitmap_word0 = PA6_GPIO_MHZ;
+        /* Protocol bit 103 is 200 kHz. */
+        info.swd_clock_bitmap_word3 |= 1U << 7;
+        info.arm_jtag_clock_bitmap_word3 |= 1U << 7;
+#elif PROBEX_PA6_EZH_30
+        info.swd_clock_bitmap_word0 |= 1U << 30;
+        info.arm_jtag_clock_bitmap_word0 |= 1U << 30;
+#else
         info.swd_clock_bitmap_word1 = info.arm_jtag_clock_bitmap_word1 = 1U << (50 - 32);
+#endif
     } else {
         info.swd_max_clock_hz = info.arm_jtag_max_clock_hz = info.jtag_max_clock_hz = 4000000U;
     }
@@ -150,11 +232,26 @@ probex_status_t probex_board_set_voltage_preset(probex_voltage_preset_t preset, 
 }
 probex_status_t probex_board_bootloader_status(probex_bootloader_t dest)
 {
+#ifdef PA6_UF2_APP
+    if (dest == PROBEX_BOOTLOADER_UF2) return PROBER_STATUS_OK;
+#else
     (void)dest;
+#endif
     return PROBER_STATUS_UNAVAILABLE;
 }
 probex_status_t probex_board_enter_bootloader(probex_bootloader_t dest)
 {
+#ifdef PA6_UF2_APP
+    if (dest == PROBEX_BOOTLOADER_UF2) {
+        __disable_irq();
+        usb_dc_deinit(PROBER_USB_BUS_ID);
+        probex_pal_delay_us(50000);
+        PA6_REQUEST[1] = ~REQUEST_UF2;
+        PA6_REQUEST[0] = REQUEST_UF2;
+        __DSB();
+        NVIC_SystemReset();
+    }
+#endif
     return probex_board_bootloader_status(dest);
 }
 void probex_board_debug_log(const char *text) { (void)text; }

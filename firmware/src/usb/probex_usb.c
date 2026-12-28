@@ -36,7 +36,17 @@ _Static_assert((PROBER_USB_VENDOR_OUT_BUFFER_SIZE % 4U) == 0U, "vendor OUT buffe
 /* Keep several DMA-visible buffers in flight by ownership, rather than
  * copying every completed transfer into a second CPU ring. The parser borrows
  * each READY buffer until probex_usb_vendor_rx_consume() releases it. */
+#ifdef PROBEX_USB_JOIN_RX
+/* A single array permits a borrow across adjacent completed packets. */
+#if PROBEX_PA6_EZH_30
+__attribute__((section(".pa6_out")))
+#endif
+USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX static uint8_t s_vendor_rx_storage[PROBER_USB_RX_QUEUE_BUFFER_COUNT * PROBER_USB_VENDOR_OUT_BUFFER_SIZE];
+#define OUT_BUFFER(i) (s_vendor_rx_storage + (i) * PROBER_USB_VENDOR_OUT_BUFFER_SIZE)
+#else
 USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX static uint8_t s_vendor_out_buffers[PROBER_USB_RX_QUEUE_BUFFER_COUNT][PROBER_USB_VENDOR_OUT_BUFFER_SIZE];
+#define OUT_BUFFER(i) s_vendor_out_buffers[i]
+#endif
 #ifndef PROBEX_CDC_TX_ZERO_COPY
 USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX static uint8_t s_cdc_out_buffer[CDC_OUT_BUFFER_SIZE];
 #endif
@@ -218,6 +228,27 @@ static __attribute__((always_inline)) inline bool usb_transfer_requires_zlp(uint
 }
 
 
+#if PROBEX_PA6_USB_FAST
+PROBER_DEBUG_RAMFUNC
+bool pa6_only_packet(const uint8_t *data, unsigned n)
+{
+    const probex_usb_rx_queue_slot_t *slot = s_vendor_rx_queue.ready_slot;
+    return !s_vendor_rx_reset_pending && slot && slot->data == data && !slot->offset && slot->length == n;
+}
+
+/* Called in USB IRQ with one active RX slot. Reserve a successor only
+ * if the ready ring leaves at least one other slot free. */
+PROBER_DEBUG_RAMFUNC
+bool pa6_can_prime(void)
+{
+    const probex_usb_rx_queue_t *q = &s_vendor_rx_queue;
+    unsigned n = q->ready_head + PROBER_USB_RX_QUEUE_INDEX_COUNT - q->ready_tail;
+    if (n >= PROBER_USB_RX_QUEUE_INDEX_COUNT) n -= PROBER_USB_RX_QUEUE_INDEX_COUNT;
+    return n + 1 < PROBER_USB_RX_QUEUE_BUFFER_COUNT && s_configured && !s_vendor_rx_reset_pending &&
+           s_vendor_out_active_index != VENDOR_OUT_ACTIVE_INVALID;
+}
+#endif
+
 PROBER_DEBUG_RAMFUNC
 static bool arm_vendor_out(uint8_t busid)
 {
@@ -289,7 +320,7 @@ static void vendor_out_callback(uint8_t busid, uint8_t ep, uint32_t nbytes)
     }
 #ifdef PROBEX_USB_LATENCY_TRACE
     if (index < PROBER_USB_RX_QUEUE_BUFFER_COUNT && nbytes >= PROBER_FRAME_HEADER_SIZE) {
-        probex_usb_latency_mark(PROBEX_USB_OUT, s_vendor_out_buffers[index]);
+        probex_usb_latency_mark(PROBEX_USB_OUT, OUT_BUFFER(index));
     }
 #endif
     s_vendor_out_active_index = VENDOR_OUT_ACTIVE_INVALID;
@@ -649,7 +680,7 @@ static void reset_usb_transfers(void)
 void probex_usb_init(uint8_t busid, uintptr_t reg_base)
 {
     for (size_t i = 0U; i < PROBER_USB_RX_QUEUE_BUFFER_COUNT; ++i) {
-        s_vendor_out_buffer_ptrs[i] = s_vendor_out_buffers[i];
+        s_vendor_out_buffer_ptrs[i] = OUT_BUFFER(i);
     }
     probex_usb_rx_queue_init(&s_vendor_rx_queue, s_vendor_out_buffer_ptrs, PROBER_USB_VENDOR_OUT_BUFFER_SIZE);
     reset_usb_transfers();
@@ -668,6 +699,10 @@ void probex_usb_init(uint8_t busid, uintptr_t reg_base)
 
     probex_usb_init_identity();
     usbd_desc_register(busid, &probex_usb_descriptor);
+#ifdef PROBEX_USB_VENDOR_HANDLER
+    extern int PROBEX_USB_VENDOR_HANDLER(uint8_t, struct usb_setup_packet *, uint8_t **, uint32_t *);
+    s_vendor_interface.vendor_handler = PROBEX_USB_VENDOR_HANDLER;
+#endif
     usbd_add_interface(busid, &s_vendor_interface);
     usbd_add_endpoint(busid, &s_vendor_out_ep);
     usbd_add_endpoint(busid, &s_vendor_in_ep);

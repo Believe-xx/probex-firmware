@@ -258,8 +258,8 @@ class Engine:
             pos, ready = self.access(addr, width)
             if op == 1:
                 assert ins & (1 << 20) and (d in (0, 1) or
-                    (self.kind == "transaction" and d == 3) or
-                    (self.kind == "sync" and d in (3, 4, 11, 15)) or
+                    (self.kind == "transaction" and d in (3, 5)) or
+                    (self.kind == "sync" and d in (3, 4, 6, 11, 15)) or
                     (self.kind == "sync" and width == 4 and post and a == 2 and 4 <= d <= 7))
                 # Sync loop starts low with a single even-address seed.
                 seed = self.kind == "sync" and self.tick == 0 and pos in (72, 74, 76, 78)

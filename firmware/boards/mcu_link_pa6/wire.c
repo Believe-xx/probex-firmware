@@ -15,9 +15,152 @@
 #endif
 
 #define SCAN_RAM __attribute__((section(".ramfunc.pa6"), noinline))
+#if PROBEX_PA6_FAST_GPIO
+#include "fast_gpio.h"
+#define MPIN0 (&GPIO->MPIN[0])
+#define DIO_IN (&GPIO->B[0][PA6_DIO])
+#define TDO_IN (&GPIO->B[0][PA6_TDO])
+_Static_assert(PA6_CLK == 0 && PA6_DIO == 2 && PA6_TDI == 1 && PA6_TDO == 3 && PA6_DIO_TX == 28, "PA6 mapping");
+_Static_assert(offsetof(GPIO_Type, MPIN) == 0x2180 && offsetof(GPIO_Type, MASK) == 0x2080 &&
+               offsetof(GPIO_Type, PIN) == 0x2100 && offsetof(GPIO_Type, DIRSET) == 0x2380 &&
+               offsetof(GPIO_Type, DIRCLR) == 0x2400, "fast_gpio.S register offsets");
+uint32_t pa6_gpio_ticks[4];
+volatile uint32_t pa6_drw_stats[6];
+
+#define FAST_CODE __attribute__((section(".pa6_fast.c"), noinline))
+static bool accelerated;
+bool pa6_swd_accelerated(void) { return accelerated; }
+
+typedef struct {
+    const uint8_t *source;
+    uint16_t size, rx, jt, read, write, jtag_drw;
+} rate_image_t;
+extern const rate_image_t pa6_images[];
+extern const uint16_t pa6_wait_code[];
+_Static_assert(sizeof(rate_image_t) == 16, "fast_gpio.S descriptor");
+
+typedef struct {
+    pa6_gpio_fn *tx, *rx, *jt;
+    __typeof__(pa6_drw_read) *read;
+    __typeof__(pa6_drw_write) *write;
+    __typeof__(pa6_jtag_drw) *jtag_drw;
+} gpio_kernel_t;
+static gpio_kernel_t kernel;
+static unsigned loaded;
+__attribute__((section(".pa6_slot"), aligned(4))) static uint8_t rate_slot[8000];
+uint16_t pa6_periods[18][4];
+
+static bool copy_checked(uint8_t *dst, const void *src, size_t bytes)
+{
+    memcpy(dst, src, bytes);
+    return !memcmp(dst, src, bytes);
+}
+
+/* Each slow half calls a suffix of the same register-neutral delay.
+ * 750 MOVs and BX LR cover the 100 kHz setting. */
+static bool delay_half(uint8_t *dst, unsigned extra)
+{
+    const unsigned overhead = 3;
+    if (extra < overhead || extra > 750) return false;
+    unsigned moves = extra - overhead;
+    return copy_checked(dst, pa6_wait_code + 750 - moves, 2 * (moves + 1));
+}
+
+static bool select_period(unsigned cycles)
+{
+    if (cycles == loaded) return true;
+    loaded = 0;
+    if (cycles == 5) {
+        kernel = (gpio_kernel_t){pa6_fast_tx, pa6_fast_rx, pa6_fast_jtag,
+                                pa6_drw_read, pa6_drw_write, pa6_jtag_drw};
+    } else {
+        static const uint8_t direct[] = {6, 8, 9, 10, 13, 15, 17};
+        unsigned i = 0;
+        while (i < sizeof(direct) && direct[i] != cycles) ++i;
+        const rate_image_t *image = &pa6_images[i];
+        unsigned size = image->size;
+        if (size > sizeof(rate_slot) || !copy_checked(rate_slot, image->source, size)) return false;
+        if (i == sizeof(direct)) {
+            if (size + 3008 > sizeof(rate_slot) ||
+                !delay_half(rate_slot + size, cycles / 2 - 2) ||
+                !delay_half(rate_slot + size + 1504, (cycles + 1) / 2 - 3)) return false;
+        }
+        __DSB();
+        __ISB();
+        uintptr_t base = (uintptr_t)rate_slot | 1U;
+        kernel = (gpio_kernel_t){(pa6_gpio_fn *)base, (pa6_gpio_fn *)(base + image->rx),
+            (pa6_gpio_fn *)(base + image->jt), (__typeof__(kernel.read))(base + image->read),
+            (__typeof__(kernel.write))(base + image->write),
+            (__typeof__(kernel.jtag_drw))(base + image->jtag_drw)};
+    }
+    loaded = cycles;
+    return true;
+}
+
+/* Subtract identical entry, suffix dispatch, and exit overhead. Measure
+ * only whole pairs so both entry points have the same alignment. */
+static FAST_CODE unsigned elapsed(pa6_gpio_fn *fn, unsigned count, volatile uint8_t *input)
+{
+    uint32_t best = UINT32_MAX;
+    unsigned repeat = loaded <= 30 ? 32 : loaded <= 150 ? 8 : 1;
+    for (unsigned pass = 0; pass < 3; ++pass) {
+        uint32_t start = CTIMER0->TC;
+        for (unsigned i = 0; i < repeat; ++i)
+            fn(MPIN0, input, 0, count);
+        __DSB();
+        uint32_t ticks = CTIMER0->TC - start;
+        if (ticks < best) best = ticks;
+    }
+    return (best + repeat / 2) / repeat;
+}
+
+static void measure_periods(void)
+{
+    static const uint16_t periods[] = {1500, 750, 300, 150, 75, 50, 38, 30, 25,
+                                       19, 17, 15, 13, 10, 9, 8, 6, 5};
+    _Static_assert(sizeof(periods) == sizeof(pa6_periods) / 4, "clock diagnostic");
+    for (unsigned i = 0; i < sizeof(periods)/sizeof(periods[0]); ++i) {
+        if (!select_period(periods[i])) probex_fatal_reset(0x52415445, i, 0);
+        pa6_periods[i][0] = periods[i];
+        pa6_periods[i][1] = elapsed(kernel.tx, 32, DIO_IN) - elapsed(kernel.tx, 2, DIO_IN);
+        pa6_periods[i][2] = elapsed(kernel.rx, 32, DIO_IN) - elapsed(kernel.rx, 2, DIO_IN);
+        pa6_periods[i][3] = elapsed(kernel.jt, 8, TDO_IN) - elapsed(kernel.jt, 2, TDO_IN);
+    }
+}
+
+void pa6_fast_init(void)
+{
+    extern uint8_t __fast_begin[], __fast_end[], __fast_flash[];
+    size_t n = (uintptr_t)__fast_end - (uintptr_t)__fast_begin;
+    memcpy(__fast_begin, __fast_flash, n);
+    __DSB();
+    __ISB();
+    if (memcmp(__fast_begin, __fast_flash, n) || (GPIO->DIR[0] & PA6_SCAN_MASK))
+        probex_fatal_reset(0x46475049, 0, 0);
+    /* Exercise the same unrolled bit bodies, never enabling a pad. */
+    GPIO->MASK[0] = UINT32_MAX;
+    __DSB();
+    for (unsigned i = 0; i < 4; ++i) {
+        uint32_t best = UINT32_MAX;
+        for (unsigned repeat = 0; repeat < 4; ++repeat) {
+            uint32_t t = pa6_gpio_time(MPIN0, i == 3 ? TDO_IN : DIO_IN, &CTIMER0->TC, i);
+            if (t < best) best = t;
+        }
+        pa6_gpio_ticks[i] = best;
+    }
+    accelerated = probex_board_info()->jtag_max_clock_hz == 30000000U;
+    if (accelerated) measure_periods();
+}
+#else
+#define FAST_CODE SCAN_RAM
+#endif
+
 enum link { OFF, SWD, JTAG, ARM_JTAG };
 static volatile enum link active;
 static uint32_t rate, half_period;
+/* CPU1-only receipt, reset on entry to each managed AP window. */
+static bool window_wait;
+bool pa6_swd_window_wait(void) { return window_wait; }
 static probex_usb_reset_guard_t reset_guard;
 
 /* PA6 has no deferred USB IRQ. These are the same two live atomic flags
@@ -30,10 +173,17 @@ static inline __attribute__((always_inline)) bool cancelled(void)
 bool probex_board_jtag_clock_supported(uint32_t hz)
 {
     if (!probex_board_debug_gpio_available()) return false;
-#if PROBEX_PA6_EZH_50
-    if (hz == 50000000U) return probex_board_info()->jtag_max_clock_hz == hz;
+#if PROBEX_PA6_EZH_BURST
+    if (hz == EZH_BURST_HZ) return probex_board_info()->jtag_max_clock_hz == hz;
 #endif
-#if PROBEX_PA6_EZH_FAST
+#if PROBEX_PA6_FAST_GPIO
+    if (accelerated) {
+        if (hz < 1000000U) return hz == 100000U || hz == 200000U || hz == 500000U;
+        unsigned mhz = hz / 1000000U;
+        return mhz <= 30 && hz == mhz * 1000000U && (PA6_GPIO_MHZ & (1U << mhz));
+    }
+#endif
+#if PROBEX_PA6_EZH_FAST || PROBEX_PA6_FAST_GPIO
     if (hz == 2000000 || hz == 4000000) return true;
 #endif
     return hz == 100000 || hz == 500000 || hz == 1000000;
@@ -143,6 +293,14 @@ static bool acquire(enum link mode, uint32_t hz)
 {
     if (mode != SWD && probex_swo_held()) return false;
     uint32_t half = probex_board_jtag_half_period_cycles(hz);
+#if PROBEX_PA6_FAST_GPIO
+    /* CPU1 alone uses this slot. Keep mailbox cancellation enabled while
+     * copying. The IRQ handler only parks pins and cannot call a kernel. */
+    if (half && accelerated && !select_period((150000000U + hz - 1U) / hz)) {
+        probex_board_debug_pins_release();
+        return false;
+    }
+#endif
     uint32_t irq = probex_pal_irq_lock();
     bool ok = half && !probex_usb_protocol_reset_pending();
     if (ok) {
@@ -157,6 +315,12 @@ static bool acquire(enum link mode, uint32_t hz)
                  data_direction(true, true);
         if (!ok) probex_board_debug_pins_release();
 #else
+#if PROBEX_PA6_FAST_GPIO
+        for (unsigned pin = PA6_CLK; pin <= PA6_DIO; ++pin) {
+            uint32_t ctl = IOCON->PIO[0][pin] & ~IOCON_PIO_SLEW_MASK;
+            IOCON->PIO[0][pin] = hz >= 8000000U ? ctl | IOCON_PIO_SLEW_MASK : ctl;
+        }
+#endif
         GPIO->MASK[0] = ~PA6_SCAN_MASK;
         GPIO->MPIN[0] = PA6_BIT(PA6_TDI) | PA6_BIT(PA6_DIO);
         GPIO->DIRSET[0] = PA6_BIT(PA6_CLK);
@@ -241,6 +405,10 @@ static inline __attribute__((always_inline)) unsigned rise(unsigned levels, uint
 
 static inline __attribute__((always_inline)) unsigned clock_bit(unsigned levels, uint32_t half, bool capture)
 {
+#if PROBEX_PA6_FAST_GPIO
+    if (accelerated && active != SWD)
+        return kernel.jt(MPIN0, TDO_IN, levels, 1) << PA6_TDO;
+#endif
     uint32_t edge;
     unsigned pins = rise(levels, half, capture, &edge);
     hold(edge, half);
@@ -261,7 +429,7 @@ static inline __attribute__((always_inline)) unsigned parity_high(uint32_t value
 #endif
 
 /* Always release SWDIO before the falling edge after Park. */
-static SCAN_RAM bool swd_turn(bool drive, bool first)
+static FAST_CODE bool swd_turn(bool drive, bool first)
 {
     uint32_t irq = probex_pal_irq_lock();
     bool ok = active == SWD && !cancelled() && data_direction(drive, first);
@@ -294,6 +462,26 @@ SCAN_RAM bool swd_wire_phase(unsigned half, unsigned clocks, bool drive, uint32_
     }
     return active == SWD;
 #else
+#if PROBEX_PA6_FAST_GPIO
+    if (accelerated && !(drive && (capture || prefix))) {
+        unsigned n = clocks > 32 ? 32 : clocks;
+        uint32_t word = 0;
+        if (drive) {
+            kernel.tx(MPIN0, DIO_IN, tx, n);
+            if (clocks > 32) kernel.tx(MPIN0, DIO_IN, pa6_parity32(tx), clocks-32);
+        } else {
+            word = kernel.rx(MPIN0, DIO_IN, 0, n);
+            if (prefix && clocks >= 2) *prefix = word & 3;
+            if (clocks > 32) {
+                unsigned tail = clocks - 32;
+                uint32_t hi = kernel.rx(MPIN0, DIO_IN, 0, tail);
+                word = tail == 32 ? hi : (word >> tail) | (hi << (32-tail));
+            }
+            if (capture) *capture = word;
+        }
+        return active == SWD && !cancelled();
+    }
+#endif
     /* The common SWD packet engine sends 32 payload bits, parity and idle
      * in one phase. Raw sequences are split into chunks of at most 32. */
     uint32_t parity = drive && clocks > 32 ? pa6_parity32(tx) : 0;
@@ -315,7 +503,7 @@ SCAN_RAM bool swd_wire_phase(unsigned half, unsigned clocks, bool drive, uint32_
 
 bool probex_swd_sequence(unsigned bits, bool drive, uint64_t tx, uint64_t *rx)
 {
-#if PROBEX_PA6_EZH_50
+#if PROBEX_PA6_EZH_BURST
     if (half_period == EZH_BURST_HALF && bits > 32 && bits <= 64) {
         /* A raw sequence has no parity or turnaround between its halves. */
         if (active != SWD || !swd_turn(drive, tx & 1U)) return false;
@@ -409,12 +597,53 @@ static inline __attribute__((always_inline)) bool swd_out(unsigned half, uint32_
     return true;
 }
 
+#if PROBEX_PA6_FAST_GPIO
+/* A scalar operation uses the same acknowledged transfer as a train.
+ * Every accepted request already has one trailing idle. Keep the seven
+ * additional idle clocks required by probex_swd_exchange. */
+static FAST_CODE bool fast_packet(unsigned request, unsigned header, uint32_t *word,
+                                  uint8_t *ack, unsigned idle, unsigned attempt)
+{
+    const bool read = request & SWD_REQ_READ;
+    for (; attempt < SWD_MAX_ATTEMPTS; ++attempt) {
+        *ack = SWD_NO_ACK;
+        if (active != SWD || cancelled()) return false;
+        if (!(GPIO->DIR[0] & PA6_BIT(PA6_DIO)) && !swd_turn(true, true)) return false;
+        unsigned rc = read ? kernel.read(MPIN0, DIO_IN, (uint8_t *)word, 256U | header)
+                           : kernel.write(MPIN0, DIO_IN, (const uint8_t *)word, 256U | header);
+        if (active != SWD || cancelled()) return false;
+        if (!rc) {
+            *ack = SWD_ACK_OK;
+            if (idle > 1) kernel.tx(MPIN0, DIO_IN, 0, idle - 1);
+            return active == SWD;
+        }
+        if ((rc & 255U) == 0x20) {
+            probex_board_debug_pins_release();
+            return false;
+        }
+        if ((rc & 255U) == 0x10) {
+            *ack = SWD_ACK_OK;
+            kernel.tx(MPIN0, DIO_IN, 0, 8);
+            return false;
+        }
+        *ack = rc & 7U;
+        if (!swd_wire_finish(3, request, word, *ack, idle)) return false;
+        if (*ack != SWD_ACK_WAIT || (request & SWD_REQ_ORUN) ||
+            attempt + 1U == SWD_MAX_ATTEMPTS) return true;
+    }
+    return false;
+}
+#endif
+
 static SCAN_RAM bool swd_packet(unsigned request, unsigned header, uint32_t *word,
                                  uint8_t *ack, unsigned idle)
 {
     const unsigned half = half_period;
     const bool read = request & SWD_REQ_READ;
     const uint32_t tx = read ? 0 : *word;
+#if PROBEX_PA6_FAST_GPIO
+    if (accelerated) return fast_packet(request, header, word, ack, idle, 0);
+#endif
     for (unsigned attempt = 0; attempt < SWD_MAX_ATTEMPTS; ++attempt) {
         *ack = SWD_NO_ACK;
         if (!swd_turn(true, true) || !swd_out(half, header, 8) || !swd_turn(false, false))
@@ -470,7 +699,14 @@ bool probex_swd_exchange(uint8_t request, uint32_t *data, uint8_t *ack)
 {
     uint32_t discard = 0;
     if (!ack || active != SWD) return false;
-    bool ok = swd_packet(request, swd_header(request), data ? data : &discard, ack, 8);
+    uint32_t *word = data ? data : &discard;
+    bool ok;
+#if PROBEX_PA6_FAST_GPIO
+    if (accelerated)
+        ok = fast_packet(request, swd_header(request), word, ack, 8, 0);
+    else
+#endif
+        ok = swd_packet(request, swd_header(request), word, ack, 8);
     return clock_low() && ok && !probex_usb_protocol_reset_pending();
 }
 
@@ -491,10 +727,89 @@ enum {
     BD1_W = 5, BD0_R = 3
 };
 
+#if PROBEX_PA6_FAST_GPIO
+/* Finish the rejected request only. Its WAIT counts toward the same
+ * retry budget as a normal packet. Never replay the accepted prefix. */
+static FAST_CODE bool fast_recover(unsigned request, uint32_t *word, uint8_t ack)
+{
+    if (active != SWD || cancelled()) return false;
+    if (ack == 0x20) {
+        probex_board_debug_pins_release();
+        return false;
+    }
+    if (ack == 0x10) {
+        kernel.tx(MPIN0, DIO_IN, 0, 8);
+        return false;
+    }
+    if (!swd_wire_finish(3, request, word, ack, 1) || ack != SWD_ACK_WAIT ||
+        !fast_packet(request, swd_header(request), word, &ack, 1, 1)) return false;
+    if (ack == SWD_ACK_WAIT) window_wait = true;
+    return ack == SWD_ACK_OK;
+}
+
+/* One checked transfer inside an open batch with DIO already driven.
+ * Keep the data on the stack until the parity check succeeds. */
+static inline __attribute__((always_inline)) bool fast_one(unsigned request, uint32_t *word)
+{
+    unsigned frame = 256U | swd_header(request);
+    unsigned rc = request & SWD_REQ_READ ? kernel.read(MPIN0, DIO_IN, (uint8_t *)word, frame)
+                                         : kernel.write(MPIN0, DIO_IN, (const uint8_t *)word, frame);
+    return !rc || fast_recover(request, word, (uint8_t)rc);
+}
+
+static FAST_CODE bool fast_train(unsigned request, unsigned words, const uint8_t *write, uint8_t *read)
+{
+    const unsigned header = swd_header(request);
+    if (words > 0xffffffU) return false;
+    while (words) {
+        /* Each successful train returns with DIO enabled. MPIN drives
+         * Start on the falling edge as it does between adjacent words. */
+        if (active != SWD || cancelled()) return false;
+        if (!(GPIO->DIR[0] & PA6_BIT(PA6_DIO)) && !swd_turn(true, true)) return false;
+        unsigned frame = (words << 8) | header;
+        uint32_t start = CTIMER0->TC;
+        unsigned result = write ? kernel.write(MPIN0, DIO_IN, write, frame)
+                                : kernel.read(MPIN0, DIO_IN, read, frame);
+        uint32_t elapsed = CTIMER0->TC - start;
+        if (active != SWD || cancelled()) return false;
+        if (!result) {
+            if (words == 1) return true;
+            volatile uint32_t *stats = pa6_drw_stats + (write ? 3 : 0);
+            stats[0] += elapsed;
+            stats[1] += words;
+            stats[2]++;
+            return true;
+        }
+        unsigned left = result >> 8;
+        uint8_t ack = result & 255;
+        if (!left || left > words) return false;
+        unsigned offset = (words - left) * 4U;
+        uint32_t word = write ? probex_load_le32(write + offset) : 0;
+        if (!fast_recover(request, &word, ack)) return false;
+        if (write) write += offset + 4U;
+        else {
+            probex_store_le32(read + offset, word);
+            read += offset + 4U;
+        }
+        words = left - 1U;
+    }
+    return true;
+}
+#endif
+
 static inline __attribute__((always_inline)) bool swd_checked(unsigned request, uint32_t *value)
 {
     uint8_t ack;
-    return swd_packet(request, swd_header(request), value, &ack, 1) && ack == SWD_ACK_OK;
+#if PROBEX_PA6_FAST_GPIO
+    if (accelerated && request <= 15U) {
+        if (active != SWD || cancelled()) return false;
+        if (!(GPIO->DIR[0] & PA6_BIT(PA6_DIO)) && !swd_turn(true, true)) return false;
+        return fast_one(request, value);
+    }
+#endif
+    if (!swd_packet(request, swd_header(request), value, &ack, 1)) return false;
+    if (ack == SWD_ACK_WAIT) window_wait = true;
+    return ack == SWD_ACK_OK;
 }
 
 static inline bool swd_end(bool ok)
@@ -502,19 +817,23 @@ static inline bool swd_end(bool ok)
     return clock_low() && ok && active == SWD && !probex_usb_protocol_reset_pending();
 }
 
-static SCAN_RAM bool swd_drw(unsigned words, const uint8_t *write, uint8_t *read)
+static FAST_CODE bool swd_drw(unsigned words, const uint8_t *write, uint8_t *read)
 {
     const unsigned request = write ? DRW_W : DRW_R;
     const unsigned header = swd_header(request);
+#if PROBEX_PA6_FAST_GPIO
+    if (accelerated) return fast_train(request, words, write, read);
+#endif
     for (unsigned i = 0; i < words; ++i) {
         uint32_t word = write ? probex_load_le32(write + 4U * i) : 0;
         uint8_t ack;
 #if PROBEX_PA6_EZH
-        if (!ezh_packet(request, header, &word, &ack, 1, i != 0, i + 1 < words) ||
-            ack != SWD_ACK_OK) return false;
+        if (!ezh_packet(request, header, &word, &ack, 1, i != 0, i + 1 < words)) return false;
 #else
-        if (!swd_packet(request, header, &word, &ack, 1) || ack != SWD_ACK_OK) return false;
+        if (!swd_packet(request, header, &word, &ack, 1)) return false;
 #endif
+        if (ack == SWD_ACK_WAIT) window_wait = true;
+        if (ack != SWD_ACK_OK) return false;
         if (!write) probex_store_le32(read + 4U * i, word);
     }
     return true;
@@ -535,7 +854,7 @@ bool probex_swd_mem_sequence_ready(void)
 SCAN_RAM bool probex_swd_mem_sequence(uint8_t first, uint8_t last, uint32_t *a, uint32_t *b)
 {
     if (!a || !b || active != SWD) return false;
-    uint32_t ignored;
+    uint32_t ignored = 0;
     if ((first & 3U) == 3U && last == CTRL_R)
         return swd_end(swd_checked(first, &ignored) && swd_checked(RDBUFF_R, a) && swd_checked(CTRL_R, b));
     return swd_end(swd_checked(first, a) && swd_checked(last, b));
@@ -552,19 +871,239 @@ static SCAN_RAM bool swd_read_window(uint32_t address, unsigned words, uint8_t *
 {
     uint32_t value;
     if (!swd_checked(TAR_W, &address) || !swd_checked(DRW_R, &value) ||
-        !swd_drw(words - 1U, NULL, read) || !swd_checked(RDBUFF_R, &value)) return false;
+        (words > 1U && !swd_drw(words - 1U, NULL, read)) || !swd_checked(RDBUFF_R, &value)) return false;
     probex_store_le32(read + 4U * (words - 1U), value);
     return true;
 }
 
+#if PROBEX_PA6_FAST_GPIO
+/* Managed DAP scripts check each ACK and retain the original eight
+ * idle clocks on raw transfers and ORUNDETECT error data phases. */
+FAST_CODE bool pa6_swd_managed(uint8_t request, uint32_t *data, uint8_t *ack)
+{
+    bool ok = fast_packet(request, swd_header(request), data, ack, 1, 0);
+    return clock_low() && ok && active == SWD && !cancelled();
+}
+
+/* One DFP memory primitive. Keep the four transfers together, with a
+ * live interlock between packets and a distinct WAIT on the final status
+ * read (no AP request to abort there). The caller checks both boundaries. */
+static inline bool mem_step(unsigned request, uint32_t *word)
+{
+    return active == SWD && !cancelled() && probex_board_voltage_matched_for_debug() &&
+           fast_one(request, word);
+}
+
+FAST_CODE bool pa6_swd_mem_word(uint32_t address, bool set_tar, bool read, uint32_t *value, bool *pending)
+{
+    uint32_t status;
+    window_wait = false;
+    *pending = false;
+    if (!(GPIO->DIR[0] & PA6_BIT(PA6_DIO))) return false;
+    if ((set_tar && !mem_step(TAR_W, &address)) ||
+        !mem_step(read ? DRW_R : DRW_W, value) || !mem_step(RDBUFF_R, value)) {
+        *pending = window_wait;
+        return swd_end(false);
+    }
+    return swd_end(mem_step(CTRL_R, &status) && !(status & 0xb2U));
+}
+
+/* Every SWD posted read must be drained before a TAR write. Retire
+ * CTRL/STAT once per complete group, never expose an unchecked group. */
+FAST_CODE bool pa6_swd_regions(const pa6_region_t *runs, unsigned count, uint8_t *dst)
+{
+    if (active != SWD || !(GPIO->DIR[0] & PA6_BIT(PA6_DIO))) return false;
+    uint32_t value;
+    for (unsigned i = 0; i < count; ++i) {
+        uint32_t address = runs[i].address;
+        unsigned words = runs[i].words;
+        if (cancelled() || !fast_one(TAR_W, &address) || !fast_one(DRW_R, &value) ||
+            (words > 1 && !fast_train(DRW_R, words - 1, NULL, dst)) ||
+            !fast_one(RDBUFF_R, &value)) return swd_end(false);
+        dst += 4 * words;
+        __builtin_memcpy(dst - 4, &value, 4);
+    }
+    return swd_end(fast_one(CTRL_R, &value) && !(value & 0xb2U));
+}
+
+/* Called only with an open read batch. Split precisely at TAR wrap, never
+ * coalesce noncontiguous/volatile regions or publish unchecked data. */
+FAST_CODE bool pa6_swd_region(uint32_t address, unsigned words, uint8_t *dst)
+{
+    if (!words || !dst || active != SWD || !accelerated || (address & 3U) ||
+        words - 1U > (UINT32_MAX - address) / 4U) return false;
+    if (cancelled() || !(GPIO->DIR[0] & PA6_BIT(PA6_DIO))) return false;
+    while (words) {
+        unsigned span = 256U - ((address >> 2) & 255U);
+        if (span > words) span = words;
+        uint32_t value;
+        if (cancelled() || !fast_one(TAR_W, &address) || !fast_one(DRW_R, &value) ||
+            (span > 1 && !fast_train(DRW_R, span - 1, NULL, dst)) ||
+            !fast_one(RDBUFF_R, &value)) return swd_end(false);
+        probex_store_le32(dst + (span - 1) * 4U, value);
+        address += span * 4U;
+        dst += span * 4U;
+        words -= span;
+    }
+    uint32_t status;
+    return swd_end(fast_one(CTRL_R, &status) && !(status & 0xb2U));
+}
+
+/* Timestamp the issue, never catch up by shortening the next interval.
+ * Only poll the shared USB flags again during a long wait. Mailbox IRQ
+ * still masks MPIN and clears active immediately on cancellation. */
+static inline __attribute__((always_inline)) bool sample_tick(enum link mode, uint32_t period,
+                                                             uint64_t *stamp)
+{
+    const uint32_t previous = (uint32_t)*stamp;
+    uint32_t delta;
+    do {
+        if (active != mode || cancelled()) return false;
+        delta = CTIMER0->TC - previous;
+        if (delta < period && period - delta <= 150U) {
+            do {
+                if (active != mode) return false;
+                delta = CTIMER0->TC - previous;
+            } while (delta < period);
+        }
+    } while (delta < period);
+    *stamp += delta;
+    return true;
+}
+
+/* Spread a byte into eight lanes with room for clock and mode. */
+static inline unsigned spread8(unsigned v)
+{
+    v = (v | v << 8) & 0xf00fU;
+    v = (v | v << 4) & 0xc30c3U;
+    return (v | v << 2) & 0x249249U;
+}
+
+/* Single TAP, RTI -> Shift-DR -> Update-DR -> RTI. Five groups of
+ * eight edges, TMS high at 0, 37 and 38. ACK starts at bit 3, data
+ * at bit 6. Keep the last posted response for the normal DP drain. */
+static inline __attribute__((always_inline)) uint64_t jtag_dr35(uint64_t request)
+{
+    pa6_gpio_fn *shift8 = kernel.jt;
+    /* RDBUFF and DRW reads have identical DR bits. The current IR
+     * selects which register is accessed. Preserve raw ACK for DPv1. */
+    if (loaded != 5 || request == 7U) {
+        uint64_t rx = kernel.jtag_drw(MPIN0, TDO_IN, request & 7U, request >> 3);
+        return (uint32_t)rx | ((rx >> 32) << 3);
+    }
+    unsigned first = 4U | (spread8((request & 31U) << 3) << 1);
+    unsigned last = (4U << 15) | (4U << 18) | (spread8((request >> 29) & 63U) << 1);
+    unsigned a = shift8(MPIN0, TDO_IN, first, 8);
+    unsigned b = shift8(MPIN0, TDO_IN, spread8((request >> 5) & 255U) << 1, 8);
+    unsigned c = shift8(MPIN0, TDO_IN, spread8((request >> 13) & 255U) << 1, 8);
+    unsigned d = shift8(MPIN0, TDO_IN, spread8((request >> 21) & 255U) << 1, 8);
+    unsigned e = shift8(MPIN0, TDO_IN, last, 8);
+    GPIO->B[0][PA6_CLK] = 0;
+    return (a >> 3) | (b << 5) | (c << 13) | (d << 21) | ((uint64_t)(e & 63U) << 29);
+}
+
+/* Keep the same leading RTI clock as scan(false). Capture IDCODE at
+ * clocks 4..35, then drive Update-DR and return to RTI. */
+FAST_CODE bool pa6_jtag_idcode(uint64_t *id)
+{
+    if (active != ARM_JTAG || cancelled()) return false;
+    pa6_gpio_fn *jt = kernel.jt;
+    uint32_t v = jt(MPIN0, TDO_IN, 4U << 3, 8) >> 4;
+    v |= jt(MPIN0, TDO_IN, 0, 8) << 4;
+    v |= jt(MPIN0, TDO_IN, 0, 8) << 12;
+    v |= jt(MPIN0, TDO_IN, 0, 8) << 20;
+    v |= jt(MPIN0, TDO_IN, (4U << 9) | (4U << 12), 6) << 28;
+    GPIO->B[0][PA6_CLK] = 0;
+    *id = v;
+    return active == ARM_JTAG && !cancelled();
+}
+
+/* Managed single TAP. All DP and AP operations, including TAR writes,
+ * capture the previous ACK and data. Keep TDO before high-phase delay. */
+FAST_CODE bool pa6_jtag_scan35(unsigned op, uint32_t value, uint64_t *rx)
+{
+    if (active != ARM_JTAG || cancelled()) return false;
+    *rx = jtag_dr35(((uint64_t)value << 3) | op);
+    return active == ARM_JTAG && !cancelled();
+}
+
+/* Same leading RTI and final Update-IR as the generic four-bit scan.
+ * Bits 1,2,8,9 drive TMS high. Bits 5..8 carry the instruction. */
+FAST_CODE bool pa6_jtag_ir4(unsigned ir)
+{
+    if (!accelerated || active != ARM_JTAG || cancelled()) return false;
+    unsigned first = (4U << 3) | (4U << 6) | (spread8(ir & 7U) << 16);
+    unsigned last = 4U | (4U << 3) | ((ir >> 2) & 2U);
+    kernel.jt(MPIN0, TDO_IN, first, 8);
+    kernel.jt(MPIN0, TDO_IN, last, 3);
+    GPIO->B[0][PA6_CLK] = 0;
+    return active == ARM_JTAG && !cancelled();
+}
+
+/* Little-endian PA6 reply SRAM permits unaligned words. Keep memcpy
+ * semantics even for unaligned record offsets and avoid byte repacking. */
+static inline void posted_sample(uint8_t *out, uint64_t stamp, unsigned index, uint32_t value)
+{
+    if (index) __builtin_memcpy(out - 4, &value, sizeof(value));
+    __builtin_memcpy(out, &stamp, sizeof(stamp));
+}
+
+FAST_CODE bool pa6_jtag_samples(uint8_t *out, unsigned samples, uint32_t period, uint64_t stamp)
+{
+    if (!out || !samples || !accelerated || active != ARM_JTAG) return false;
+    for (unsigned i = 0; i < samples; ++i) {
+        if (!sample_tick(ARM_JTAG, i ? period : 0U, &stamp)) return false;
+        uint64_t rx = kernel.jtag_drw(MPIN0, TDO_IN, 7U, 0);
+        if ((uint32_t)rx != 2U) return false;
+        posted_sample(out, stamp, i, rx >> 32);
+        out += 12;
+    }
+    return active == ARM_JTAG && !cancelled();
+}
+
+/* Fixed TAR, AddrInc off. Record the issue time, not the response time.
+ * The USB reply is the staging area. Only publish complete checked groups.
+ * PERIODIC_DUMP bounds a batch to 250 ms nominal, below a CTIMER wrap. */
+FAST_CODE bool pa6_swd_samples(uint8_t *out, unsigned samples, uint32_t period,
+                               uint64_t start, unsigned *complete)
+{
+    if (!out || !complete || !samples || active != SWD || !accelerated) return false;
+    if (!(GPIO->DIR[0] & PA6_BIT(PA6_DIO))) return false;
+    uint64_t stamp = start;
+    /* At high rates keep the complete short frame posted to avoid a
+     * periodic RDBUFF/CTRL gap. On failure expose no unchecked prefix.
+     * Long waits and slow links keep bounded 64-word checkpoints. */
+    const unsigned limit = rate >= 8000000U && period <= 1500U ? samples : 64U;
+    unsigned done = 0;
+    while (done < samples) {
+        const unsigned count = samples - done > limit ? limit : samples - done;
+        uint32_t value, status;
+        for (unsigned i = 0; i < count; i++) {
+            if (!sample_tick(SWD, (done || i) ? period : 0U, &stamp) ||
+                !fast_one(DRW_R, &value)) return swd_end(false);
+            posted_sample(out, stamp, i, value);
+            out += 12;
+        }
+        if (!fast_one(RDBUFF_R, &value) || !fast_one(CTRL_R, &status) ||
+            (status & 0xb2U) || cancelled()) return swd_end(false);
+        probex_store_le32(out - 4, value);
+        done += count;
+        *complete = done;
+    }
+    return swd_end(true);
+}
+#endif
+
 bool probex_swd_rtt_read_burst(uint32_t address, unsigned words, uint8_t *read)
 {
+    window_wait = false;
     if (!read || !valid_window(address, words)) return false;
     return swd_end(swd_read_window(address, words, read));
 }
 
 bool probex_swd_write_window(uint32_t address, unsigned words, const uint8_t *write)
 {
+    window_wait = false;
     if (!write || !valid_window(address, words)) return false;
     /* The caller drains the last write after all TAR windows. */
     return swd_end(swd_checked(TAR_W, &address) && swd_drw(words, write, NULL));
@@ -613,13 +1152,17 @@ static SCAN_RAM bool ezh_shift(const uint8_t *src, unsigned fill, uint8_t *tdo,
                                  size_t bits, uint32_t hz, bool raw)
 {
     if (!bits || !jtag_ready(hz)) return false;
-#if PROBEX_PA6_EZH_50
-    while (hz == 50000000U && bits > 64U) {
-        unsigned n = bits > EZH_STREAM_BITS ? EZH_STREAM_BITS : bits;
-        if (!pa6_ezh_jtag_stream(src, fill, tdo, n, raw, n == bits) || !jtag_ready(hz))
-            return false;
+#if PROBEX_PA6_EZH_BURST
+    bool first = true;
+    while (hz == EZH_BURST_HZ && bits > 64U) {
+        unsigned n = pa6_ezh_jtag_stream(src, fill, tdo, bits, raw, first);
+        first = false;
+        if (!n || !jtag_ready(hz)) return false;
         bits -= n;
         if (!bits) return true;
+#if PROBEX_PA6_EZH_PROFILE
+        if (raw) pa6_profile_chunk();
+#endif
         if (src) src += raw ? n / 4U : n / 8U;
         if (tdo) tdo += n / 8U;
     }
@@ -650,8 +1193,49 @@ static SCAN_RAM bool ezh_shift(const uint8_t *src, unsigned fill, uint8_t *tdo,
                 tdo += bytes;
             }
         }
+#if PROBEX_PA6_EZH_PROFILE
+        if (raw && bits) pa6_profile_chunk();
+#endif
     }
     return jtag_ready(hz);
+}
+#endif
+
+#if PROBEX_PA6_FAST_GPIO
+static inline unsigned fast_field(unsigned word, unsigned n, bool last)
+{
+    unsigned rx = 0;
+    for (unsigned i = 0; i < n; i += 8) {
+        unsigned count = n-i > 8 ? 8 : n-i;
+        unsigned lanes = spread8((word >> i) & 255) << 1;
+        if (last && i + count == n) lanes |= 4U << (3*(count-1));
+        rx |= kernel.jt(MPIN0, TDO_IN, lanes, count) << i;
+    }
+    return rx;
+}
+
+static SCAN_RAM bool fast_shift(const uint8_t *src, unsigned fill, uint8_t *tdo, size_t bits, bool raw)
+{
+    while (bits) {
+        if (active == OFF) return false;
+        unsigned count = bits > 8 ? 8 : bits;
+        unsigned lanes;
+        if (raw && src) {
+            unsigned pair = *src++;
+            if (count > 4) pair |= (unsigned)*src++ << 8;
+            lanes = 0;
+            for (unsigned k = 0; k < 8; ++k)
+                lanes |= ((pair >> (k*2)) & 3U) << (3*k+1);
+        } else {
+            lanes = (src ? spread8(*src++) << 1 : (fill & 1) * 0x492492U) |
+                    ((fill >> 1) & 1U) * 0x924924U;
+        }
+        unsigned rx = kernel.jt(MPIN0, TDO_IN, lanes, count);
+        if (tdo) *tdo++ = rx;
+        bits -= count;
+    }
+    GPIO->B[0][PA6_CLK] = 0;
+    return jtag_ready(rate);
 }
 #endif
 
@@ -663,6 +1247,9 @@ static SCAN_RAM bool shift(const uint8_t *cycles, unsigned fill, uint8_t *tdo, s
     return ezh_shift(cycles, fill, tdo, bits, hz, cycles != NULL);
 #else
     if (!bits || !jtag_ready(hz)) return false;
+#if PROBEX_PA6_FAST_GPIO
+    if (accelerated) return fast_shift(cycles, fill, tdo, bits, true);
+#endif
     uint32_t half = half_period;
     unsigned symbols = fill, samples = 0;
     for (size_t i = 0; i < bits; ++i) {
@@ -686,7 +1273,14 @@ static SCAN_RAM bool shift(const uint8_t *cycles, unsigned fill, uint8_t *tdo, s
 bool probex_board_jtag_execute(const uint8_t *cycles, uint8_t *tdo, size_t bits, uint32_t half, uint32_t hz)
 {
     (void)half;
+#if PROBEX_PA6_EZH_PROFILE
+    pa6_profile_begin(hz, bits);
+    bool ok = cycles && shift(cycles, 0, tdo, bits, hz);
+    pa6_profile_end(ok);
+    return ok;
+#else
     return cycles && shift(cycles, 0, tdo, bits, hz);
+#endif
 }
 
 bool probex_board_jtag_repeat(bool tms, bool tdi, size_t count, uint32_t half, uint32_t hz)
@@ -712,6 +1306,9 @@ SCAN_RAM bool probex_board_jtag_sequence(const uint8_t *tdi, uint8_t *tdo, size_
     return ezh_shift(tdi, tms << 1, tdo, bits, hz, false);
 #else
     if (!bits || !jtag_ready(hz)) return false;
+#if PROBEX_PA6_FAST_GPIO
+    if (accelerated) return fast_shift(tdi, tms << 1, tdo, bits, false);
+#endif
     const unsigned half = half_period;
     const unsigned level = (unsigned)tms << PA6_DIO;
     while (bits) {
@@ -739,6 +1336,12 @@ SCAN_RAM bool probex_board_jtag_sequence(const uint8_t *tdi, uint8_t *tdo, size_
 static inline __attribute__((always_inline)) uint32_t jtag_field(unsigned half, uint32_t tx,
     unsigned bits, bool last, bool capture)
 {
+#if PROBEX_PA6_FAST_GPIO
+    if (accelerated) {
+        uint32_t sampled = fast_field(tx, bits, last);
+        return capture ? sampled : 0;
+    }
+#endif
     uint32_t rx = 0;
     for (unsigned i = 0; i < bits; ++i) {
         if (active == OFF) break;
@@ -823,6 +1426,13 @@ static SCAN_RAM bool scan_dr(unsigned width, uint64_t request, unsigned idle,
                              enum capture capture, uint64_t *response)
 {
     if (!jtag_ready(rate)) return false;
+#if PROBEX_PA6_FAST_GPIO
+    if (accelerated && width == 35 && !idle) {
+        uint64_t rx = jtag_dr35(request);
+        *response = capture == STATUS_ONLY ? rx & 7U : rx;
+        return jtag_ready(rate);
+    }
+#endif
     const unsigned prefix = width == 41 ? 2U : 3U;
     const unsigned suffix = width - prefix - 32U;
 #if PROBEX_PA6_EZH
