@@ -2043,7 +2043,7 @@ dtm_dmi_stream_read32(uint32_t address, uint8_t *data, size_t word_count, uint32
 #else
     (void)sba_ready;
 #endif
-#if PROBEX_RISCV_DMI_STREAM
+#if defined(PROBEX_RISCV_DMI_STREAM) && PROBEX_RISCV_DMI_STREAM
     /* Keep both guard clocks on PA6 even inside a packed packet. */
     const bool whole_fenced_frame = false;
 #else
@@ -2183,7 +2183,7 @@ dtm_dmi_stream_read32(uint32_t address, uint8_t *data, size_t word_count, uint32
     }
 
     bool query_sbcs = g_dtm_rtt_sba_tail && trailing_sbcs != NULL;
-#if PROBEX_RISCV_DMI_STREAM
+#if defined(PROBEX_RISCV_DMI_STREAM) && PROBEX_RISCV_DMI_STREAM
     query_sbcs |= rtt_jtag_short && trailing_sbcs != NULL;
 #endif
 #ifdef PROBEX_JTAG_FRAME_DMA

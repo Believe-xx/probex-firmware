@@ -196,7 +196,7 @@ static probex_status_t configure_sba(uint8_t access_size, bool read_on_address, 
     }
     required = (read_on_address ? SBCS_SBREADONADDR : 0U) | (autoincrement ? SBCS_SBAUTOINCREMENT : 0U) | (read_on_data ? SBCS_SBREADONDATA : 0U);
     config = rd_sba_config_value(access_size, read_on_address, autoincrement, read_on_data);
-#if PROBEX_RISCV_DMI_STREAM
+#if defined(PROBEX_RISCV_DMI_STREAM) && PROBEX_RISCV_DMI_STREAM
     if (read_on_address && riscv_dtm_packed_scope_active() &&
         debug_transport_get_status().type == DEBUG_TRANSPORT_JTAG_GPIO) {
         /* SBCS is read-only here. Never post SBADDRESS until the
@@ -1850,7 +1850,7 @@ static __attribute__((noinline)) probex_status_t sba_read_memory_stream_burst(ui
     }
 #endif
 
-#if PROBEX_RISCV_DMI_STREAM
+#if defined(PROBEX_RISCV_DMI_STREAM) && PROBEX_RISCV_DMI_STREAM
     const bool packet = !continuing && !keep_streaming && !stream_active && !wrap_address &&
         access_size == 4U && g_rd_debug.info.sbasize == 32U && !rtt_short &&
         riscv_dtm_packed_scope_active() && debug_transport_get_status().type == DEBUG_TRANSPORT_JTAG_GPIO;
@@ -1908,7 +1908,7 @@ static __attribute__((noinline)) probex_status_t sba_read_memory_stream_burst(ui
                 }
 #endif
                 if (!bulk_captured) {
-#if PROBEX_RISCV_DMI_STREAM
+#if defined(PROBEX_RISCV_DMI_STREAM) && PROBEX_RISCV_DMI_STREAM
                     if (packet) {
                         status = riscv_dtm_dmi_read_after(DMI_DM_SBADDRESS0, (uint32_t)address, NULL, DMI_DM_SBCS, &sbcs);
                         if (status == PROBER_STATUS_OK && (sbcs & SBCS_SBBUSY))
@@ -2072,7 +2072,7 @@ static __attribute__((noinline)) probex_status_t sba_read_memory_stream_burst(ui
     pipeline_close |= use_address_pipeline && access_size == 4U && length >= 128U &&
                       sba_frame_link(transport);
 #endif
-#if PROBEX_RISCV_DMI_STREAM
+#if defined(PROBEX_RISCV_DMI_STREAM) && PROBEX_RISCV_DMI_STREAM
     /* Disable read-on-data before draining the prefetched last word.
      * The checked close below also verifies the final neutral SBCS. */
     pipeline_close |= packet;

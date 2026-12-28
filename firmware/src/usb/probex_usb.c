@@ -225,7 +225,7 @@ static __attribute__((always_inline)) inline bool usb_transfer_requires_zlp(uint
 }
 
 
-#if PROBEX_USB_PACKET_PREFETCH
+#if defined(PROBEX_USB_PACKET_PREFETCH) && PROBEX_USB_PACKET_PREFETCH
 PROBER_DEBUG_RAMFUNC
 bool probex_usb_only_packet(const uint8_t *data, unsigned n)
 {
