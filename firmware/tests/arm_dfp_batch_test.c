@@ -55,6 +55,7 @@ static unsigned s_mem_steps_count;
 static unsigned s_mem_step;
 static unsigned s_mem_failure;
 static unsigned s_cleanup_failure;
+static unsigned s_final_failure;
 static uint8_t s_mem_failure_ack;
 static bool s_mem_failure_valid;
 static unsigned s_parks;
@@ -91,6 +92,7 @@ static void reset_wire(void)
     s_mem_step = 0U;
     s_mem_failure = UINT32_MAX;
     s_cleanup_failure = UINT32_MAX;
+    s_final_failure = UINT32_MAX;
     s_mem_failure_ack = 2U;
     s_mem_failure_valid = true;
     s_swd_phases = NULL;
@@ -245,13 +247,14 @@ static bool test_mem_exchange(uint8_t request, uint32_t *data)
 {
     assert(s_mem_step < s_mem_steps_count);
     const unsigned index = s_mem_step++;
+    s_cycles += s_sequence_cycles;
     const mem_step_t *step = &s_mem_steps[index];
     assert(request == step->request);
     if (request & 2U)
         *data = step->value;
     else
         assert(*data == step->value);
-    return index != s_mem_failure && index != s_cleanup_failure;
+    return index != s_mem_failure && index != s_cleanup_failure && index != s_final_failure;
 }
 
 probex_status_t arm_jtag_batch_word(uint8_t request, uint32_t *data, bool *target_fault)
@@ -377,6 +380,20 @@ static void check_swd_pipeline(void)
     assert(s_mem_step == 19U && probex_load_le64(s_reply.body + 12U) == 123U);
 
     reset_wire();
+    /* Expire between operations. Only the completed prefix owns CSW. */
+    report[5] = 0xc0U;
+    mem_step_t expired[15];
+    memcpy(expired, steps, 13U * sizeof(*steps));
+    expired[13] = steps[16];
+    expired[14] = (mem_step_t){0U, 0x1fU};
+    s_sequence_cycles = 10000000U;
+    set_mem_steps(expired, 15U);
+    s_cleanup_failure = 13U;
+    assert(run(report, sizeof(report), 256U) == PROBER_STATUS_TIMEOUT);
+    assert(s_mem_step == 15U);
+    check_diagnostic(1, (uint8_t[]){2, 14, 0, 0, 255, PROBER_STATUS_TIMEOUT, 0, 1, 4, 7, 4, 2});
+    report[5] = 0x80U;
+    reset_wire();
     steps[15].value = 0x20U;
     set_mem_steps(steps, 16U);
     assert(run(report, sizeof(report), 256U) == PROBER_STATUS_IO_FAULT);
@@ -491,6 +508,19 @@ static void check_new_wire_operations(void)
     assert(run(report, sizeof(report), 20U) == PROBER_STATUS_BUSY);
     check_diagnostic(0, (uint8_t[]){1, 10, 15, 2, 7, 4, 0, 1, 4, 7, 4, 2});
     assert(s_mem_step == 14U);
+    reset_wire();
+    report[5] = 0xc0U;
+    for (unsigned failed = 0; failed < 2; ++failed) {
+        reset_wire();
+        set_mem_steps(wait8, 14U);
+        s_mem_failure = 10U;
+        s_cleanup_failure = 12U;
+        if (failed)
+            s_final_failure = 13U;
+        assert(run(report, sizeof(report), 20U) == PROBER_STATUS_BUSY);
+        check_diagnostic(0, (uint8_t[]){2, 10, 15, 2, 7, 4, 0, failed ? 0x81 : 0xc1, 4, 7, 4, 2});
+        assert(s_mem_step == 14U);
+    }
     reset_wire();
     report[4] = 4U;
     check_rejected(run(report, sizeof(report), 256U), PROBER_STATUS_INVALID_ARGUMENT);
@@ -1734,13 +1764,13 @@ int main(void)
     assert(handle_get_dfp_caps(&session, &caps_request, &s_reply) == PROBER_STATUS_OK);
     assert(s_reply.body_length == 12U && s_reply.body[0] == 1U && s_reply.body[1] == 16U);
 #ifdef PROBEX_ENABLE_ARM_NATIVE_DEBUG
-    assert(probex_load_le16(s_reply.body + 2U) == 0U && probex_load_le16(s_reply.body + 4U) == 0xfbfbU);
+    assert(probex_load_le16(s_reply.body + 2U) == 0U && probex_load_le16(s_reply.body + 4U) == 0xfffbU);
     assert(probex_load_le16(s_reply.body + 6U) == 0xfef5U && probex_load_le32(s_reply.body + 8U) == 20000U);
     check_core_apv2(&session);
     check_apv2_jtag_point(&session);
     check_apv2_extensions(&session);
 #else
-    assert(probex_load_le16(s_reply.body + 2U) == 0U && probex_load_le16(s_reply.body + 4U) == 0xdbfbU);
+    assert(probex_load_le16(s_reply.body + 2U) == 0U && probex_load_le16(s_reply.body + 4U) == 0xdffbU);
     assert(probex_load_le16(s_reply.body + 6U) == 0xdef5U && probex_load_le32(s_reply.body + 8U) == 20000U);
 #endif
 

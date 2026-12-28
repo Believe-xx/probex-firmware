@@ -755,7 +755,7 @@ WCH 主机按接口能力位启用原生事务和停机采集（位 60–63）�
 |---:|---|---:|---|
 | `0` | SWJ 输出（`kind 1`） | `8` | SWDv2 `TARGETSEL`（`kind 7`） |
 | `1` | SWD 输入采样（`kind 2`） | `9` | DPv3 APv2 寄存器（`kind 8`） |
-| `2` | 原始 JTAG 移位（`kind 3`） | `10` | 显式 JTAG 链（`0x0C`） |
+| `2` | 原始 JTAG 移位（`kind 3`） | `10` | SWD 恢复诊断 v2 / 显式 JTAG 链（`0x0C`） |
 | `3` | 原始 SWD DAP（`kind 4`） | `11` | 扩展 MEM-AP（`kind 9`） |
 | `4` | ADIv5 MEM-AP（`kind 5`） | `12` | SWJ 引脚直接控制（`0x0D`） |
 | `5` | SWD 故障诊断 / 从 Run-Test/Idle 附接 JTAG | `13` | Cortex-M 原生调试（`0x0E`） |
@@ -767,7 +767,7 @@ WCH 主机按接口能力位启用原生事务和停机采集（位 60–63）�
 > `jtag_flags` 位 15（`0x8000`）表示分组读取核寄存器时可以处理写选择器后返回的 WAIT。未公布该位时，JTAG 高于 1 MHz 应逐项读取。位 14 仅说明单包容量。
 
 > 位 14（`0x4000`）允许在对应链路的 `0x09` 请求中一次读取最多 32 个寄存器。未公布该位时，或请求中包含写操作时，最多 16 项。`0x0B` 的 `max_ops` 不变。akaLink Lite、HSLink Pro、HPM5301EVK Lite 和 HPM5300EVK 均启用此能力，在启用原生调试时公布 `swd_flags = 0xFBFB`、`jtag_flags = 0xFEF5`（未启用原生调试时为 `0xDBFB` / `0xDEF5`）。
-> 启用完整 DFP 与原生调试但未启用位 14 的板型公布 `swd_flags = 0xBBFB`、`jtag_flags = 0x3EF5`（未启用原生调试时为 `0x9BFB` / `0x1EF5`）。
+> 启用完整 DFP 与原生调试但未启用位 14 的板型公布 `swd_flags = 0xBFFB`、`jtag_flags = 0x3EF5`（未启用原生调试时为 `0x9FFB` / `0x1EF5`）。
 
 #### `0x0B EXECUTE_DAP_BATCH`
 
@@ -788,9 +788,11 @@ WCH 主机按接口能力位启用原生事务和停机采集（位 60–63）�
 
 - **响应格式（8 B 头 + `completed` × 12 B）**：
   - 响应头：`completed:u16, failed_index:u16 (0xFFFF=全成), failed_ack:u8, diagnostic:u8, reserved:u8[2]`；
-  - 仅 SWD 且 swd_flags 位 5 置位时可请求 flags=0x80，其他情况填零。类型 5、6、8、9 遇到终止批次的总线错误时，diagnostic=1 表示在已完成项之后追加以下 12 个单字节字段，占用失败项空出的空间。其余应答保持 v1 格式，有头时 diagnostic=0。畸形回执不得重放。
+  - SWD 的 swd_flags 位 5 允许请求 flags=0x80（v1），位 5 和位 10 同时置位还允许请求 flags=0xC0（v2）。JTAG 和不支持诊断的固件填零。类型 5、6、8、9 遇到终止批次的总线错误时，diagnostic=1 表示在已完成项之后追加以下 12 个单字节字段，占用失败项空出的空间。其余应答保持 v1 格式，有头时 diagnostic=0。畸形回执不得重放。
   `version, stage, request, ack, wait_retries, primary_status, abort_status, abort_ack, restore_status, cleanup_stage, cleanup_status, cleanup_ack`
-  - 版本为 1。stage 低四位 1–13 依次为 DP、SELECT、CTRL/STAT、AP、IDR、CFG、CSW、TAR、TAR_HIGH、DRW、RDBUFF、粘性错误、ABORT。RDBUFF 的高四位标明前置 AP 寄存器（4–10，未知填零）。request 含 ORUNDETECT，ack 为首次出错时逻辑转换前的采样，零也可能表示采样无效。
+  - v1 和 v2 共用以下阶段。stage 低四位 1–13 依次为 DP、SELECT、CTRL/STAT、AP、IDR、CFG、CSW、TAR、TAR_HIGH、DRW、RDBUFF、粘性错误、ABORT。RDBUFF 的高四位标明前置 AP 寄存器（4–10，未知填零）。request 含 ORUNDETECT，ack 为首次出错时逻辑转换前的采样，零也可能表示采样无效。
+  - v2 保持 12 字节长度。abort_ack 位 2–0 表示首次 DAPABORT 的 ACK，位 5–3 保留为零，位 7–6 为 00 表示未执行第二次 DAPABORT，10 表示第二次失败，11 表示第二次已确认成功。仅在首次成功、恢复 CSW 时再次遇到 AP WAIT 超限才可能出现第二次 DAPABORT。即使第二次成功也不能将 CSW 恢复判为成功。
+  - v2 阶段 14 表示 MEM-AP 流水线在批次退出时清理。若在操作间超时，下一个索引尚未发出。request 和 ack 均填零，重试次数填 255，保留原中断状态，独立记录 CSW 恢复、清理故障和 DAPABORT 结果。不得重放已完成操作。
   - WAIT 重试次数不含首次尝试，255 表示未知。首次 DAPABORT 和 CSW 恢复的状态为 255 表示未尝试，零表示成功。未用的 ACK 和不存在的次生错误填零。清理失败仍保留原始故障，不附带目标数据。
   - SWD MEM-AP 操作（类型 5 或 9）失败时，固件有 ACK 信息就通过 `failed_ack` 返回。旧固件遇到目标 FAULT 也可能填零，不能仅凭零值判断总线故障。以状态码为准，即使 ACK 为 OK，后续数据校验仍可能失败。
   - 类型 5 和 9 在保存 CSW、核验变更后的模式及完成数据传输时检查 CTRL/STAT。SWD 通过 RDBUFF 取回最后的挂起结果，JTAG 已完成 APACC。正常读回但位宽不支持时恢复已修改的 CSW，不发 DRW。链路结果不确定时立即停止，不重放、不盲写恢复值。继续前应重新建立 AP 配置。SWD 类型 9 最多预留 31 次传输，类型 5 预留 16 次并另计故障恢复预算。
