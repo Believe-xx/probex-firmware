@@ -60,6 +60,8 @@ Rather than forcing GDB servers, IDEs, or automation scripts to micromanage doze
 
 ### Arm Cortex-M Primitives
 
+See the [Cortex-M debug capabilities and validation matrix](docs/Cortex-M-validation.md).
+
 | Primitive | What It Does on the Probe |
 |---|---|
 | **Run Control & Halt Snapshots** | Halt, wait-for-halt, and `stop_id`-guarded resume/step (rejecting stale commands if the core already moved), returning `CPUID`, `DHCSR`, `DFSR`, `PC`, and `stop_id` in one reply. |
