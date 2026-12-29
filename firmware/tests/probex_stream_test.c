@@ -77,6 +77,59 @@ int main(void)
     assert(probex_paced_timer_tick(30000000U, 33U, 1U, false, true, 360000000U, 1348U) == 0U);
     assert(probex_paced_timer_tick(30000000U, 20U, 4U, true, true, 360000000U, 852U) == 5U);
 
+    assert(probex_paced_swd_lead(5U * 360U, 612U) == 360U);
+    assert(probex_paced_swd_lead(6U * 360U, 612U) == 432U);
+    assert(probex_paced_swd_lead(10U * 360U, 612U) == 612U);
+
+    /* Both boards use 18 and 12 CPU cycles per clock at their two
+     * compact rates. One idle has already been sent by the reader. */
+    for (unsigned apv2 = 0U; apv2 <= 1U; ++apv2) {
+        assert(probex_paced_swd_tail(18U, 32U, 6U, 360000000U, apv2) == 11U);
+        assert(probex_paced_swd_tail(12U, 32U, 5U, 360000000U, apv2) == 15U);
+    }
+    assert(probex_paced_swd_tail(18U, 32U, 7U, 360000000U, true) == 15U);
+    assert(probex_paced_swd_tail(18U, 10U, 6U, 360000000U, false) == 0U);
+    assert(probex_paced_swd_tail(18U, 11U, 6U, 360000000U, false) == 11U);
+    assert(probex_paced_swd_tail(18U, 32U, 5U, 360000000U, false) == 0U);
+    assert(probex_paced_swd_tail(12U, 32U, 0U, 360000000U, false) == 0U);
+    assert(probex_paced_swd_tail(0U, 32U, 6U, 360000000U, false) == 0U);
+    assert(probex_paced_swd_tail(12U, 32U, 5U, 0U, false) == 0U);
+    /* One cycle beyond an exact interval requires one more clock. */
+    assert(probex_paced_swd_tail(18U, 32U, 8U, 360000001U, false) == 12U);
+    for (unsigned cycles = 4U; cycles <= 72U; ++cycles) {
+        for (unsigned tick = 1U; tick <= 32U; ++tick) {
+            const unsigned tail = probex_paced_swd_tail(cycles, 32U, tick, 360000000U, false);
+            const unsigned budget = tick * 360U * 65U / 100U;
+            /* Independently search for the shortest legal tail. The
+             * 400 ns margin spans 144 cycles at this CPU frequency. */
+            unsigned expected = 0U;
+            for (unsigned n = 7U; n <= 32U; ++n) {
+                if ((n - 3U) * cycles >= 144U && (47U + n) * cycles + 304U <= budget) {
+                    expected = n;
+                    break;
+                }
+            }
+            assert(tail == expected);
+        }
+    }
+
+    /* Single-word APv1 uses a complete packet only when both the slot
+     * and the negotiated frame fit. Test the 65% boundary independently
+     * of any board clock table, including the last short-period tick. */
+    for (unsigned period = 5U; period <= 32U; ++period) {
+        const unsigned budget = 360U * period * 65U / 100U;
+        assert(probex_paced_swd_packet_fits(period, 10000U, 341U, 340U, 360000000U, budget));
+        assert(!probex_paced_swd_packet_fits(period, 10000U, 341U, 340U, 360000000U, budget + 1U));
+    }
+    assert(probex_paced_swd_packet_fits(10U, 10000U, 340U, 340U, 360000000U, 1672U));
+    assert(probex_paced_swd_packet_fits(8U, 12500U, 341U, 340U, 360000000U, 1348U));
+    assert(!probex_paced_swd_packet_fits(10U, 10000U, 341U, 340U, 360000000U, 0U));
+    assert(!probex_paced_swd_packet_fits(10U, 0U, 341U, 340U, 360000000U, 1672U));
+    assert(!probex_paced_swd_packet_fits(33U, 10000U, 341U, 340U, 360000000U, 1672U));
+    assert(!probex_paced_swd_packet_fits(10U, 10000U, 339U, 340U, 360000000U, 1672U));
+    assert(probex_paced_swd_packet_fits(10U, 224U, 16U, 340U, 360000000U, 1672U));
+    assert(!probex_paced_swd_packet_fits(10U, 225U, 16U, 340U, 360000000U, 1672U));
+
     /* 25 k groups/s for four words. The maximum is still wire-clock dependent. */
     for (unsigned words = 1U; words <= 4U; ++words) {
         assert(probex_paced_window_tick(20000000U, 10U * words, words) == 10U);

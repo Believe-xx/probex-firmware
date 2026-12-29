@@ -206,6 +206,19 @@ elseif(PROBEX_BOARD STREQUAL "hslink_pro")
         *scan_hal.c.obj(.fast.*)
         *scan.c.obj(.fast.*)
         *cjtag.c.obj(.fast.*)
+        /* The timer loads both the rate and the TX entry on each SWD
+         * read, including the idle tail. Keep the table off XIP as on Lite. */
+        *scan.c.obj(.rodata.s_fixed_clocks)
+        /* These callbacks and the vendor IN handoff run between timer
+         * releases. A foreground XIP miss can delay interrupt entry even
+         * though the SWD kernel itself is in ILM. Keep setup/abort in XIP. */
+        *arm_paced.c.obj(.rodata.s_stream_ops .text.stream_active .text.stream_profile
+                         .text.stream_hold .text.stream_ready .text.stream_take)
+        *(.text.probex_stream_has_ready_frame .text.probex_stream_take_ready_frame .text.probex_stream_tunnel)
+        *(.text.usb_deadline_after_ms .text.usb_dcd_edpt_xfer .text.usbd_get_ep_mps)
+        *(.text.finish_deferred_mode .text.usbd_event_ep_*_complete_handler)
+        *(.text.probex_pal_watchdog_kick .text.ewdg_refresh .text.probex_usb_take_reboot_request)
+        *(.text.probex_hpm_sampling_irq_active .text.probex_board_cdc_tx_ready .text.uart_unlock)
         /* Shared RVSWD and the scheduled SWD reader follow this group. */
     ]=])
 endif()
@@ -522,6 +535,7 @@ if(PROBEX_BOARD STREQUAL "hslink_pro" OR PROBEX_BOARD STREQUAL "akalink_lite")
         PROBEX_ENABLE_ARM_STRICT_DUMP=1
         PROBEX_ARM_FAST_IR=1
         PROBEX_SWD_WINDOW_30=1
+        PROBEX_SWD_SAMPLE_REQUIRES_ORUNDETECT_OFF=1
         PROBEX_ENABLE_ARM_PACED_RTT=1
         PROBEX_LIMIT_DEBUG_ILM=1
     )

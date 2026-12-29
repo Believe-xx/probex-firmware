@@ -1921,23 +1921,36 @@ static unsigned wait_prefix(mem_step_t *wire, const mem_step_t *steps, unsigned 
 static void check_borrowed_csw(void)
 {
     /* A non-default original mode must survive a banked sample. */
+#if defined(PROBEX_SWD_SAMPLE_REQUIRES_ORUNDETECT_OFF) && defined(PROBEX_ENABLE_ARM_STRICT_DUMP)
+    /* With ORUNDETECT set we must select DP bank zero, check CTRL/STAT
+     * and release the link without issuing a single AP transfer. */
+    const mem_step_t overrun[] = {{8U, 0x02000000U}, {6U, 1U}};
+    reset_wire();
+    set_mem_steps(overrun, 2U);
+    assert(arm_dap_sample_begin(1000000U, 2U, 0x20000004U) == PROBER_STATUS_UNAVAILABLE);
+    assert(!s_bus_open && s_mem_step == 2U && s_idle_tails == 1U);
+#endif
     const mem_step_t banked[] = {
+#if defined(PROBEX_SWD_SAMPLE_REQUIRES_ORUNDETECT_OFF) && defined(PROBEX_ENABLE_ARM_STRICT_DUMP)
+        {8U, 0x02000000U}, {6U, 0U},
+#endif
         {8U, 0x02000000U}, {3U, 0U}, {14U, 0xc2000041U}, {1U, 0xc2000042U},
         {5U, 0x20000000U}, {14U, 0U}, {6U, 0U}, {8U, 0x02000010U},
         {8U, 0x02000000U}, {1U, 0xc2000041U}, {14U, 0U}, {6U, 0U},
     };
-    for (unsigned failure = 0U; failure <= 12U; ++failure) {
+    enum { banked_count = sizeof(banked) / sizeof(banked[0]) };
+    for (unsigned failure = 0U; failure <= banked_count; ++failure) {
         reset_wire();
-        mem_step_t wire[13];
-        const unsigned expected = wait_prefix(wire, banked, 12U, failure);
+        mem_step_t wire[banked_count + 1U];
+        const unsigned expected = wait_prefix(wire, banked, banked_count, failure);
         probex_status_t status = arm_dap_sample_banked_begin(1000000U, 2U, 0x20000004U);
         if (status == PROBER_STATUS_OK) {
             assert(!arm_dap_read_batch_matches(1000000U, 2U));
             status = arm_dap_sample_end(2U, false);
         }
-        assert(status == (failure == 12U ? PROBER_STATUS_OK : PROBER_STATUS_IO_FAULT));
+        assert(status == (failure == banked_count ? PROBER_STATUS_OK : PROBER_STATUS_IO_FAULT));
         assert(!s_bus_open && s_mem_step == expected);
-        assert(s_idle_tails == (failure == 12U ? 1U : 0U));
+        assert(s_idle_tails == (failure == banked_count ? 1U : 0U));
         assert(arm_dap_sample_end(2U, false) == PROBER_STATUS_INVALID_STATE);
     }
 

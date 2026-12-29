@@ -574,26 +574,88 @@ static bool swd_fixed_slice(unsigned *remaining, uintptr_t buffer, bool write, u
 }
 
 #if defined(PROBEX_ENABLE_ARM_STRICT_DUMP) && PROBEX_ENABLE_ARM
-extern bool hslink_swd_timed_read_20(uint32_t *word, unsigned transitions);
+#include "probex_paced_engine.h"
+
+_Static_assert(PROBEX_TIMED_SWD_OK == SWD_ACK_OK && PROBEX_TIMED_SWD_WAIT == SWD_ACK_WAIT &&
+               PROBEX_TIMED_SWD_FAULT == SWD_ACK_FAULT &&
+               PROBEX_TIMED_SWD_PARITY == (int)HSLINK_SWD_BAD_PARITY, "SWD assembly result ABI");
+
+extern unsigned hslink_swd_timed_read_20(uint32_t *word, unsigned transitions);
+
+/* Derive the period from the same slot definitions as scan_d25.S.
+ * Keep this lookup out of the fixed-clock table and the timer ISR. */
+unsigned probex_hpm_swd_compact_tail(uint32_t hz, unsigned tick_us, bool apv2)
+{
+    switch (hz) {
+#define SWD_TAIL_CASE(mhz, low, high) \
+    case (mhz) * 1000000U: \
+        return probex_paced_swd_tail((low) + (high), HSLINK_SCAN_SLOTS(mhz), tick_us, \
+                                     PROBER_BOARD_CPU_CLOCK_HZ, apv2);
+    HSLINK_SWD_FIXED_CLOCKS(SWD_TAIL_CASE)
+#undef SWD_TAIL_CASE
+    default:
+        return 0U;
+    }
+}
+
+uint32_t probex_hpm_swd_post_cycles(uint32_t hz)
+{
+    const scan_clock_t *clock = fixed_clock(hz);
+    if (!clock || !clock->tx || !clock->rx)
+        return 0U;
+    const unsigned clocks = PROBEX_PACED_SWD_READ_CLOCKS + PROBEX_PACED_SWD_IDLE_MIN;
+    const uint32_t wire = ((uint64_t)clocks * PROBER_BOARD_CPU_CLOCK_HZ + hz - 1U) / hz;
+    return wire + 700U;
+}
 
 PROBER_DEBUG_RAMFUNC
-bool probex_hpm_swd_timed_word(unsigned lane, uint32_t *word)
+probex_timed_swd_result_t probex_hpm_swd_timed_post(uint32_t *word)
 {
-    /* The foreground maintains the electrical interlock. No retries or
-     * transport setup run from the top-priority timer. */
-    if (!s_swd_driving || !scan_active()) {
-        return false;
-    }
+    /* A scheduled pause is a clock stop. The normal wire helper already
+     * completes non-OK responses, including their turnaround. */
+    uint8_t ack;
+    if (!s_swd_clock || !swd_wire_packet(s_swd_half, 0x0fU, word, &ack, PROBEX_PACED_SWD_IDLE_MIN, false))
+        return s_swd_clock && ack == SWD_ACK_OK && scan_active() ?
+            PROBEX_TIMED_SWD_PARITY : PROBEX_TIMED_SWD_UNAVAILABLE;
+    return (probex_timed_swd_result_t)ack;
+}
+
+PROBER_DEBUG_RAMFUNC
+probex_timed_swd_result_t probex_hpm_swd_timed_word(unsigned lane, uint32_t *word, unsigned tail)
+{
+    if (!s_swd_driving || !scan_active() || !s_swd_clock)
+        return PROBEX_TIMED_SWD_UNAVAILABLE;
+
     /* Byte-packed transitions for AP reads at addresses 0, 4, 8 and 12. */
     const unsigned transitions = (0xa0d8f088U >> (lane * 8U)) & 0xffU;
+    unsigned result;
     if (s_swd_clock->hz == 20000000U) {
-        s_swd_driving = hslink_swd_timed_read_20(word, transitions);
-        return s_swd_driving;
+        result = hslink_swd_timed_read_20(word, transitions);
+    } else {
+        unsigned remaining = 1U;
+        result = hslink_swd_read_words_30(&remaining, (uintptr_t)word, transitions);
     }
-    unsigned remaining = 1U;
-    const unsigned ack = hslink_swd_read_words_30(&remaining, (uintptr_t)word, transitions);
-    s_swd_driving = ack == SWD_ACK_OK;
-    return s_swd_driving;
+    s_swd_driving = result == SWD_ACK_OK;
+    if (s_swd_driving) {
+        /* Both kernels just drove one low idle. Keep the latch low and
+         * use this rate's TX slots. Never pad an ordinary DRW burst. */
+        (void)s_swd_clock->tx(0U, tail);
+    }
+    return (probex_timed_swd_result_t)result;
+}
+
+bool probex_hpm_swd_finish_timed_read(unsigned lane, probex_timed_swd_result_t result)
+{
+    /* IHI 0031G B4.2.3 p.113 / IHI 0074D B4.2.3 p.121. WAIT and FAULT
+     * leave the turnaround outstanding. On parity error both readers
+     * already consumed it. An invalid ACK needs full protocol recovery. */
+    if (!scan_active() || result == PROBEX_TIMED_SWD_UNAVAILABLE || result == PROBEX_TIMED_SWD_OK)
+        return false;
+    if (result == PROBEX_TIMED_SWD_PARITY)
+        return swd_wire_phase(s_swd_half, PROBEX_PACED_SWD_IDLE_MIN, true, 0U, NULL, NULL);
+    uint32_t discarded;
+    return swd_wire_finish(s_swd_half, (uint8_t)(3U | (lane << 2U)), &discarded,
+                           (uint8_t)result, PROBEX_PACED_SWD_IDLE_MIN);
 }
 
 #ifdef PROBEX_ENABLE_ARM_PACED_RTT
