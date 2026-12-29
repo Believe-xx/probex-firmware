@@ -408,8 +408,11 @@ static PROBER_DEBUG_RAMFUNC void capture_timer_word(void)
             probex_hpm_swd_timed_post(&value) :
             probex_hpm_swd_timed_word(lane, &value, s_capture.timer_idle_tail);
         if (result != PROBEX_TIMED_SWD_OK) {
-            /* No AP read was accepted on WAIT. Keep the pending pointer,
-             * lane, timestamp and issued count intact for the foreground. */
+            /* PARITY follows ACK OK. Count the accepted request if it
+             * completed a group, but never publish the corrupt value.
+             * WAIT leaves the preceding read pending for RDBUFF. */
+            if (result == PROBEX_TIMED_SWD_PARITY && offset + 1U == words)
+                ++s_capture.issued;
             s_capture.timer_swd_result = result;
             status = result == PROBEX_TIMED_SWD_WAIT ? PROBER_STATUS_BUSY : PROBER_STATUS_IO_FAULT;
             goto stop;
@@ -549,15 +552,17 @@ static void finish_capture(probex_status_t status)
             probex_status_t cleanup = PROBER_STATUS_OK;
             if (s_capture.pending != NULL)
                 cleanup = arm_dap_sample_flush(s_capture.pending);
-            if (cleanup == PROBER_STATUS_OK)
+            if (cleanup == PROBER_STATUS_OK) {
+#ifdef PROBEX_HSLINK_WCH
+                /* A restore failure cannot invalidate a confirmed read. */
+                if (drain_wait)
+                    s_capture.ready = s_capture.issued;
+#endif
                 cleanup = end_posted_capture();
+            }
 #ifdef PROBEX_HSLINK_WCH
             if (drain_wait) {
                 s_capture.timer_cleanup = cleanup;
-                /* issued counts complete groups, even if the interrupt
-                 * stopped part way through the next banked group. */
-                if (cleanup == PROBER_STATUS_OK)
-                    s_capture.ready = s_capture.issued;
             } else
 #endif
             if (cleanup != PROBER_STATUS_OK)
@@ -776,6 +781,12 @@ static PROBER_DEBUG_RAMFUNC uint32_t arm_paced_runway_cycles(void)
     if (!s_capture.running) {
         return UINT32_MAX;
     }
+#ifdef PROBEX_HSLINK_WCH
+    /* The word ISR preempts foreground work and never updates handled.
+     * Admit the 15 us board/VTref poll, keeping the 40 us LED task out. */
+    if (s_capture.timer_word)
+        return foreground_runway;
+#endif
     if (s_capture.handled == 0U) {
         return 0U;
     }

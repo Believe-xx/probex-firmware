@@ -209,6 +209,12 @@ probex_status_t arm_dap_rtt_memory(uint32_t hz, uint8_t ap, uint32_t address, un
  * @return ProbeX status for the partial-word write.
  */
 probex_status_t arm_dap_rtt_write_edge(uint32_t address, const uint8_t *data, unsigned bytes);
+/** Select BD0..BD2. A NULL window uses the open APv1 batch, otherwise preserve APv2 SELECT1. */
+probex_status_t arm_dap_core_begin(arm_dap_apv2_window_t *window, uint32_t hz, uint32_t base, uint32_t address);
+probex_status_t arm_dap_core_end(arm_dap_apv2_window_t *window, uint32_t base);
+/** Read BD2 alone (dhcsr == NULL), or post BD0 then BD2 for a register transfer. */
+probex_status_t arm_dap_core_read(arm_dap_apv2_window_t *window, const uint8_t *selector,
+                                  uint32_t *dhcsr, uint32_t *data);
 /** Select banked data registers in an already open SWD read batch.
  * @param[in] hz Active wire clock in Hz.
  * @param[in] ap Active AP selector.

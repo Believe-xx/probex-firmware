@@ -7,6 +7,17 @@ static bool bound, bad_tag, cancel;
 static uint32_t data0, first_poll;
 static unsigned commands, retries, clears, aborted, drains;
 static uint32_t pending;
+static uint32_t clock_hz = 1000000U;
+
+debug_transport_status_t debug_transport_get_status(void)
+{
+    return (debug_transport_status_t){.configured = true, .type = DEBUG_TRANSPORT_JTAG_GPIO,
+                                      .clock_hz = clock_hz, .generation = 7U};
+}
+
+/* The template PAL has no running cycle counter. */
+uint32_t probex_pal_cycles_hz(void) { return 0U; }
+bool probex_usb_protocol_reset_pending(void) { return false; }
 
 bool riscv_dtm_packed_scope_active(void)
 {
@@ -129,5 +140,15 @@ int main(void)
     batch.generation++;
     assert(rd_capture_registers(&batch, regs, out, 3U) == PROBER_STATUS_INVALID_STATE);
     assert(commands == 7U);
+    batch.generation = 7U;
+    cancel = false;
+    first_poll = 0U;
+    const uint32_t clocks[] = {100000U, 500000U, 1000000U, 4000000U, 15000000U, 30000000U, 50000000U};
+    for (unsigned i = 0U; i < sizeof(clocks) / sizeof(clocks[0]); ++i) {
+        clock_hz = clocks[i];
+        assert(rd_capture_registers(&batch, regs, out, 3U) == PROBER_STATUS_OK);
+        assert(commands == 7U + 3U * (i + 1U) && drains == i + 2U);
+        assert(out[0] == regs[0] && out[1] == regs[1] && out[2] == regs[2]);
+    }
     return 0;
 }

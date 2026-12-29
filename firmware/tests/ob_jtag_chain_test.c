@@ -154,6 +154,7 @@ int main(void)
             assert(reply.body[0] == 1 && reply.body[1] >= 32 && reply.body[2] == 1);
             assert(probex_load_le32(reply.body + 11) == IDCODE && probex_load_le32(reply.body + 15) == DTMCS);
             assert(!(probex_load_le32(reply.body + 25) & TUNNEL_RISCV_CAP1_GD32VF103_CHAIN));
+            assert(probex_load_le32(reply.body + 25) & TUNNEL_RISCV_CAP1_GPCR_SOFT_RESET);
             assert(active_hz == rates[i] && dtm_fixed_dmi_scanner_eligible());
             assert(dtm_scan_dmi(1, 0x3c, 0, NULL, NULL, dtm_dmi_additional_idle_cycles()) == PROBER_STATUS_OK);
             assert(riscv_dtm_verify_target_presence(NULL) == PROBER_STATUS_OK);

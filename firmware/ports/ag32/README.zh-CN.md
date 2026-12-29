@@ -275,11 +275,14 @@ cmake --build firmware/build/ag32-clang
 
 ## 8. 测试与验证手册
 
-1. **宿主机 C11 单元测试（Linux & Windows，`-Wall -Wextra -Werror`）**：
+1. **宿主机 C11 单元测试（Linux & Windows，`-Wall -Wextra -Werror`，含 cJTAG 路径）**：
    ```bash
-   cc -std=c11 -Wall -Wextra -Werror -DPROBEX_AG32_HOST_TEST=1 \
-     -Ifirmware/boards/ag32_fpga -Ifirmware/src \
+   cc -std=c11 -Wall -Wextra -Werror -DPROBEX_AG32_HOST_TEST=1 -DPROBEX_ENABLE_CJTAG=1 \
+     -Ifirmware/boards/ag32_fpga -Ifirmware/boards -Ifirmware/ports/ag32 \
+     -Ifirmware/src -Ifirmware/src/core -Ifirmware/src/jtag -Ifirmware/src/pal \
+     -Ifirmware/src/protocol -Ifirmware/src/target -Ifirmware/src/usb \
      firmware/tests/ag32_fpga_stream_test.c firmware/boards/ag32_fpga/ag32_dbg_fpga.c \
+     firmware/boards/ag32_fpga/ag32_cjtag.c \
      -o /tmp/ag32_fpga_stream_test && /tmp/ag32_fpga_stream_test
    ```
 2. **上游可移植性门禁（Linux / WSL）**：

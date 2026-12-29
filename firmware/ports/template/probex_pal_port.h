@@ -12,7 +12,8 @@
  * (for example ARM Cortex-M via CMSIS/DWT/PRIMASK, RP2350, ESP32-S3, etc.).
  *
  * Copy firmware/ports/template/ to firmware/ports/<mcu>/ and fill in the
- * inline critical-section, cycle-counter, and microsecond-delay primitives.
+ * inline critical-section and cycle-counter primitives below (implement
+ * probex_pal_delay_us() and lifecycle hooks in <mcu>_pal.c per probex_pal.h).
  */
 
 #ifndef PROBER_DEBUG_RAMFUNC

@@ -5,7 +5,8 @@
 ProbeX 的 [USB 协议](docs/ProbeX-Protocol.zh-CN.md)定义主机和调试探针之间的通信方式。可移植的 C11 内核负责会话、命令分派和目标访问。移植到其他 MCU 时，从[移植模板](ports/template/README.md)开始，实现平台接口、USB 驱动和板级引脚控制。
 
 使用 Raspberry Pi Pico 2？直接看 [刷写和接线步骤](ports/rp2350/README.md)。  
-使用 Raspberry Pi Pico 1（RP2040）？直接看 [Pico 1 移植指南](ports/rp2040/README.zh-CN.md)（[English](ports/rp2040/README.md)）。
+使用 Raspberry Pi Pico 1（RP2040）？直接看 [Pico 1 移植指南](ports/rp2040/README.zh-CN.md)（[English](ports/rp2040/README.md)）。<br>
+使用 NXP MCU-Link Base PA6（LPC55S69）？直接看 [PA6 双核指南](ports/lpc55s69/README.md) 与 [UF2 自动升级说明](ports/lpc55s69/uf2/README.md)。
 
 使用 AGM AG32（`AG32VF303` / `AG32VF407` / `AG32VH407` L100, TCX 48-pin / 32-pin 官方板）？直接看 [**AG32 零基础黑箱上手手册（免 SDK 改脚 + CMSIS-DAP 烧录）**](ports/ag32/QUICKSTART.zh-CN.md)（[English](ports/ag32/QUICKSTART.md)），完整架构与编译见 [AG32 移植指南](ports/ag32/README.zh-CN.md)。
 
@@ -48,7 +49,7 @@ ProbeX 的 [USB 协议](docs/ProbeX-Protocol.zh-CN.md)定义主机和调试探�
 |---|---|---|
 | **多架构研发工位** | **HSLink Pro**（1.7–5.0 V 自动电平）或 **HPM5301EVK Lite**（3.3 V） | 一台调试器同时调试 Arm Cortex-M、HPM/GD32 RISC-V 和 WCH CH32，同一根 USB 线顺带看串口日志。 |
 | **不停机实时观测与波形抓取** | Arm SWD/JTAG 或 RISC-V JTAG/cJTAG | 目标核全速运行时，以 `1.5–2.0 MB/s` 跑 **SEGGER RTT**，或以最高 `381 kS/s` 周期抓取最多 16 路内存变量。 |
-| **FPGA 烧录与外部 Flash 编程** | **HPM5301EVK Lite** / **HPM5300EVK**（Raw JTAG + SPI `0x11`） | 用 `openFPGALoader -c probex` 高速下比特流（`3.48 MB/s`），或经由分阶段 DMA SPI + `CDONE`/复位脚直烧 NOR Flash 与被动配置 FPGA。 |
+| **FPGA 烧录与外部 Flash 编程** | **HPM5301EVK Lite** / **HPM5300EVK**（Raw JTAG + SPI `0x11`） | 用 `openFPGALoader -c probex-probe` 高速下比特流（`3.48 MB/s`），或经由分阶段 DMA SPI + `CDONE`/复位脚直烧 NOR Flash 与被动配置 FPGA。 |
 | **产测工装与硬件夹具** | EVK 板卡（SPI `0x11` + GPIO `0x12`） | 在同一条 USB 会话里控制复位/D-C/配置脚、捕获边沿，或提交 GPIO + SPI 有序组合序列。 |
 | **开发板板载调试器** | **ProbeX OB**（`HPM5100EVKRevB`） | 开箱即用的板载 RISC-V JTAG / cJTAG 调试器，带 UART2 串口与拖拽式 UF2 升级。 |
 
@@ -97,9 +98,9 @@ USB 计时诊断默认关闭。构建时用 `-DPROBEX_USB_STOP_TRACE=ON` 开启�
 | **akaLink Lite** | Arm SWD/JTAG、RISC-V 四线 JTAG 与 cJTAG（OScan1）、Raw JTAG/cJTAG、WCH SDI 与 RVSWD | 20-pin `J103` 目标接口经 SN74LVC1T45 电平转换：A 侧固定 3.3 V，B 侧跟随目标 `VTref`；`PB10` ADC 采样 `VTref`（5.1k/5.1k 分压，`1.7–5.0 V`）并检测掉压；`PA26`/Q104 控制 `nSRST`；状态灯 `PB11`/`PB12`；UART2 CDC（`PA08`/`PA09`）与 TDI/TDO 共用。无可编程目标供电。 | .uf2 (TinyUF2) / `flash_xip` |
 | **akaLink Pro A.0** | 与 Lite 共用扫描引擎，增加 J103.3 nTRST | PB10 测量跟随电源 VEE。保留 UART2，新增 J103.17 UART3 RX。应用开启 J103.19 的 5 V | 同一份 TinyUF2 和应用 |
 | [**Raspberry Pi Pico 2 (RP2350)**](ports/rp2350/README.md) | Arm SWD / JTAG、RISC-V JTAG / cJTAG、WCH SDI / RVSWD | 固定 3.3 V，nRESET、UART0，USB 全速 | BOOTSEL，独立 UF2 |
-| [**MCU-Link Base PA6 (LPC55S69 双核)**](ports/lpc55s69/README.md) | Arm SWD / JTAG、RISC-V JTAG / cJTAG（OScan1）、Raw JTAG | VTref 电平转换，nRESET、UART、USB 高速 | J3 ISP，BIN / HEX / UF2（OScan1 仅离线验证） |
+| [**MCU-Link Base PA6 (LPC55S69 双核)**](ports/lpc55s69/README.md) | Arm SWD / JTAG、Arm SWO、RISC-V JTAG / cJTAG（OScan1）、Raw JTAG | VTref 电平转换，nRESET、UART、USB 高速 | J3 ISP，BIN / HEX / [UF2](ports/lpc55s69/uf2/README.md)（OScan1 仅离线验证） |
 | [**Raspberry Pi Pico 1 (RP2040)**](ports/rp2040/README.zh-CN.md) | Arm SWD / JTAG、RISC-V JTAG / cJTAG、WCH SDI（10 MHz）/ RVSWD（25 MHz） | 固定 3.3 V，nRESET、UART0，USB 全速 | BOOTSEL，独立 UF2 |
-| [**AGM AG32（`AG32VF303` / `VF407` / `VH407` L100, TCX 48/32-pin）**](ports/ag32/QUICKSTART.zh-CN.md) | Arm SWD / JTAG、RISC-V JTAG、WCH SDI / RVSWD | 固定 3.3 V，nRESET、UART0，USB 全速，旧版 8 脚 / **16 脚排针交叉开关 + 免 SDK 改脚与 DAP 烧录** + 0-LUT 降级 | 单文件 `.bin`（`L48`/`Q32`/`L100`，内嵌 FPGA 比特流） |
+| [**AGM AG32（`AG32VF303` / `VF407` / `VH407` L100, TCX 48/32-pin）**](ports/ag32/QUICKSTART.zh-CN.md) | Arm SWD / JTAG、RISC-V JTAG / cJTAG（OScan1，4 MHz）、WCH SDI / RVSWD | 固定 3.3 V，nRESET、UART0，USB 全速，旧版 8 脚 / **16 脚排针交叉开关 + 免 SDK 改脚与 DAP 烧录** + 0-LUT 降级 | 单文件 `.bin`（`L48`/`Q32`/`L100`，内嵌 FPGA 比特流） |
 
 **Pico 2 是 ProbeX 首款 USB 全速探针。** 在 STM32F103ZET6 上用 30 MHz 时钟连续读写 SRAM，每次传 4 KiB，同时保留两个请求。计入 USB 往返后，SWD 读写分别达到 **1.069 和 0.881 MB/s**，JTAG 为 **1.069 和 0.880 MB/s**。
 
@@ -121,7 +122,7 @@ v1.3.1 的 `ADC_TVCC`（`PB09`）采样的是 `P_EN`（`PY00`）开关之后的 
 
 **ProbeX Lite（akaLink Lite）** 与 HSLink Pro 共用 FGPIO 扫描引擎。四线 JTAG 支持 100、500 kHz 以及 1、2、3、4、5、8、10、12、15、18、20、30 MHz；Arm SWD 支持 100、500 kHz 以及 1、2、3、4、8、10、12、15、18、20、30 MHz。Arm SWD、Arm JTAG、RISC-V JTAG 和 cJTAG OScan1 的频率范围为 100 kHz 至 30 MHz，WCH SDI 参考时钟为 100 kHz 至 9 MHz，短帧 RVSWD 为 100 kHz 至 20 MHz。另支持 Raw JTAG 和 cJTAG。SWIO 接 J103.7，SWCLK 接 J103.9。akaLink Lite 默认构建 TinyUF2 应用。
 
-**Arm SWO 仅支持 akaLink Lite（profile 6）**。沿用 J103.13 的 TDO 线（PA09，UART2 RX DMA）。目标端配置为 NRZ，使用 SWD 并保持 CDC DTR 为低。启动前通过 Arm `0x03/0x11` 查询 CAPS。START 后持续发送 READ，空闲时也要轮询，采集没有时长上限。STOP 冻结未读尾包并保留 UART，读完后发送 RELEASE 恢复 CDC 并允许 JTAG。会话复位或新的 HELLO 会丢弃本次采集。共用镜像的 Pro 返回 SWO 不可用。
+**HPM 板型中 Arm SWO 仅支持 akaLink Lite（profile 6；此外 [MCU-Link Base PA6](ports/lpc55s69/SWO.zh-CN.md) 亦支持 SWO）**。沿用 J103.13 的 TDO 线（PA09，UART2 RX DMA）。目标端配置为 NRZ，使用 SWD 并保持 CDC DTR 为低。启动前通过 Arm `0x03/0x11` 查询 CAPS。START 后持续发送 READ，空闲时也要轮询，采集没有时长上限。STOP 冻结未读尾包并保留 UART，读完后发送 RELEASE 恢复 CDC 并允许 JTAG。会话复位或新的 HELLO 会丢弃本次采集。共用镜像的 Pro 返回 SWO 不可用。
 
 ```sh
 cmake -S . -B build/akalink-lite-uf2 -G Ninja -DCMAKE_BUILD_TYPE=Release -DTOOLCHAIN=nds-gcc \
@@ -212,9 +213,12 @@ python3 scripts/build_release.py hslink_pro probex_ob -j 4 -o dist/probes.zip
    - **VID / PID**：`0x34B7` / `0x8003`（Windows 下 WinUSB 免驱）。
    - **USB 接口**：`ProbeX WinUSB Tunnel`（调试与外设通道）+ `ProbeX Target UART`（CDC ACM 虚拟串口）。
 5. **接入常用工具链**：
-   - **OpenOCD**：使用 `hpm_probex`（RISC-V / WCH）或 `hpm_probex_dap`（Arm SWD / JTAG）。
-   - **probe-rs**：使用 `hpmprobe`（支持 `jtag`、`cjtag`、`armswd`、`armjtag`、`wchsdi`、`wchrvswd`）。
-   - **openFPGALoader**：使用 `openFPGALoader -c probex`。
+   - **[ProbeX for Keil MDK](https://github.com/probex-embedded/probex-keil-plugin)**：Windows Keil µVision 5 原生 Arm Cortex-M AGDI 调试插件（支持 USB 与局域网 TCP/IP、CMSIS DFP / `.flm`、无扰 Attach、Live Watch、Logic Analyzer 波形、Event Recorder / RTX、SWO 与 RP2350 ETM 指令历史）。
+   - **[ProbeX Debug for VS Code](https://github.com/probex-embedded/probex-debug-vsc-plugin)** 与 **[ProbeX Insight](https://github.com/probex-embedded/probex-insight)**：Cortex-M、RISC-V 与 WCH 图形化源码调试工作台（桌面端 + 免安装 WebUSB/WASM 网页版），内置实时波形、RTT/SWO 与 RTOS 时间线。
+   - **[ProbeX Host Tools](https://github.com/probex-embedded/probex-host-tools)**：`probex-desktop`、`probex-cli`、`probex-gdbserver`（标准 GDB RSP）、`probex-mcp` + `probexd` 及独立 SPI NOR / FPGA 烧录器。
+   - **[OpenOCD](https://github.com/probex-embedded/openocd)**（`probex-probe` 分支）：使用 `probex-probe`（`interface/probex-probe.cfg`，支持 RISC-V JTAG/cJTAG 与 WCH SDI/RVSWD）或 `probex-probe-dap`（Arm SWD / JTAG）。
+   - **[probe-rs](https://github.com/probex-embedded/probe-rs)**（`probex-probe` 分支）：使用 `probex-probe`（支持 `jtag`、`cjtag`、`armswd`、`armjtag`、`wchsdi`、`wchrvswd`、`wchrvswd-from-sdi`）。
+   - **[openFPGALoader](https://github.com/probex-embedded/openFPGALoader)**（`probex-probe` 分支）：使用 `openFPGALoader -c probex-probe`（兼容旧别名 `-c probex`）。
    - **自研上位机 / 产测自动化**：直接对接公开的 [ProbeX USB 通信协议](docs/ProbeX-Protocol.zh-CN.md)。
 
 HPM 板卡的 CDC 串口默认使用 115200 8N1，只有 akaLink Lite 要求 DTR 为高才能收发。固件每毫秒检查
@@ -228,5 +232,7 @@ HPM 板卡的 CDC 串口默认使用 115200 8N1，只有 akaLink Lite 要求 DTR
 | 文档 | 内容范围 |
 |---|---|
 | **[ProbeX USB 通信协议规格书](docs/ProbeX-Protocol.zh-CN.md)**（[English](docs/ProbeX-Protocol.md)） | 冻结的线协议帧格式、会话状态机、Control / RISC-V / Arm / Raw / WCH / SPI 命令参考、完整报文示例与物理层时序。 |
+| **[Cortex-M 调试能力与验证矩阵](docs/Cortex-M-validation.zh-CN.md)**（[English](docs/Cortex-M-validation.md)） | Cortex-M 核心寄存器批处理、APv1/APv2 路由、FPB/DWT 事务与实板验证边界。 |
 | **[GPIO/PIN 隧道 `0x12` 规格书](docs/ProbeX-GPIO-Protocol.md)** | 引脚租约、定时动作、边沿采集以及 GPIO + SPI 有序联用。 |
 | **[ADC / DAC / PWM（`0x13–0x15`）](docs/ProbeX-Analog-PWM-Protocol.md) 与 [CAN（`0x16`）](docs/ProbeX-CAN-Protocol.md)** | 扩展外设隧道协议草案。 |
+| **[固件内部接口索引](docs/Firmware-API.md)** | PAL、Board HAL、传输层、目标层、USB 与 UF2 引导程序的 Doxygen 模块分组说明。 |

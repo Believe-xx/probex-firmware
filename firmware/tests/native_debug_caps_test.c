@@ -26,7 +26,7 @@ int main(void)
         const uint8_t rv = links & 0x33U;
         const uint8_t actions = rv ? 0xffU : 0U;
         const uint8_t expected[] = {0x2a, 0, 1, arm, rv, 0, arm ? 0xfe : 0, arm ? 0xdf : 0,
-                                    arm ? 1 : 0, 0, actions, actions, 0, 0};
+                                    arm ? 3 : 0, 0, actions, actions, 0, 0};
         assert(handle_native_debug_caps(&session, &reply) == PROBER_STATUS_OK);
         assert(reply.body_length == 12U);
         assert(memcmp(&reply, expected, sizeof(expected)) == 0);

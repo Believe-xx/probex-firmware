@@ -346,7 +346,7 @@ static bool swd_start(uint32_t hz, bool drive_data)
         return false;
     const scan_clock_t *clock = fixed_clock(hz);
     const uint32_t half = probex_board_jtag_half_period_cycles(hz);
-    /* 8 MHz has a batch reader even though its ordinary phases are timed. */
+    /* At 8 MHz both word kernels use the overlay, while scalar phases are timed. */
     if (hz >= 8000000U && !scan_overlay_select_rate(SCAN_OVERLAY_SWD, half))
         return false;
 #ifdef PROBEX_CDC_SHARED_TDI_TDO
@@ -430,34 +430,31 @@ enum {
     HSLINK_SWD_TRANSPORT_ERROR = 256U,
 };
 
-extern unsigned hslink_swd_write_words_30(unsigned *remaining, uintptr_t buffer, unsigned transitions);
-#define DECLARE_FIXED_WRITE_WORDS(mhz) \
-    extern unsigned hslink_swd_write_words_##mhz(unsigned *remaining, uintptr_t buffer, unsigned transitions)
-#ifdef PROBEX_AKALINK_LITE
-DECLARE_FIXED_WRITE_WORDS(8);
-#endif
-DECLARE_FIXED_WRITE_WORDS(10);
-DECLARE_FIXED_WRITE_WORDS(12);
-DECLARE_FIXED_WRITE_WORDS(15);
-DECLARE_FIXED_WRITE_WORDS(18);
-DECLARE_FIXED_WRITE_WORDS(20);
-#undef DECLARE_FIXED_WRITE_WORDS
+typedef unsigned (*swd_word_kernel_t)(unsigned *, uintptr_t, unsigned);
+#define DECLARE_WORD_KERNELS(mhz, low, high) \
+    extern unsigned hslink_swd_read_words_##mhz(unsigned *, uintptr_t, unsigned); \
+    extern unsigned hslink_swd_write_words_##mhz(unsigned *, uintptr_t, unsigned);
+HSLINK_SWD_BITMAP_CLOCKS(DECLARE_WORD_KERNELS)
+#undef DECLARE_WORD_KERNELS
+
+/* The active overlay supplies the same header-driven kernels for DP/AP
+ * commands and DRW bursts. Missing directions use the scheduled wire. */
+static swd_word_kernel_t swd_word_kernel(bool write)
+{
+    switch (s_swd_hz) {
+#define WORD_KERNEL(mhz, low, high) \
+    case (mhz) * 1000000U: return write ? hslink_swd_write_words_##mhz : hslink_swd_read_words_##mhz;
+        HSLINK_SWD_BITMAP_CLOCKS(WORD_KERNEL)
+#undef WORD_KERNEL
+    default: return NULL;
+    }
+}
 
 static unsigned swd_header(unsigned request)
 {
     return 0x81U | (request << 1U) | ((unsigned)__builtin_parity(request) << 5U);
 }
 
-extern unsigned hslink_swd_read_words_30(unsigned *remaining, uintptr_t buffer, unsigned transitions);
-#define DECLARE_FIXED_READ_WORDS(mhz) \
-    extern unsigned hslink_swd_read_words_##mhz(unsigned *remaining, uintptr_t buffer, unsigned transitions)
-DECLARE_FIXED_READ_WORDS(8);
-DECLARE_FIXED_READ_WORDS(10);
-DECLARE_FIXED_READ_WORDS(12);
-DECLARE_FIXED_READ_WORDS(15);
-DECLARE_FIXED_READ_WORDS(18);
-DECLARE_FIXED_READ_WORDS(20);
-#undef DECLARE_FIXED_READ_WORDS
 extern unsigned hslink_swd_read_words_scheduled(unsigned *remaining, uintptr_t buffer, unsigned header);
 
 /* Timing primitives for the shared DRW read loop. Leave ACK decoding
@@ -489,68 +486,8 @@ bool hslink_swd_batch_read_idle(void)
 }
 
 
-static bool swd_fixed_words_slice(unsigned *remaining, uintptr_t buffer, unsigned transitions,
-                                  unsigned hz, uint8_t *ack)
-{
-    *ack = 0U;
-    if (!hslink_debug_check_voltage())
-        return false;
-
-    unsigned (*kernel)(unsigned *, uintptr_t, unsigned);
-    switch (hz) {
-    case 8000000U: kernel = hslink_swd_read_words_8; break;
-    case 10000000U: kernel = hslink_swd_read_words_10; break;
-    case 12000000U: kernel = hslink_swd_read_words_12; break;
-    case 15000000U: kernel = hslink_swd_read_words_15; break;
-    case 18000000U: kernel = hslink_swd_read_words_18; break;
-    case 20000000U: kernel = hslink_swd_read_words_20; break;
-    default: return false;
-    }
-
-    const uint32_t irq = disable_global_irq(CSR_MSTATUS_MIE_MASK);
-    if (!scan_active()) {
-        restore_global_irq(irq);
-        return false;
-    }
-    *ack = (uint8_t)kernel(remaining, buffer, transitions);
-    s_swd_driving = *remaining == 0U;
-    restore_global_irq(irq);
-    return true;
-}
-
-static bool swd_fixed_write_slice(unsigned *remaining, uintptr_t buffer, unsigned transitions,
-                                   unsigned hz, uint8_t *ack)
-{
-    *ack = 0U;
-    if (!hslink_debug_check_voltage())
-        return false;
-
-    unsigned (*kernel)(unsigned *, uintptr_t, unsigned);
-    switch (hz) {
-#ifdef PROBEX_AKALINK_LITE
-    case 8000000U: kernel = hslink_swd_write_words_8; break;
-#endif
-    case 10000000U: kernel = hslink_swd_write_words_10; break;
-    case 12000000U: kernel = hslink_swd_write_words_12; break;
-    case 15000000U: kernel = hslink_swd_write_words_15; break;
-    case 18000000U: kernel = hslink_swd_write_words_18; break;
-    case 20000000U: kernel = hslink_swd_write_words_20; break;
-    default: return false;
-    }
-
-    const uint32_t irq = disable_global_irq(CSR_MSTATUS_MIE_MASK);
-    if (!scan_active()) {
-        restore_global_irq(irq);
-        return false;
-    }
-    *ack = (uint8_t)kernel(remaining, buffer, transitions);
-    s_swd_driving = *remaining == 0U;
-    restore_global_irq(irq);
-    return true;
-}
-
-static bool swd_fixed_slice(unsigned *remaining, uintptr_t buffer, bool write, unsigned transitions,
-                            uint8_t *ack)
+static bool swd_word_slice(swd_word_kernel_t kernel, unsigned *remaining, uintptr_t buffer,
+                           unsigned transitions, uint8_t *ack)
 {
     *ack = 0U;
     if (!hslink_debug_check_voltage())
@@ -566,8 +503,7 @@ static bool swd_fixed_slice(unsigned *remaining, uintptr_t buffer, bool write, u
         hslink_swdio_direction(true);
         wait_until(read_csr(CSR_MCYCLE) + HSLINK_SWDIO_SETTLE_CYCLES);
     }
-    *ack = write ? hslink_swd_write_words_30(remaining, buffer, transitions) :
-        hslink_swd_read_words_30(remaining, buffer, transitions);
+    *ack = (uint8_t)kernel(remaining, buffer, transitions);
     s_swd_driving = *remaining == 0U;
     restore_global_irq(irq);
     return true;
@@ -687,57 +623,31 @@ static bool swd_fixed_recover(uint8_t request, uint32_t *data, uint8_t *ack)
     return *ack == SWD_ACK_FAULT || swd_exchange(request, data, ack, 1U, SWD_MAX_ATTEMPTS - 1U, NULL);
 }
 
-#ifdef PROBEX_SWD_WINDOW_30
-/* Reuse the qualified burst kernels for a single aligned BD or DP word.
- * Recover only the interrupted packet, never replay a completed selector. */
-bool probex_swd_window_word(uint8_t request, uint32_t *data, bool *wait)
+/* Share the word kernels across managed DP/AP operations. Requests with
+ * retry receipts or an overrun data phase need the full wire engine. */
+bool probex_swd_exchange(uint8_t request, uint32_t *data, uint8_t *ack, uint8_t *retries)
 {
-    *wait = false;
+    swd_word_kernel_t kernel = swd_word_kernel(!(request & SWD_REQ_READ));
+    if (!kernel || retries || (request & SWD_REQ_ORUN) || !s_swd_driving || ((uintptr_t)data & 3U))
+        return swd_exchange(request, data, ack, 1U, SWD_MAX_ATTEMPTS, retries);
+
     const unsigned header = swd_header(request);
     const unsigned transitions = (header ^ (header << 1U)) & 0xfeU;
     unsigned remaining = 1U;
-    uint8_t ack;
-    const bool write = !(request & SWD_REQ_READ);
-    if (s_swd_hz != 30000000U || !swd_fixed_slice(&remaining, (uintptr_t)data, write, transitions, &ack))
+    if (!swd_word_slice(kernel, &remaining, (uintptr_t)data, transitions, ack))
         return false;
-    if (!remaining)
-        return true;
-    if (!swd_fixed_recover(request, data, &ack))
-        return false;
-    *wait = ack == SWD_ACK_WAIT;
-    return ack == SWD_ACK_OK;
-}
-#endif
-
-bool probex_swd_exchange(uint8_t request, uint32_t *data, uint8_t *ack, uint8_t *retries)
-{
-    return swd_exchange(request, data, ack, 1U, SWD_MAX_ATTEMPTS, retries);
+    return !remaining || swd_fixed_recover(request, data, ack);
 }
 
-static inline bool swd_batch_write_enabled(bool fixed, bool batch_rate)
-{
-#ifdef PROBEX_AKALINK_LITE
-    return fixed || batch_rate;
-#else
-    return fixed || (batch_rate && s_swd_hz != 8000000U);
-#endif
-}
-
-static bool hslink_swd_drw_burst(unsigned words, const uint8_t *write, uint8_t *read, bool fixed, bool *wait)
+static bool hslink_swd_drw_burst(swd_word_kernel_t kernel, unsigned words,
+                                 const uint8_t *write, uint8_t *read, bool *wait)
 {
     uintptr_t buffer = (uintptr_t)(write ? write : read);
     const uint8_t request = write ? 0x0dU : 0x0fU;
     const unsigned header = swd_header(request);
     const unsigned transitions = (header ^ (header << 1U)) & 0xfeU;
-    const bool batch_rate = s_swd_hz == 8000000U || s_swd_hz == 10000000U ||
-        s_swd_hz == 12000000U || s_swd_hz == 15000000U || s_swd_hz == 18000000U ||
-        s_swd_hz == 20000000U;
-    const bool batch_read = !write && batch_rate;
-    const bool batch_write = write && swd_batch_write_enabled(fixed, batch_rate);
-    /* Use the fastest qualified slice for 30 MHz. At other frequencies
-     * service voltage and USB at the wire-time budget or after one word. */
-    const unsigned limit = fixed ? 24U :
-        MAX(1U, MIN(24U, fgpio_slice_clocks(PROBER_BOARD_CPU_CLOCK_HZ, s_swd_half) / 47U));
+    /* Bound the time between voltage and USB service points. */
+    const unsigned limit = MAX(1U, MIN(24U, fgpio_slice_clocks(PROBER_BOARD_CPU_CLOCK_HZ, s_swd_half) / 47U));
     uint32_t staging[24];
     while (words) {
         const unsigned count = MIN(words, limit);
@@ -745,14 +655,8 @@ static bool hslink_swd_drw_burst(unsigned words, const uint8_t *write, uint8_t *
         uint8_t ack;
         const bool unaligned = !write && (buffer & 1U) != 0U;
         const uintptr_t dest = unaligned ? (uintptr_t)staging : buffer;
-        if (fixed) {
-            if (!swd_fixed_slice(&remaining, dest, write != NULL, transitions, &ack))
-                return false;
-        } else if (batch_read) {
-            if (!swd_fixed_words_slice(&remaining, dest, transitions, s_swd_hz, &ack))
-                return false;
-        } else if (batch_write) {
-            if (!swd_fixed_write_slice(&remaining, dest, transitions, s_swd_hz, &ack))
+        if (kernel) {
+            if (!swd_word_slice(kernel, &remaining, dest, transitions, &ack))
                 return false;
         } else {
             if (!hslink_debug_check_voltage())
@@ -790,20 +694,13 @@ bool probex_swd_mem_ap_burst(unsigned words, const uint8_t *write, uint8_t *read
     *wait = false;
     if (words && !write && !read)
         return false;
-    /* Single words also prime and drain the posted AP pipeline. Use the
-     * regular packet path for these setup transactions. */
-    const bool fixed = s_swd_hz == 30000000U;
-    const bool batch_rate = s_swd_hz == 8000000U || s_swd_hz == 10000000U ||
-        s_swd_hz == 12000000U || s_swd_hz == 15000000U || s_swd_hz == 18000000U ||
-        s_swd_hz == 20000000U;
-    const bool batch_read = !write && batch_rate;
-    const bool batch_write = write && swd_batch_write_enabled(fixed, batch_rate);
-    if (words > 1U && (fixed || batch_read || (batch_write && ((uintptr_t)write & 3U) == 0U)))
-        return hslink_swd_drw_burst(words, write, read, fixed, wait);
+    swd_word_kernel_t kernel = swd_word_kernel(write != NULL);
+    if (words > 1U && (!write || (kernel && !((uintptr_t)write & 3U))))
+        return hslink_swd_drw_burst(kernel, words, write, read, wait);
     for (unsigned i = 0U; i < words; ++i) {
         uint32_t data = write ? probex_load_le32(write + i * 4U) : 0U;
         uint8_t ack;
-        if (!swd_exchange(write ? 0x0dU : 0x0fU, &data, &ack, 1U, SWD_MAX_ATTEMPTS, NULL))
+        if (!probex_swd_exchange(write ? 0x0dU : 0x0fU, &data, &ack, NULL))
             return false;
         if (ack != SWD_ACK_OK) {
             *wait = ack == SWD_ACK_WAIT;

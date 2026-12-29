@@ -855,7 +855,7 @@ static probex_status_t program_buffer_data_window_read(uint64_t address, uint8_t
             /* The PA6 reader schedules extra idle only after DATA3.
              * Retain the DTM minimum, clock guard and BUSY backoff. */
             const debug_transport_status_t link = debug_transport_get_status();
-            if (link.type == DEBUG_TRANSPORT_JTAG_GPIO && link.clock_hz == 30000000U)
+            if (link.type == DEBUG_TRANSPORT_JTAG_GPIO && riscv_dtm_packed_scope_active())
                 riscv_dtm_set_idle_override(0U);
             else
 #endif

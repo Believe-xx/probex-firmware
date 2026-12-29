@@ -9,7 +9,7 @@
 enum { ADDRESS = 0x204d14, FRAME = 16 };
 static probex_board_info_t board;
 static tunnel_reply_t reply;
-static uint32_t hz, period, bytes, total;
+static uint32_t hz, period, bytes, total, setup_cycles;
 static unsigned word_calls, set_calls, region_calls, stops;
 static probex_status_t word_status;
 tunnel_workspace_t g_tunnel_workspace;
@@ -137,7 +137,7 @@ probex_status_t riscv_debug_sample_regions_sba(const riscv_debug_sample_region_t
     assert(width == 4 && cycles == (uint64_t)period * probex_pal_cycles_hz() / 1000000U);
     assert(*count == (buffered ? total : (period == 0 ? FRAME : 1U)));
     for (unsigned i = 0; i < *count; ++i) {
-        probex_store_le64(records + i * size, 1234U + i * cycles);
+        probex_store_le64(records + i * size, probex_pal_cycles_now() + setup_cycles + i * cycles);
         probex_store_le32(records + i * size + 8, 0x80ff1234U);
     }
     ++region_calls;
@@ -185,10 +185,31 @@ static void cancel(bool paced)
     idle();
 }
 
+/* Simulate the time from dispatch to the first SBA timestamp. Check both
+ * sides of the readiness boundary without depending on wall-clock timing. */
+static void check_prepare(unsigned us, unsigned samples, unsigned setup_us, unsigned lead_us)
+{
+    const uint32_t ticks = probex_pal_cycles_hz() / 1000000U;
+    setup_cycles = setup_us * ticks;
+    assert(start(us, 2, samples) == PROBER_STATUS_OK);
+    assert(probex_load_le64(reply.body + RISCV_DEBUG_PERIODIC_REGION_RESPONSE_HEADER) ==
+           probex_pal_cycles_now() + setup_cycles);
+    g_trv_periodic_region_stream.next_due_cycle = probex_pal_cycles_now() + lead_us * ticks + 1U;
+    assert(!tunnel_riscv_debug_stream_ready());
+    --g_trv_periodic_region_stream.next_due_cycle;
+    assert(tunnel_riscv_debug_stream_ready());
+    cancel(false);
+    setup_cycles = 0U;
+}
+
 int main(void)
 {
     probex_paced_stream_t paced = {.start_word = word, .start_set = set, .slot_bytes = 4092};
+    hz = 1000000;
+    check_prepare(5000, 0, 800, 1050);
+    check_prepare(1000, 8, 900, 1000); /* cap at one period */
     hz = 10000000;
+    check_prepare(5000, 8, 20, 270); /* remeasure after a slow stream */
     board.paced_word_stream_short = true;
     const uint32_t periods[] = {10000, 2000, 1000};
     for (unsigned i = 0; i < sizeof(periods) / sizeof(periods[0]); ++i) {

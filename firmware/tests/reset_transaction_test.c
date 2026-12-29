@@ -7,6 +7,7 @@ riscv_debug_context_t g_rd_debug;
 bool g_rd_context_restore_failed;
 static uint32_t control;
 static bool fallback, fail_cleanup;
+static bool single_tap;
 static unsigned scans, width;
 
 debug_transport_status_t debug_transport_get_status(void)
@@ -20,6 +21,8 @@ uint32_t probex_pal_cycles_hz(void) { return 1000000U; }
 bool debug_transport_tap_reset(void) { return true; }
 void debug_transport_release(void) {}
 void riscv_dtm_invalidate(void) {}
+bool riscv_dtm_context_matches(uint32_t generation) { return generation == 1U; }
+bool riscv_dtm_single_tap(void) { return single_tap; }
 void riscv_debug_invalidate(void) {}
 void rd_invalidate_context(void) {}
 probex_status_t rd_refresh_dm_info(void) { return PROBER_STATUS_OK; }
@@ -102,7 +105,12 @@ int main(void)
         assert(start(body, sizeof(body)) == PROBER_STATUS_INVALID_ARGUMENT);
         body[i] = 0;
     }
-    assert(!tunnel_reset_owned() && s_token == 0U && scans == 0U);
+    /* A known chain is refused at START. If discovery happened later,
+     * assert must also refuse it without arming private cleanup scans. */
+    assert(start(body, sizeof(body)) == PROBER_STATUS_UNAVAILABLE);
+    assert(riscv_debug_gpcr_assert(&s_gpcr, &s_ndm) == PROBER_STATUS_UNAVAILABLE);
+    assert(!s_ndm.attempted && !tunnel_reset_owned() && s_token == 0U && scans == 0U);
+    single_tap = true;
     for (width = 8; width <= 16; ++width) {
         body[19] = width;
         scans = 0;

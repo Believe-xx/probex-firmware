@@ -1128,24 +1128,32 @@ static probex_status_t arm_core_window_read(unsigned offset, uint32_t *value, co
 }
 
 static probex_status_t arm_core_wait_register(const core_batch_t *batch, const uint8_t *selector,
-                                               uint32_t *halt_status)
+                                               uint32_t *halt_status, uint32_t *reg_data)
 {
     const bool banked = selector != NULL;
     const uint32_t deadline = probex_pal_cycles32_now() + probex_pal_cycles_hz() / 500U;
     do {
         uint32_t dhcsr = 0U;
-        const probex_status_t status = banked ? arm_core_window_read(0U, &dhcsr, selector)
-                                              : arm_core_word(batch, ARM_CORE_DHCSR, &dhcsr, false);
+        uint32_t data = 0U;
+        probex_status_t status;
+        if (reg_data)
+            status = arm_dap_core_read(batch->window, selector, &dhcsr, &data);
+        else if (banked)
+            status = arm_core_window_read(0U, &dhcsr, selector);
+        else
+            status = arm_core_word(batch, ARM_CORE_DHCSR, &dhcsr, false);
         if (status != PROBER_STATUS_OK) {
             return status;
         }
-        selector = NULL; /* Subsequent polls only read DHCSR. */
+        selector = NULL; /* Never repeat a completed selector write. */
         if (!(dhcsr & ARM_CORE_S_HALT)) {
             return PROBER_STATUS_INVALID_STATE;
         }
         if (dhcsr & ARM_CORE_S_REGRDY) {
             if (halt_status != NULL)
                 *halt_status = dhcsr;
+            if (reg_data)
+                *reg_data = data;
             return PROBER_STATUS_OK;
         }
     } while ((int32_t)(probex_pal_cycles32_now() - deadline) < 0);
@@ -1300,7 +1308,7 @@ static probex_status_t handle_arm_core_register_batch(const probex_session_t *se
     probex_status_t status = extended ? arm_dap_apv2_open(&window, jtag, route & ~ARM_CORE_APV2_TAG)
                                       : PROBER_STATUS_OK;
     if (status == PROBER_STATUS_OK)
-        status = arm_core_wait_register(batch, NULL, &dhcsr);
+        status = arm_core_wait_register(batch, NULL, &dhcsr, NULL);
     if (status == PROBER_STATUS_OK && check_extensions)
         status = arm_core_extensions(batch, dhcsr, &extensions);
     uint32_t mvfr0 = 0U, mvfr1 = 0U;
@@ -1316,9 +1324,9 @@ static probex_status_t handle_arm_core_register_batch(const probex_session_t *se
     /* Amortize bank selection only across multi-register reads. */
     bool banked = false;
     const bool jtag_window = arm_jtag_selected() && banked_reads;
-    if (!extended && read_only && count >= (banked_reads ? 2U : 4U)) {
-        status = jtag_window ? arm_jtag_core_begin(ap, ARM_CORE_DHCSR)
-                             : arm_dap_window_begin(hz, ap, ARM_CORE_DHCSR);
+    if (read_only && count >= (banked_reads ? 2U : 4U)) {
+        status = jtag_window && !extended ? arm_jtag_core_begin(ap, ARM_CORE_DHCSR)
+            : arm_dap_core_begin(batch->window, hz, (uint32_t)route, ARM_CORE_DHCSR);
         if (status == PROBER_STATUS_UNAVAILABLE) {
             status = PROBER_STATUS_OK;
         } else if (status != PROBER_STATUS_OK) {
@@ -1329,8 +1337,12 @@ static probex_status_t handle_arm_core_register_batch(const probex_session_t *se
     }
 
     uint32_t saved_dcrdr = 0U;
-    status = banked ? arm_core_window_read(8U, &saved_dcrdr, NULL)
-                    : arm_core_word(batch, ARM_CORE_DCRDR, &saved_dcrdr, false);
+    const bool paired = banked && !jtag;
+    if (paired)
+        status = arm_dap_core_read(batch->window, NULL, NULL, &saved_dcrdr);
+    else
+        status = banked ? arm_core_window_read(8U, &saved_dcrdr, NULL)
+                        : arm_core_word(batch, ARM_CORE_DCRDR, &saved_dcrdr, false);
     if (status != PROBER_STATUS_OK) {
         if (banked && jtag_window)
             (void)arm_jtag_core_end(ap);
@@ -1358,9 +1370,10 @@ static probex_status_t handle_arm_core_register_batch(const probex_session_t *se
                     status = arm_core_word(batch, ARM_CORE_DCRSR, &selector, true);
                 }
                 if (status == PROBER_STATUS_OK) {
-                    status = arm_core_wait_register(batch, banked ? &item[1] : NULL, NULL);
+                    status = arm_core_wait_register(batch, banked ? &item[1] : NULL, NULL,
+                                                    paired ? &value : NULL);
                 }
-                if (status == PROBER_STATUS_OK && !write) {
+                if (status == PROBER_STATUS_OK && !write && !paired) {
                     status = banked ? arm_core_window_read(8U, &value, NULL)
                                     : arm_core_word(batch, ARM_CORE_DCRDR, &value, false);
                 }
@@ -1371,6 +1384,14 @@ static probex_status_t handle_arm_core_register_batch(const probex_session_t *se
         probex_store_le32(result + 1U, item_status == PROBER_STATUS_OK && !write ? value : 0U);
     }
 
+    if (paired) {
+        const probex_status_t end = arm_dap_core_end(batch->window, (uint32_t)route);
+        if (end != PROBER_STATUS_OK) {
+            status = end;
+            goto close_batch;
+        }
+    }
+
     /* A line reset invalidates SELECT and posted reads. Preserve the first
      * failure instead of writing DCRDR through a lost AP selection. */
     if (!jtag && g_arm_swd_error.sampled) {
@@ -1379,14 +1400,14 @@ static probex_status_t handle_arm_core_register_batch(const probex_session_t *se
         goto close_batch;
     }
     probex_status_t bank_restore = PROBER_STATUS_OK;
-    if (banked)
-        bank_restore = jtag_window ? arm_jtag_core_end(ap) : arm_dap_window_end();
+    if (banked && jtag_window)
+        bank_restore = arm_jtag_core_end(ap);
     if (!jtag && g_arm_swd_error.sampled) {
         status = bank_restore;
         goto close_batch;
     }
     probex_status_t cleanup = status == PROBER_STATUS_OK && bank_restore == PROBER_STATUS_OK
-                                  ? PROBER_STATUS_OK : arm_core_wait_register(batch, NULL, NULL);
+                                  ? PROBER_STATUS_OK : arm_core_wait_register(batch, NULL, NULL, NULL);
     if (cleanup == PROBER_STATUS_OK) {
         cleanup = arm_core_word(batch, ARM_CORE_DCRDR, &saved_dcrdr, true);
     }

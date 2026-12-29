@@ -6,10 +6,10 @@ This directory provides the minimal porting skeleton for bringing the portable P
 
 1. **`probex_pal_port.h`**:
    - Inline `probex_pal_irq_lock()` / `probex_pal_irq_unlock(state)`
-   - Inline `probex_pal_cycles32_now()` / `probex_pal_cycles_now()` / `probex_pal_delay_us(us)`
-   - Optional fast-RAM / non-cacheable section attributes (`PROBER_DEBUG_RAMFUNC`, `PROBER_NONCACHEABLE_BSS`)
+   - Inline `probex_pal_cycles32_now()` / `probex_pal_cycles_now()`
+   - Optional fast-RAM / non-cacheable section attributes (`PROBER_DEBUG_RAMFUNC`, `PROBER_NONCACHEABLE_BSS`) and optional `PROBEX_PAL_HAS_USB_IRQ_LOCK` / `PROBEX_PAL_DEFERRED_USB` hooks
 2. **`<mcu>_pal.c`**:
-   - Implements the 11 lifecycle functions declared in [`src/pal/probex_pal.h`](../../src/pal/probex_pal.h): cycle & timer frequencies, monotonic timer ticks, reset flags, optional fault-record persistence, silicon UID words, watchdog start/kick, USB peripheral init, and fatal reset.
+   - Implements the 12 functions declared in [`src/pal/probex_pal.h`](../../src/pal/probex_pal.h): microsecond busy-wait (`probex_pal_delay_us`), cycle & timer frequencies, monotonic timer ticks, reset flags, fault-record read/write persistence, silicon UID words, watchdog start/kick, USB peripheral init, and fatal reset.
 3. **CherryUSB Device Port + `<mcu>_cdc_uart.c`**:
    - CherryUSB DCD driver matching the MCU's USB controller (High-Speed `512 B` or Full-Speed `64 B`).
    - Supply a port header (for example `probex_usb_port_config.h` passed via `-DPROBEX_USB_PORT_CONFIG_HEADER='"probex_usb_port_config.h"'`) and optionally override `PROBER_USB_VID`, `PROBER_USB_PID`, `PROBER_USB_MANUFACTURER`, `PROBER_USB_PRODUCT`, or `PROBER_USB_SERIAL_PREFIX`.

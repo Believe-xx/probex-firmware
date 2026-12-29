@@ -98,11 +98,26 @@ class ChainTest(unittest.TestCase):
             self.assertEqual((len(widths), sum(widths)), (16, 64))
         self.assertEqual(self.dev.calls, [HELLO, CONFIG, SCAN, RELEASE])
 
-    def test_provided_layout_and_multiple_dtms(self):
-        self.dev.scan = chain([(0x12345679, 5, 1), (ID, 8, 1)], 2, 13)
-        self.inspect(hz=500_000, ir=cli.parse_ir("5,8"), tap=1)
+    def test_provided_layout_selects_without_enumeration(self):
+        text = self.inspect(hz=500_000, ir=cli.parse_ir("5,8"), tap=1)
+        self.assertIn("0x10307A6D", text)
         self.assertEqual(self.dev.calls, [HELLO, (0, 0x21, struct.pack("<II", 1, 500_000)),
-                                          (1, 0x41, bytes([2, 5, 8])), (1, 1, bytes([1, 2, 5, 8])), RELEASE])
+                                          (1, 1, bytes([1, 2, 5, 8])), RELEASE])
+
+    def test_direct_selection_rejects_invalid_target(self):
+        for tap in (0, 2):
+            self.dev = Device()
+            with self.assertRaises(RuntimeError):
+                self.inspect(ir=cli.parse_ir("4,5"), tap=tap)
+            self.assertEqual(self.dev.calls, [HELLO, CONFIG, RELEASE])
+
+    def test_direct_selection_checks_firmware_and_id(self):
+        for offset in (1, 3, 11):
+            self.dev = Device()
+            self.dev.info[offset] = 0
+            with self.assertRaisesRegex(RuntimeError, "GET_INTERFACE_INFO"):
+                self.inspect(ir=cli.parse_ir("5,8"), tap=1)
+            self.assertEqual(self.dev.calls, [HELLO, CONFIG, (1, 1, bytes([1, 2, 5, 8])), RELEASE])
 
     def test_layout_only_does_not_select(self):
         self.dev.scan = chain([(ID, 5, 1), (ID, 8, 1)], 2, 13)

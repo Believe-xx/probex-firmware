@@ -27,7 +27,7 @@
    - **macOS**：`brew install openocd python3`
 
 ### 下载 3 个文件并放在同一个文件夹
-从 GitHub Actions（`ProbeX-AG32-*` 产物）下载以下 3 个文件放在同一目录（例如 `ag32_flash/`）：
+从 [GitHub Releases](https://github.com/probex-embedded/probex-firmware/releases) 下载 **`ProbeX-AG32.zip`**（或从 GitHub Actions 下载 `ProbeX-AG32-*` 产物），核对 `ProbeX-AG32.zip.sha256` 后解压到同一目录（例如 `ag32_flash/`），确认包含以下 3 个文件：
 1. 对应封装的固件二进制：
    - 48-pin 官方板选 **`ProbeX-AG32-l48-tcx-fpga.bin`**
    - 32-pin 官方板选 **`ProbeX-AG32-q32-tcx-fpga.bin`**

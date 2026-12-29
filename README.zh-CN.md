@@ -1,6 +1,6 @@
 ![ProbeX 开放 USB 调试协议与可移植固件](firmware/docs/figures/probex-header.svg)
 
-[English](README.md) · [通信协议](firmware/docs/ProbeX-Protocol.zh-CN.md) · [移植指南](firmware/ports/template/README.md) · [固件下载](https://github.com/probex-embedded/probex-firmware/releases/latest) · [BSD-3-Clause](LICENSE)
+[English](README.md) · [IDE 与工具链](#ide-与主机工具链生态) · [通信协议](firmware/docs/ProbeX-Protocol.zh-CN.md) · [移植指南](firmware/ports/template/README.md) · [固件下载](https://github.com/probex-embedded/probex-firmware/releases/latest) · [BSD-3-Clause](LICENSE)
 
 **一把 USB 调试器，连接 Arm、RISC-V、WCH、FPGA 和外设测试夹具。**
 
@@ -15,6 +15,20 @@ ProbeX 把这些能力集成到一台探针上，通过一根 USB 线连接上�
 - **六种调试接口和原始扫描**。支持 Arm SWD / JTAG、RISC-V JTAG / 两线 cJTAG（OScan1）、WCH 单线 SDI / 两线 RVSWD。FPGA 工具和自定义 TAP 链可以直接使用 Raw JTAG / Raw cJTAG。
 - **外设与测试夹具**。通过 USB 虚拟串口读取目标日志，用 SPI 访问外部 NOR Flash，或用 GPIO 控制引脚、产生定时脉冲、捕获边沿。需要按顺序控制引脚和传输数据时，可以使用 [GPIO 与 SPI 联动](firmware/docs/ProbeX-GPIO-Protocol.md)。
 - **高效的批量访问**。上位机提交一次任务，探针在本地执行连续的底层访问，减少 USB 往返。内存块读写、寄存器快照、双向 SEGGER RTT 和不停机采样都能利用这套机制。
+
+## IDE 与主机工具链生态
+
+刷入 ProbeX 固件的探针可基于冻结的 [ProbeX V2.0 协议](firmware/docs/ProbeX-Protocol.zh-CN.md)直接接入主流 IDE、开源调试烧录工具与跨平台全能上位机：
+
+| 工具 / 插件 | 覆盖架构与核心工作流 |
+|---|---|
+| [**ProbeX for Keil MDK**](https://github.com/probex-embedded/probex-keil-plugin) | Windows Keil µVision 5 原生 Arm Cortex-M AGDI 调试插件——无需外部 GDB Server，支持 USB 与局域网 TCP/IP 探针发现、CMSIS DFP / `.flm` 多区擦写与 RAM 调试、无扰 Attach、Live Watch、基于 MEM-AP 的 Logic Analyzer 实时变量波形（免接 SWO 线）、Event Recorder / RTX Viewer、SWO 及 RP2350 Core 0 片上 ETM 指令历史回溯。 |
+| [**ProbeX Debug for VS Code**](https://github.com/probex-embedded/probex-debug-vsc-plugin) | VS Code 原生 Cortex-M 与 RISC-V 调试扩展——内置 ELF/DWARF 调试引擎（免配 GDB）、无扰 Attach、运行态变量波形、SEGGER RTT、SWO/ITM、SystemView RTOS 调度时间线与 AI 协同分析。 |
+| [**ProbeX Insight**](https://github.com/probex-embedded/probex-insight) | 现代化跨平台 ELF 调试工作台（Desktop 桌面端 + 免安装 **WebUSB/WASM** 网页版），支持 Arm Cortex-M（内置 7,190+ 器件记录）、RISC-V 与 WCH 源码调试、SignalWave 200 kHz 实时示波、RTOS 视图、GDB `vFlash` 与内置 MCP。 |
+| [**ProbeX Host Tools**](https://github.com/probex-embedded/probex-host-tools) | Windows / Linux / macOS 便携式全能套件：含 `probex-desktop`、`probex-cli`、`probex-gdbserver`（标准 GDB RSP，直连 CLion / VS Code / 命令行 GDB）、`probex-mcp` + `probexd`（带人工安全审批的 AI 协同硬件调试），以及独立的 **SPI NOR** 与 **FPGA** 烧录器。 |
+| [**OpenOCD**](https://github.com/probex-embedded/openocd)（`probex-probe` 分支） | 原生集成 `probex-probe`（`interface/probex-probe.cfg`，支持 RISC-V JTAG/cJTAG 与 WCH SDI/RVSWD）和 `probex-probe-dap`（Arm SWD/JTAG）适配器驱动，提供 Linux / Windows / macOS 预编译发行包。 |
+| [**probe-rs**](https://github.com/probex-embedded/probe-rs)（`probex-probe` 分支） | 原生集成 `probex-probe` 驱动（支持 `jtag`、`cjtag`、`armswd`、`armjtag`、`wchsdi`、`wchrvswd`、`wchrvswd-from-sdi`），无缝接入 Rust 嵌入式开发与命令行烧录工作流。 |
+| [**openFPGALoader**](https://github.com/probex-embedded/openFPGALoader)（`probex-probe` 分支） | 使用 `openFPGALoader -c probex-probe`（兼容旧别名 `-c probex`）实现高速 JTAG FPGA 比特流下载、外部 SPI NOR 烧录与 Vivado XVC 服务。 |
 
 ## 同一套协议，如何适配不同硬件？
 
@@ -52,9 +66,9 @@ ProbeX 把这些能力集成到一台探针上，通过一根 USB 线连接上�
 | **akaLink Lite** | 六种调试接口、nRESET、UART | UART 与 TDI/TDO 共用引脚，TinyUF2 |
 | **akaLink Pro A.0** | 同 Lite，增加 nTRST 和独立日志串口 | 共用 Lite 的引导和应用，应用开启 J103.19 的 5 V |
 | [**Raspberry Pi Pico 2 (RP2350)**](firmware/ports/rp2350/README.md) | Arm SWD / JTAG、RISC-V JTAG / cJTAG、WCH SDI / RVSWD | 固定 3.3 V，nRESET、UART0，USB 全速 · BOOTSEL，独立 UF2 |
-| [**MCU-Link Base PA6 (LPC55S69 双核)**](firmware/ports/lpc55s69/README.md) | Arm SWD / JTAG、RISC-V JTAG / cJTAG（OScan1）、Raw JTAG | VTref 电平转换，nRESET、UART、USB 高速 · J3 ISP，BIN / HEX / UF2（OScan1 仅离线验证） |
+| [**MCU-Link Base PA6 (LPC55S69 双核)**](firmware/ports/lpc55s69/README.md) | Arm SWD / JTAG、Arm SWO、RISC-V JTAG / cJTAG（OScan1）、Raw JTAG | VTref 电平转换，nRESET、UART、USB 高速 · J3 ISP，BIN / HEX / [UF2](firmware/ports/lpc55s69/uf2/README.md)（OScan1 仅离线验证） |
 | [**Raspberry Pi Pico 1 (RP2040)**](firmware/ports/rp2040/README.zh-CN.md) | Arm SWD / JTAG、RISC-V JTAG / cJTAG、WCH SDI（10 MHz）/ RVSWD（25 MHz） | 固定 3.3 V，nRESET、UART0，USB 全速 · BOOTSEL，独立 UF2 |
-| [**AGM AG32（`AG32VF303` / `VF407` / `VH407`）**](firmware/ports/ag32/README.zh-CN.md) | Arm SWD / JTAG、RISC-V JTAG、WCH SDI / RVSWD | 固定 3.3 V，nRESET、UART0、I2C0，USB 全速 · 片上 2K-LUT FPGA（支持 0-LUT GPIO 自动降级），`L100`/`L48`/`Q32` 单文件 `.bin` |
+| [**AGM AG32（`AG32VF303` / `VF407` / `VH407`）**](firmware/ports/ag32/README.zh-CN.md)（[快速上手](firmware/ports/ag32/QUICKSTART.zh-CN.md)） | Arm SWD / JTAG、RISC-V JTAG / cJTAG（OScan1，4 MHz）、WCH SDI / RVSWD | 固定 3.3 V，nRESET、UART0，USB 全速 · 片上 2K-LUT FPGA（16 路排针交叉开关 + 免 SDK 改脚，支持 0-LUT GPIO 自动降级），`L48`/`Q32`/`L100` 单文件 `.bin` |
 
 ## 用 Pico 2 做调试器
 
@@ -66,11 +80,11 @@ Pico 2 是 ProbeX 首款 **USB 全速（12 Mbit/s）** 探针。调试一块 3.3
 
 ## 用 AG32 做片上 FPGA 加速调试器
 
-AG32（`AG32VF303` / `AG32VF407` / `AG32VH407`，同为 `AGRV2K` die）将单核 RV32IMAFC MCU 与 2,112-LUT / 4-M9K 片上 FPGA 合封一体。仓库已内置 **LQFP100（`L100`）**、**LQFP48（`L48`）**、**QFN32（`Q32`）** 三封装预编译比特流并直接打包进单文件 `probex.bin`——**无需安装 AGM Supra**。
+AG32（`AG32VF303` / `AG32VF407` / `AG32VH407`，同为 `AGRV2K` die）将单核 RV32IMAFC MCU 与 2,112-LUT / 4-M9K 片上 FPGA 合封一体。仓库已内置 **LQFP48（`L48`）**、**QFN32（`Q32`）**、**LQFP100（`L100`）** 三封装预编译比特流并直接打包进单文件 `probex.bin`（约 210 KiB，可直接装入 `256 KiB` Flash 的 `AG32VF303`）——**无需安装 AGM Supra、AgRV SDK 或 C 编译器**。
 
-1. 按芯片封装下载或编译对应 `probex.bin`（`-DAG32_PACKAGE=l100|l48|q32`，体积约 204 KiB，可直接装入 `256 KiB` Flash 的 `AG32VF303`）。
-2. 用 `probe-rs` 或 `openocd` 烧写至 `0x80000000`。冷启动后 MCU 自动解压加载片上 FPGA 比特流，电脑即识别出 **ProbeX AG32 FPGA**（序列号 `PXAG-...`）。
-3. 无需安装 Supra 即可在纯 C 中通过 `PIN_MUX` 任意重映射 8 个调试引脚，或切换 `-DAG32_BITSTREAM_MODE=gpio-allpins` 启用 0-LUT 200 MHz ITIM GPIO 降级引擎。详见 [AG32 接线、构建、换脚与 `0x10` 指南](firmware/ports/ag32/README.zh-CN.md)（[English](firmware/ports/ag32/README.md)）及 [开源 FPGA RTL 说明](fpga/ag32_fpga/README.md)。
+1. 官方 48-pin / 32-pin TCX 开发板直接从 [Releases](https://github.com/probex-embedded/probex-firmware/releases) 下载 `ProbeX-AG32.zip`（或从 CI 产物 `ProbeX-AG32-*` 获取），解压得到 `ProbeX-AG32-{l48,q32}-tcx-fpga.bin`、[`ag32_pinmap.py`](firmware/ports/ag32/ag32_pinmap.py) 与 [`ag32_dap_flash.cfg`](firmware/ports/ag32/ag32_dap_flash.cfg)。从源码构建 TCX 版时，使用 `-DAG32_TCX=ON -DAG32_PACKAGE=l48`，32 引脚板将 `l48` 换成 `q32`。
+2. 使用任意 CMSIS-DAP + 原版 OpenOCD（`openocd -f ag32_dap_flash.cfg ...`）、USB-TTL 串口走 ROM UART0 ISP（`ag32_pinmap.py --flash uart`）或 `probe-rs` 烧写至 `0x80000000`。冷启动后 MCU 自动解压加载片上 FPGA 比特流，电脑即识别出 **ProbeX AG32 FPGA**（序列号 `PXAG-...`）。
+3. 无需 Supra 或编译器即可用 `ag32_pinmap.py` 在 `.bin` 上对 16 路排针原地换脚并一键下载，也可在 CMake 中传入 `-DAG32_PIN_*`，或选 `gpio-allpins` 启用 0-LUT 200 MHz ITIM GPIO 降级引擎。详见 [**零基础黑箱上手手册**](firmware/ports/ag32/QUICKSTART.zh-CN.md)、[AG32 完整移植指南](firmware/ports/ag32/README.zh-CN.md)（[English](firmware/ports/ag32/README.md)）及 [开源 FPGA RTL 说明](fpga/ag32_fpga/README.md)。
 
 ## HPM 快速开始
 
@@ -84,10 +98,11 @@ AG32（`AG32VF303` / `AG32VF407` / `AG32VH407`，同为 `AGRV2K` die）将单核
 
 - **Pico 2** 选 `ProbeX-Pico2-RP2350`，里面是可直接刷写的 UF2 和校验文件。
 - **Pico 1** 选 `ProbeX-Pico1-RP2040`，里面是独立的 RP2040 UF2 和校验文件，详见 [Pico 1 移植指南](firmware/ports/rp2040/README.zh-CN.md)（[English](firmware/ports/rp2040/README.md)）。
-- **AG32（Linux + Windows 双平台 CI）** 选 `ProbeX-AG32-*`，在 `ubuntu-24.04` 与 `windows-latest` 上同步构建 `l100`、`l48`、`q32`（FPGA 模式）与 `l100`（`gpio-allpins` 0-LUT 模式）并校验 `<= 256 KiB` Flash、`<= 12 KiB` ITIM 与 `.text.sram` 映射。
+- **MCU-Link Base PA6** 选 `ProbeX-MCU-Link-PA6`，内含应用升级 UF2、首次安装套件 ZIP（含 `pa6-factory.bin`）及校验文件，并在 CI 中通过双核离线指令仿真测试，详见 [PA6 说明](firmware/ports/lpc55s69/README.md)与 [UF2 升级指南](firmware/ports/lpc55s69/uf2/README.md)。
+- **AG32（Linux + Windows 双平台 CI）** 选 `ProbeX-AG32-*`，在 `ubuntu-24.04` 与 `windows-latest` 上同步构建 10 个单文件 `.bin` 镜像（`l100`、`l48`、`q32`、`l48-tcx`、`q32-tcx` 的 `fpga` 与 `gpio-allpins` 0-LUT 模式）并附带 `ag32_pinmap.py`、`ag32_dap_flash.cfg` 与快速上手手册，自动校验 `<= 256 KiB` Flash、`<= 12 KiB` ITIM、`.text.sram` 映射及二进制改脚回环。
 - **HPM53xx** 选 `ProbeX-HPM53xx-…-images`，镜像包内有 7 个应用镜像、4 个引导程序和逐文件校验清单。
 
-PR 和主分支上的固件改动会自动构建，产物保留 30 天。推送新的 `vMAJOR.MINOR.PATCH` 标签后，工作流会用标签中的版本号构建固件，并将 Pico 2 UF2、HPM 镜像包和各自的校验文件发布到 GitHub Releases。
+PR 和主分支上的固件改动会自动构建，产物保留 30 天。推送新的 `vMAJOR.MINOR.PATCH` 标签后，工作流会用标签中的版本号构建固件，并将 HPM53xx 镜像包、Pico 2 UF2、Pico 1 UF2、MCU-Link Base PA6（UF2 与初装 ZIP）、AG32 镜像包（`ProbeX-AG32.zip`）及各自的校验文件发布到 GitHub Releases。
 
 ## 移植到自己的 MCU
 

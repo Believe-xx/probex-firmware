@@ -1,4 +1,14 @@
-## v0.6.1 · Cortex-M 调试 / Cortex-M debug
+## v@VERSION@ · RISC-V JTAG 与 SWD 采样 / RISC-V JTAG and SWD sampling
+
+- 四线 JTAG 支持枚举和指定 TAP。发现多个 DTM 时需要明确选择目标。GPCR 软复位仅限单 TAP。
+- HSLink Pro 和 akaLink Lite 在定时采样期间继续轮询目标参考电压。定时 SWD 读取遇到 WAIT 后停止，错误回执包含已接受的完整组数和收尾状态。
+- AG32 镜像、改脚工具和接线指南已打包到 `ProbeX-AG32.zip`。
+
+Four-wire JTAG now supports TAP enumeration and explicit selection. Choose a target when several DTMs are present. GPCR soft reset requires a single TAP.
+
+HSLink Pro and akaLink Lite continue polling VTref during timer sampling. Timed SWD reads stop on WAIT and report the number of accepted groups and cleanup status. The AG32 archive includes images, the pin mapping tool and wiring guides.
+
+### Cortex-M 调试 / Cortex-M debug
 
 - 支持 APv2 的 SWD 探针可通过 DFP v2 声明块写能力。旧版空查询保持兼容。写入失败时，部分数据可能已生效，请勿自动重发。
 - 停核后可批量设置 APv1、APv2 硬件执行断点。回执报告已安装或回滚后仍需清理的断点数，并区分 FPB 已满和访问故障。
@@ -17,6 +27,14 @@ On halted APv1 and APv2 cores, grouped breakpoint receipts report the installed 
 Base PA6 only. Verify the matching SHA-256 file before use. Use the standalone UF2 only with **loader 2.0** (see INFO_UF2.TXT). Loader 1.0 can report a successful copy without installing the file. For initial installation or migration from 1.0 via J3 ROM ISP, follow the guide in the ZIP before programming the factory image. Verify the installed version or CRC after reconnecting. Do not flash the relocated application at address zero.
 
 [初装和升级 / Installation and updates](@SOURCE@/firmware/ports/lpc55s69/uf2/README.md)
+
+### AGM AG32 (`AG32VF303` / `VF407` / `VH407`) · USB Full Speed
+
+下载 **`ProbeX-AG32.zip`** 和 **`ProbeX-AG32.zip.sha256`**。核对校验和后解压：官方 48-pin / 32-pin TCX 开发板分别选 `ProbeX-AG32-l48-tcx-fpga.bin` 或 `ProbeX-AG32-q32-tcx-fpga.bin`，配合包内的 `ag32_pinmap.py` 与 `ag32_dap_flash.cfg` 即可免 AGM SDK 改脚并烧录（旧板使用不带 `-tcx-` 的同名 `.bin`）。仅支持 3.3 V 逻辑电平。
+
+Verify `ProbeX-AG32.zip` with `sha256sum -c ProbeX-AG32.zip.sha256` before extracting. Official 48-pin and 32-pin TCX dev boards use `ProbeX-AG32-l48-tcx-fpga.bin` and `ProbeX-AG32-q32-tcx-fpga.bin` with the bundled `ag32_pinmap.py` and `ag32_dap_flash.cfg` (legacy 8-pad boards use the non-`-tcx-` images). Use 3.3 V logic only.
+
+[零基础上手手册](@SOURCE@/firmware/ports/ag32/QUICKSTART.zh-CN.md) · [Zero-SDK Quickstart](@SOURCE@/firmware/ports/ag32/QUICKSTART.md)
 
 ### Raspberry Pi Pico 1 (RP2040) · USB Full Speed
 

@@ -5,7 +5,8 @@
 The [ProbeX USB protocol](docs/ProbeX-Protocol.md) defines how hosts communicate with debug probes. A portable C11 core handles sessions, command dispatch and target access. To bring it to another MCU, start with the [porting template](ports/template/README.md) and implement the platform, USB and board interfaces.
 
 Using a Raspberry Pi Pico 2? Start with the [installation and wiring guide](ports/rp2350/README.md).  
-Using a Raspberry Pi Pico 1 (RP2040)? Start with the [Pico 1 port guide](ports/rp2040/README.md) ([简体中文](ports/rp2040/README.zh-CN.md)).
+Using a Raspberry Pi Pico 1 (RP2040)? Start with the [Pico 1 port guide](ports/rp2040/README.md) ([简体中文](ports/rp2040/README.zh-CN.md)).<br>
+Using an NXP MCU-Link Base PA6 (LPC55S69)? Start with the [PA6 dual-core guide](ports/lpc55s69/README.md) and [UF2 update guide](ports/lpc55s69/uf2/README.md).
 
 Using an AGM AG32 (`AG32VF303` / `AG32VF407` / `AG32VH407` L100, TCX 48-pin / 32-pin official boards)? Start with the [**AG32 Zero-SDK Quickstart (Pin Remap + CMSIS-DAP Flash)**](ports/ag32/QUICKSTART.md) ([简体中文](ports/ag32/QUICKSTART.zh-CN.md)), or see the [full AG32 port guide](ports/ag32/README.md).
 
@@ -48,7 +49,7 @@ This guide covers wiring, features and installation for the HPM53xx reference po
 |---|---|---|
 | **Multi-MCU Engineering Bench** | **HSLink Pro** (1.7–5.0 V auto-level) or **HPM5301EVK Lite** (3.3 V) | Debug Arm Cortex-M, HPM/GD32 RISC-V, and WCH CH32 targets with one probe, while viewing target UART logs over the same USB cable. |
 | **Non-Intrusive Runtime Observation** | Arm SWD/JTAG or RISC-V JTAG/cJTAG | Stream **SEGGER RTT** at `1.5–2.0 MB/s` and sample up to 16 memory variables at up to `381 kS/s` without halting the CPU. |
-| **FPGA & External Flash Programming** | **HPM5301EVK Lite** / **HPM5300EVK** (Raw JTAG + SPI `0x11`) | Load FPGA bitstreams via `openFPGALoader -c probex` (`3.48 MB/s`), or program SPI NOR and passive-serial FPGAs directly over phased DMA SPI + `CDONE`/reset pins. |
+| **FPGA & External Flash Programming** | **HPM5301EVK Lite** / **HPM5300EVK** (Raw JTAG + SPI `0x11`) | Load FPGA bitstreams via `openFPGALoader -c probex-probe` (`3.48 MB/s`), or program SPI NOR and passive-serial FPGAs directly over phased DMA SPI + `CDONE`/reset pins. |
 | **Production Test & Hardware Fixtures** | EVK boards with SPI `0x11` + GPIO `0x12` | Control reset/D-C/strap pins, capture signal edges, and execute ordered GPIO + SPI sequences over the same USB session. |
 | **Onboard Eval-Kit Debugger** | **ProbeX OB** (`HPM5100EVKRevB`) | Ready-to-use onboard RISC-V JTAG/cJTAG debugger with UART2 bridge and drag-and-drop UF2 upgrades. |
 
@@ -97,9 +98,9 @@ For USB timing diagnostics, build with `-DPROBEX_USB_STOP_TRACE=ON` (off by defa
 | **akaLink Lite** | Arm SWD/JTAG, RISC-V 4-wire JTAG & cJTAG (OScan1), raw JTAG/cJTAG, WCH SDI &amp; RVSWD | Target 20-pin `J103` via SN74LVC1T45 level translators: fixed 3.3 V A-side and target `VTref` B-side, `VTref` ADC sense (`PB10`, 5.1k/5.1k divider, `1.7–5.0 V`) with loss detection, `nSRST` via `PA26`/Q104, status LEDs (`PB11`/`PB12`), UART2 CDC (`PA08`/`PA09`) shared with TDI/TDO. No programmable target supply. | .uf2 (TinyUF2) / `flash_xip` |
 | **akaLink Pro A.0** | Lite scan engine plus nTRST on J103.3 | PB10 measures VEE. Shared UART2 plus UART3 RX on J103.17. The app enables 5 V on J103.19 | Same TinyUF2 and application |
 | [**Raspberry Pi Pico 2 (RP2350)**](ports/rp2350/README.md) | Arm SWD / JTAG, RISC-V JTAG / cJTAG, WCH SDI / RVSWD | Fixed 3.3 V, nRESET, UART0, USB Full Speed | BOOTSEL, standalone UF2 |
-| [**MCU-Link Base PA6 (dual-core LPC55S69)**](ports/lpc55s69/README.md) | Arm SWD / JTAG, RISC-V JTAG / cJTAG (OScan1), Raw JTAG | VTref level shifting, nRESET, UART, USB HS | J3 ISP, BIN / HEX / UF2 (OScan1 tested offline) |
+| [**MCU-Link Base PA6 (dual-core LPC55S69)**](ports/lpc55s69/README.md) | Arm SWD / JTAG, Arm SWO, RISC-V JTAG / cJTAG (OScan1), Raw JTAG | VTref level shifting, nRESET, UART, USB HS | J3 ISP, BIN / HEX / [UF2](ports/lpc55s69/uf2/README.md) (OScan1 tested offline) |
 | [**Raspberry Pi Pico 1 (RP2040)**](ports/rp2040/README.md) | Arm SWD / JTAG, RISC-V JTAG / cJTAG, WCH SDI (10 MHz) / RVSWD (25 MHz) | Fixed 3.3 V, nRESET, UART0, USB Full Speed | BOOTSEL, standalone UF2 |
-| [**AGM AG32 (`AG32VF303` / `VF407` / `VH407` L100, TCX 48/32-pin)**](ports/ag32/QUICKSTART.md) | Arm SWD / JTAG, RISC-V JTAG, WCH SDI / RVSWD | Fixed 3.3 V, nRESET, UART0, USB Full Speed, 8-pad legacy / **16-pad header crossbar + zero-SDK remap & DAP flash** + 0-LUT fallback | Single-file `.bin` (`L48` / `Q32` / `L100`, embedded FPGA bitstream) |
+| [**AGM AG32 (`AG32VF303` / `VF407` / `VH407` L100, TCX 48/32-pin)**](ports/ag32/QUICKSTART.md) | Arm SWD / JTAG, RISC-V JTAG / cJTAG (OScan1, 4 MHz), WCH SDI / RVSWD | Fixed 3.3 V, nRESET, UART0, USB Full Speed, 8-pad legacy / **16-pad header crossbar + zero-SDK remap & DAP flash** + 0-LUT fallback | Single-file `.bin` (`L48` / `Q32` / `L100`, embedded FPGA bitstream) |
 
 **Pico 2 is the first ProbeX board with USB Full Speed.** At 30 MHz, two queued 4 KiB transfers to STM32F103ZET6 SRAM reached **1.069 MB/s read and 0.881 MB/s write** over SWD, including USB. JTAG reached **1.069 MB/s read and 0.880 MB/s write**.
 
@@ -121,7 +122,7 @@ After cJTAG, the first four-wire JTAG configuration that requests a TAP reset al
 
 **ProbeX Lite (akaLink Lite)** shares the HSLink Pro FGPIO scan engines. Four-wire JTAG supports 100 and 500 kHz and 1, 2, 3, 4, 5, 8, 10, 12, 15, 18, 20 and 30 MHz. Arm SWD uses 100 and 500 kHz and 1, 2, 3, 4, 8, 10, 12, 15, 18, 20 and 30 MHz. Arm SWD, Arm JTAG, RISC-V JTAG and cJTAG OScan1 span 100 kHz to 30 MHz. WCH SDI reference clocks span 100 kHz to 9 MHz and short-frame RVSWD spans 100 kHz to 20 MHz. Raw JTAG and cJTAG are also available. Use J103.7 for SWIO and J103.9 for SWCLK. The default akaLink Lite build targets TinyUF2.
 
-**Arm SWO on akaLink Lite (profile 6 only)** uses the existing TDO wire on J103.13 (PA09, UART2 RX DMA). Configure the target for NRZ, leave CDC DTR low and use SWD. Query CAPS on Arm `0x03/0x11` before START. Keep issuing READ even when the line is quiet. Capture has no time limit. STOP freezes the unread tail and keeps the UART reserved. Drain it with READ, then RELEASE to restore CDC and allow JTAG. A session reset or new HELLO discards the capture. The shared Pro image reports SWO unavailable.
+**Arm SWO on HPM builds (akaLink Lite profile 6 only; also supported on [MCU-Link Base PA6](ports/lpc55s69/SWO.zh-CN.md))** uses the existing TDO wire on J103.13 (PA09, UART2 RX DMA). Configure the target for NRZ, leave CDC DTR low and use SWD. Query CAPS on Arm `0x03/0x11` before START. Keep issuing READ even when the line is quiet. Capture has no time limit. STOP freezes the unread tail and keeps the UART reserved. Drain it with READ, then RELEASE to restore CDC and allow JTAG. A session reset or new HELLO discards the capture. The shared Pro image reports SWO unavailable.
 
 ```sh
 cmake -S . -B build/akalink-lite-uf2 -G Ninja -DCMAKE_BUILD_TYPE=Release -DTOOLCHAIN=nds-gcc \
@@ -212,9 +213,12 @@ Entering TinyUF2 from firmware via `enter_bootloader` requires a loader that han
    - **VID / PID**: `0x34B7` / `0x8003` (driverless WinUSB on Windows).
    - **Interfaces**: `ProbeX WinUSB Tunnel` (debug & peripherals) + `ProbeX Target UART` (CDC ACM serial).
 5. **Connect your toolchain**:
-   - **OpenOCD**: `hpm_probex` (RISC-V / WCH) or `hpm_probex_dap` (Arm SWD / JTAG).
-   - **probe-rs**: `hpmprobe` (`jtag`, `cjtag`, `armswd`, `armjtag`, `wchsdi`, `wchrvswd`).
-   - **openFPGALoader**: `openFPGALoader -c probex`.
+   - **[ProbeX for Keil MDK](https://github.com/probex-embedded/probex-keil-plugin)**: Native Arm Cortex-M AGDI debugger plugin for Keil µVision 5 on Windows (USB & TCP/IP, CMSIS DFP / `.flm`, Attach, Live Watch, Logic Analyzer waveforms, Event Recorder / RTX, SWO & RP2350 ETM history).
+   - **[ProbeX Debug for VS Code](https://github.com/probex-embedded/probex-debug-vsc-plugin)** & **[ProbeX Insight](https://github.com/probex-embedded/probex-insight)**: Native Cortex-M, RISC-V & WCH debugging workbenches (Desktop + WebUSB/WASM WebUI) with live waveforms, RTT/SWO, and RTOS timelines.
+   - **[ProbeX Host Tools](https://github.com/probex-embedded/probex-host-tools)**: `probex-desktop`, `probex-cli`, `probex-gdbserver` (GDB RSP), `probex-mcp` + `probexd`, and standalone SPI NOR / FPGA programmers.
+   - **[OpenOCD](https://github.com/probex-embedded/openocd)** (`probex-probe` branch): `probex-probe` (`interface/probex-probe.cfg` for RISC-V JTAG/cJTAG & WCH SDI/RVSWD) or `probex-probe-dap` (Arm SWD / JTAG).
+   - **[probe-rs](https://github.com/probex-embedded/probe-rs)** (`probex-probe` branch): `probex-probe` (`jtag`, `cjtag`, `armswd`, `armjtag`, `wchsdi`, `wchrvswd`, `wchrvswd-from-sdi`).
+   - **[openFPGALoader](https://github.com/probex-embedded/openFPGALoader)** (`probex-probe` branch): `openFPGALoader -c probex-probe` (legacy `-c probex` alias also works).
    - **Custom Host Tools / Automation**: Integrate directly over the open [ProbeX USB Protocol](docs/ProbeX-Protocol.md).
 
 HPM boards default to 115200 8N1. Only akaLink Lite requires DTR high
@@ -230,5 +234,7 @@ flow control.
 | Document | What It Covers |
 |---|---|
 | **[ProbeX USB Protocol Spec](docs/ProbeX-Protocol.md)** ([简体中文](docs/ProbeX-Protocol.zh-CN.md)) | Frozen wire frame format, session state machine, Control/RISC-V/Arm/Raw/WCH/SPI commands, full hex examples, and wire timing. |
+| **[Cortex-M Debug Capabilities & Validation](docs/Cortex-M-validation.md)** ([简体中文](docs/Cortex-M-validation.zh-CN.md)) | Cortex-M register batches, APv1/APv2 routing, FPB/DWT transactions, and hardware validation boundaries. |
 | **[GPIO/PIN Tunnel `0x12` Spec](docs/ProbeX-GPIO-Protocol.md)** | Pin leases, timed actions, edge capture, and ordered GPIO + SPI scripting. |
 | **[ADC/DAC/PWM (`0x13–0x15`)](docs/ProbeX-Analog-PWM-Protocol.md) & [CAN (`0x16`)](docs/ProbeX-CAN-Protocol.md)** | Peripheral tunnel protocol drafts. |
+| **[Firmware Internal API Groups](docs/Firmware-API.md)** | Doxygen module index for PAL, Board HAL, transport, target, USB, and UF2 bootloader layers. |

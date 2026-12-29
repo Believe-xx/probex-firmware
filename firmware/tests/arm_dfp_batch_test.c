@@ -1546,7 +1546,9 @@ static void check_bidirectional_batch(void)
     sequences = false;
 }
 
-#ifdef PROBEX_SWD_WINDOW_30
+#ifdef PROBEX_SWD_WINDOW
+bool probex_swd_window_ready(void) { return !sequences; }
+
 bool probex_swd_window_word(uint8_t request, uint32_t *value, bool *wait)
 {
     uint8_t ack = 0U;
@@ -1793,6 +1795,118 @@ static void check_apv2_jtag_point(const probex_session_t *session)
     reset_wire();
 }
 
+static void check_apv2_dwt_receipt(void)
+{
+    /* Install a four-byte write watchpoint on a halted M33. */
+    const probex_session_t session = {.hello_complete = true, .nonce = 1U, .host_max_rx_body = 60U};
+    static const mem_step_t steps[] = {
+        {8, 0}, {2, 0x2ba03477}, {8, 1}, {2, 48}, {8, 5}, {4, 1},
+        {8, 0xdf0}, {15, 0x24770011}, {7, 0}, {6, 0},
+        {8, 0xd00}, {3, 0x42}, {6, 0},
+        {5, ARM_CORE_CPUID}, {15, 0x410fd210}, {6, 0},
+        {5, ARM_CORE_DHCSR}, {15, 0x30000}, {6, 0},
+        {5, 0xe000ed30}, {15, 0}, {6, 0},
+        {5, 0xe000edfc}, {15, 1U << 24}, {6, 0},
+        {5, 0xe0001000}, {15, 1U << 28}, {6, 0},
+        {5, 0xe0001028}, {15, 10U << 27}, {6, 0},
+        {5, 0xe0001020}, {15, 0x1234}, {6, 0},
+        {5, 0xe0001028}, {13, 0}, {6, 0},
+        {5, 0xe0001028}, {15, 0}, {6, 0},
+        {5, 0xe0001020}, {13, 0x2000}, {6, 0},
+        {5, 0xe0001020}, {15, 0x2000}, {6, 0},
+        {5, 0xe0001028}, {13, 0x815}, {6, 0},
+        {5, 0xe0001028}, {15, 0x815}, {6, 0},
+    };
+    uint8_t body[28] = {11, 7, [8] = 1, [24] = 3, 1, 4, 0};
+    probex_store_le32(body + 4, 1000000U);
+    probex_store_le32(body + 12, 0x2000U);
+    probex_store_le64(body + 16, UINT64_C(0x100000000));
+    tunnel_frame_t request = {.body = body, .body_length = sizeof(body)};
+    reset_wire();
+    s_jtag_attached = s_jtag_v1 = true;
+    set_mem_steps(steps, sizeof(steps) / sizeof(*steps));
+    assert(tunnel_arm_native_handle(&session, &request, &s_reply) == PROBER_STATUS_OK);
+    assert(s_reply.body[0] == 7 && !s_reply.body[1] && !s_reply.body[2]);
+    uint8_t receipt[60];
+    assert(s_reply.body_length == sizeof(receipt) && s_mem_step == s_mem_steps_count);
+    memcpy(receipt, s_reply.body, sizeof(receipt));
+    const uint32_t expected[] = {0x1234, 0, 0, 0x2000, 0, 0x815, 0};
+    for (unsigned i = 0; i < sizeof(expected) / sizeof(*expected); ++i)
+        assert(probex_load_le32(receipt + 32 + 4 * i) == expected[i]);
+
+    /* RESULT replays the full receipt without another access to the AP. */
+    body[1] = 9;
+    probex_store_le32(body + 12, 0U);
+    request.body_length = 24;
+    memset(s_reply.body, 0, sizeof(receipt));
+    assert(tunnel_arm_native_handle(&session, &request, &s_reply) == PROBER_STATUS_OK);
+    assert(s_reply.body_length == sizeof(receipt) && !memcmp(receipt, s_reply.body, sizeof(receipt)));
+    reset_wire();
+}
+
+static void check_core_apv1_banked(const probex_session_t *session)
+{
+    static const mem_step_t steps[] = {
+        {8, 0}, {3, 0}, {14, 0x52},
+        {5, ARM_CORE_DHCSR}, {15, 0}, {14, 0x30000}, {6, 0},
+        {5, ARM_CORE_DHCSR}, {14, 0}, {6, 0}, {8, 0x10},
+        {11, 0}, {14, 0xbeef}, {6, 0},
+        {5, 1}, {3, 0}, {11, 0x30000}, {14, 0xabcd}, {6, 0},
+        {5, 2}, {3, 0}, {11, 0x30000}, {14, 0x1234}, {6, 0},
+        {8, 0}, {5, ARM_CORE_DCRDR}, {13, 0xbeef}, {14, 0}, {6, 0},
+    };
+    uint8_t body[18] = {[5] = 2, [7] = 1, [13] = 2};
+    probex_store_le32(body, 100000U);
+    tunnel_frame_t request = {.body = body, .body_length = sizeof(body)};
+    reset_wire();
+    set_mem_steps(steps, sizeof(steps) / sizeof(*steps));
+    assert(handle_arm_core_register_batch(session, &request, &s_reply) == PROBER_STATUS_OK);
+    assert(s_reply.body_length == 11 && !s_reply.body[1] && !s_reply.body[6]);
+    assert(probex_load_le32(s_reply.body + 2) == 0xabcd);
+    assert(probex_load_le32(s_reply.body + 7) == 0x1234);
+    assert(s_mem_step == s_mem_steps_count && !s_bus_open && s_stops == 1);
+}
+
+static void check_core_apv2_banked(const probex_session_t *session)
+{
+    /* Keep SELECT1 intact. Poll BD0 twice without repeating the BD1 write. */
+    static const mem_step_t steps[] = {
+        {8, 0}, {2, 0x2ba03477}, {8, 1}, {2, 48}, {8, 5}, {4, 0x1234},
+        {8, 0x98765df0}, {6, 0}, {15, 0}, {14, 0x24770011},
+        {7, 0}, {14, 0}, {6, 0}, {8, 0x98765d00}, {3, 0}, {14, 0xc2000052},
+        {6, 0}, {1, 0xc2000042}, {3, 0}, {14, 0xc2000042}, {6, 0},
+        {5, ARM_CORE_DHCSR}, {15, 0}, {14, 0x30000}, {6, 0},
+        {5, ARM_CORE_DHCSR}, {14, 0}, {6, 0}, {8, 0x98765d10},
+        {11, 0}, {14, 0xbeef}, {6, 0},
+        {5, 1}, {3, 0}, {11, 0x20000}, {14, 0xdead}, {6, 0},
+        {3, 0}, {11, 0x30000}, {14, 0xabcd}, {6, 0},
+        {5, 2}, {3, 0}, {11, 0x30000}, {14, 0x1234}, {6, 0},
+        {8, 0x98765d00},
+        {5, ARM_CORE_DCRDR}, {13, 0xbeef}, {14, 0}, {6, 0},
+        {1, 0xc2000052}, {14, 0}, {6, 0},
+    };
+    uint8_t body[26] = {[5] = 0x82, [7] = 1, [13] = 2};
+    probex_store_le32(body, 1000000U);
+    probex_store_le64(body + 18U, UINT64_C(0x123498765000));
+    tunnel_frame_t request = {.body = body, .body_length = sizeof(body)};
+    reset_wire();
+    set_mem_steps(steps, sizeof(steps) / sizeof(*steps));
+    assert(handle_arm_core_register_batch(session, &request, &s_reply) == PROBER_STATUS_OK);
+    assert(s_reply.body_length == 11 && !s_reply.body[1] && !s_reply.body[6]);
+    assert(probex_load_le32(s_reply.body + 2) == 0xabcd);
+    assert(probex_load_le32(s_reply.body + 7) == 0x1234);
+    assert(s_mem_step == s_mem_steps_count && !s_bus_open && s_stops == 1);
+
+    /* If bank zero cannot be selected, never restore CSW through BD0. */
+    reset_wire();
+    set_mem_steps(steps, sizeof(steps) / sizeof(*steps));
+    s_mem_failure = s_mem_steps_count - 8;
+    s_mem_failure_valid = false;
+    assert(handle_arm_core_register_batch(session, &request, &s_reply) == PROBER_STATUS_IO_FAULT);
+    assert(s_mem_step == s_mem_failure + 1 && !s_bus_open && s_stops == 1);
+    reset_wire();
+}
+
 static void check_core_apv2(const probex_session_t *session)
 {
     /* One selection and CSW save/restore around a mixed read/write batch. */
@@ -1920,6 +2034,20 @@ static unsigned wait_prefix(mem_step_t *wire, const mem_step_t *steps, unsigned 
 
 static void check_borrowed_csw(void)
 {
+#if defined(PROBEX_SWD_SAMPLE_REQUIRES_ORUNDETECT_OFF) && defined(PROBEX_ENABLE_ARM_STRICT_DUMP)
+    /* SELECT must precede CTRL/STAT even if the last raw access left
+     * DPBANKSEL at 2. No AP request is allowed with ORUNDETECT set. */
+    const mem_step_t banked_overrun[] = {{8U, 2U}, {8U, 0x02000000U}, {6U, 1U}};
+    reset_wire();
+    set_mem_steps(banked_overrun, 3U);
+    assert(probex_swd_start(1000000U));
+    uint32_t select = 2U;
+    uint8_t ack;
+    assert(probex_swd_exchange(8U, &select, &ack, NULL) && ack == 1U);
+    probex_swd_stop();
+    assert(arm_dap_sample_begin(1000000U, 2U, 0x20000000U) == PROBER_STATUS_UNAVAILABLE);
+    assert(!s_bus_open && s_mem_step == 3U);
+#endif
     /* A non-default original mode must survive a banked sample. */
 #if defined(PROBEX_SWD_SAMPLE_REQUIRES_ORUNDETECT_OFF) && defined(PROBEX_ENABLE_ARM_STRICT_DUMP)
     /* With ORUNDETECT set we must select DP bank zero, check CTRL/STAT
@@ -2022,7 +2150,7 @@ int main(void)
     check_transaction_limit();
     check_transactions();
     check_register_window(true);
-#ifdef PROBEX_SWD_WINDOW_30
+#ifdef PROBEX_SWD_WINDOW
     check_window_wait();
 #endif
     check_register_window(false);
@@ -2046,7 +2174,10 @@ int main(void)
     assert(probex_load_le16(s_reply.body + 6U) == 0xfef5U && probex_load_le32(s_reply.body + 8U) == 20000U);
     check_legacy_core_release(&session);
     check_core_apv2(&session);
+    check_core_apv1_banked(&session);
+    check_core_apv2_banked(&session);
     check_apv2_jtag_point(&session);
+    check_apv2_dwt_receipt();
     check_apv2_extensions(&session);
 #else
     assert(probex_load_le16(s_reply.body + 2U) == 0U && probex_load_le16(s_reply.body + 4U) == 0xdffbU);

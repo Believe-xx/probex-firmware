@@ -126,6 +126,8 @@ void riscv_dtm_invalidate(void);
 /** Select a four-wire JTAG chain for this transport generation. TAPs are
  * ordered from TDO to TDI. Use (0xff, NULL, 0) to restore auto-detection. */
 probex_status_t riscv_dtm_set_jtag_chain(uint8_t active, const uint8_t *ir_lengths, uint8_t count);
+/** True only after discovery has confirmed a single TAP. */
+bool riscv_dtm_single_tap(void);
 /** Check whether discovery recognized the GD32VF103 DTM and companion TAP.
  * @return True when both TAPs were recognized.
  */

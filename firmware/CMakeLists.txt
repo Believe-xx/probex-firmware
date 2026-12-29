@@ -219,6 +219,11 @@ elseif(PROBEX_BOARD STREQUAL "hslink_pro")
         *(.text.finish_deferred_mode .text.usbd_event_ep_*_complete_handler)
         *(.text.probex_pal_watchdog_kick .text.ewdg_refresh .text.probex_usb_take_reboot_request)
         *(.text.probex_hpm_sampling_irq_active .text.probex_board_cdc_tx_ready .text.uart_unlock)
+        /* VTref polling remains live during word-paced SWD. A cold Flash
+         * fetch at the first ADC completion can delay the 5 us timer IRQ. */
+        *board_io.c.obj(.text.commit_voltage_sample* .rodata.s_voltage_presets
+                        .text.set_port .text.set_power)
+        *(.text.cdc_uart_bridge_is_open .text.probex_spi_poll)
         /* Shared RVSWD and the scheduled SWD reader follow this group. */
     ]=])
 endif()
@@ -488,6 +493,12 @@ endif()
 
 if(PROBEX_BOARD STREQUAL "hslink_pro" OR PROBEX_BOARD STREQUAL "akalink_lite")
     if(PROBEX_BOARD STREQUAL "akalink_lite")
+        if(probex_nds_layout)
+            # Word-aligning every byte flag pushes .bss across the next
+            # 2 KiB USB queue-head boundary. Keep explicit DMA alignment
+            # and the full stack, but use natural alignment for C globals.
+            target_compile_options(app PRIVATE $<$<COMPILE_LANGUAGE:C>:-malign-data=natural>)
+        endif()
         if(CUSTOM_TARGET_TRIPLET STREQUAL "riscv64-zephyr-elf")
             target_compile_options(app PRIVATE -msave-restore)
         endif()
@@ -534,7 +545,6 @@ if(PROBEX_BOARD STREQUAL "hslink_pro" OR PROBEX_BOARD STREQUAL "akalink_lite")
     target_compile_definitions(app PRIVATE
         PROBEX_ENABLE_ARM_STRICT_DUMP=1
         PROBEX_ARM_FAST_IR=1
-        PROBEX_SWD_WINDOW_30=1
         PROBEX_SWD_SAMPLE_REQUIRES_ORUNDETECT_OFF=1
         PROBEX_ENABLE_ARM_PACED_RTT=1
         PROBEX_LIMIT_DEBUG_ILM=1
@@ -562,7 +572,7 @@ if(PROBEX_BOARD STREQUAL "hslink_pro" OR PROBEX_BOARD STREQUAL "akalink_lite")
         boards/hslink_pro/scan_d25.S
         boards/hslink_pro/cjtag.c
         boards/hslink_pro/wch_io.c
-        src/jtag/cjtag_gpio.c
+        boards/common/cjtag_gpio.c
     )
 elseif(PROBEX_BOARD STREQUAL "probex_ob")
     set(PROBEX_OB_JTAG_GUARD_25MHZ "5" CACHE STRING "Extra DMI idle clocks for ProbeX OB four-wire JTAG at 25 MHz")
@@ -605,8 +615,8 @@ elseif(PROBEX_BOARD STREQUAL "probex_ob")
         boards/probex_ob/jtag_scan_d25.S
         boards/probex_ob/jtag_dmi_kernels.S
         boards/probex_ob/cjtag_ob.c
-        src/jtag/cjtag_gpio.c
-        src/jtag/cjtag_raw.c
+        boards/common/cjtag_gpio.c
+        boards/common/cjtag_raw.c
     )
 else()
     sdk_compile_definitions(-DPROBEX_USE_SCAN_OVERLAY=1)
@@ -616,7 +626,7 @@ else()
     target_compile_definitions(app PRIVATE
         "PROBEX_CDC_UART_PINS=\"board_pins_evk.h\""
         PROBEX_ARM_FAST_IR=1
-        PROBEX_SWD_WINDOW_30=1
+        PROBEX_SWD_WINDOW=1
         PROBEX_LITE_FGPIO_PACED=1
         "PROBER_PACED_RAMFUNC=PROBER_DEBUG_RAMFUNC"
         "PROBEX_PACED_BUFFER_COUNT=${PROBEX_PACED_BUFFER_COUNT}"
@@ -649,8 +659,8 @@ else()
         boards/common/fgpio/fgpio_wch_rvswd.c
         boards/common/probex_board_cjtag_asm.S
         boards/common/probex_board_cjtag_fixed_d25.S
-        src/jtag/cjtag_gpio.c
-        src/jtag/cjtag_raw.c
+        boards/common/cjtag_gpio.c
+        boards/common/cjtag_raw.c
     )
 endif()
 
