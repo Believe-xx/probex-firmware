@@ -194,6 +194,13 @@ probex_status_t riscv_debug_enumerate_triggers(uint8_t xlen_bytes, uint16_t *tri
     return PROBER_STATUS_OK;
 }
 
+static bool tdata3_optional_missing(probex_status_t status)
+{
+    const uint8_t err = g_rd_debug.info.last_cmderr;
+    return (status == PROBER_STATUS_UNAVAILABLE && err == 2U) ||
+           (status == PROBER_STATUS_IO_FAULT && err == 3U);
+}
+
 probex_status_t riscv_debug_get_trigger(uint16_t index, uint8_t xlen_bytes, riscv_trigger_info_t *info)
 {
     probex_status_t status;
@@ -215,8 +222,15 @@ probex_status_t riscv_debug_get_trigger(uint16_t index, uint8_t xlen_bytes, risc
     if (status != PROBER_STATUS_OK)
         return status;
     status = riscv_debug_read_register(CSR_TDATA3, xlen_bytes, &info->tdata3);
-    if (status != PROBER_STATUS_OK)
+    if (tdata3_optional_missing(status)) {
+        /* Optional CSR tdata3 (0x7A3) may be unimplemented (cmderr=2/3). */
+        status = rd_clear_abstract_error();
+        if (status != PROBER_STATUS_OK)
+            return status;
+        info->tdata3 = 0U;
+    } else if (status != PROBER_STATUS_OK) {
         return status;
+    }
 
     info->type = trigger_type(info->tdata1, xlen_bytes);
     info->kind = decode_trigger_kind(info->tdata1);
@@ -339,6 +353,9 @@ probex_status_t riscv_debug_configure_trigger_match(uint16_t index, uint8_t xlen
         goto cleanup;
     }
     status = riscv_debug_write_register(CSR_TDATA3, xlen_bytes, 0U);
+    if (tdata3_optional_missing(status)) {
+        status = rd_clear_abstract_error();
+    }
     if (status != PROBER_STATUS_OK) {
         goto cleanup;
     }
@@ -389,7 +406,11 @@ probex_status_t riscv_debug_clear_trigger(uint16_t index, uint8_t xlen_bytes)
     if (status != PROBER_STATUS_OK) {
         return status;
     }
-    return riscv_debug_write_register(CSR_TDATA3, xlen_bytes, 0U);
+    status = riscv_debug_write_register(CSR_TDATA3, xlen_bytes, 0U);
+    if (tdata3_optional_missing(status)) {
+        return rd_clear_abstract_error();
+    }
+    return status;
 }
 #else
 typedef int probex_tu_disabled_t;

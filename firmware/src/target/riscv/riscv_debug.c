@@ -2407,10 +2407,11 @@ static probex_status_t read_register_snapshot_item(riscv_debug_register_batch_t 
 }
 
 PROBER_DEBUG_RAMFUNC
-static probex_status_t progbuf_csr_access(uint16_t csr, uint64_t *value, bool write)
+probex_status_t rd_progbuf_csr_access(uint16_t csr, uint64_t *value, bool write)
 {
     uint64_t saved_s0 = 0U;
     uint32_t abstractcs = 0U;
+    uint8_t op_cmderr = 0U;
     probex_status_t status;
     probex_status_t restore_status;
 
@@ -2428,6 +2429,7 @@ static probex_status_t progbuf_csr_access(uint16_t csr, uint64_t *value, bool wr
     if (write) {
         status = rd_abstract_write_register_raw(GPR_S0_ABSTRACT_REGNO, 4U, (uint32_t)*value, false);
         if (status != PROBER_STATUS_OK) {
+            op_cmderr = g_rd_debug.info.last_cmderr;
             goto restore;
         }
     }
@@ -2448,15 +2450,18 @@ static probex_status_t progbuf_csr_access(uint16_t csr, uint64_t *value, bool wr
         status = rd_wait_abstract_idle(&abstractcs);
     }
     if (status == PROBER_STATUS_OK) {
-        const uint8_t cmderr = (uint8_t)((abstractcs & ABSTRACTCS_CMDERR_MASK) >> 8U);
-        g_rd_debug.info.last_cmderr = cmderr;
-        status = rd_map_cmderr(cmderr);
-        if (cmderr != 0U) {
+        op_cmderr = (uint8_t)((abstractcs & ABSTRACTCS_CMDERR_MASK) >> 8U);
+        g_rd_debug.info.last_cmderr = op_cmderr;
+        status = rd_map_cmderr(op_cmderr);
+        if (op_cmderr != 0U) {
             (void)rd_dmi_write(DMI_DM_ABSTRACTCS, ABSTRACTCS_CMDERR_MASK);
         }
     }
     if (status == PROBER_STATUS_OK && !write) {
         status = rd_abstract_read_register_raw(GPR_S0_ABSTRACT_REGNO, 4U, value);
+        if (status != PROBER_STATUS_OK) {
+            op_cmderr = g_rd_debug.info.last_cmderr;
+        }
     }
 restore:
     (void)rd_clear_abstract_error();
@@ -2464,6 +2469,10 @@ restore:
     if (restore_status != PROBER_STATUS_OK) {
         rd_invalidate_context();
         return restore_status;
+    }
+    if (status != PROBER_STATUS_OK && op_cmderr != 0U) {
+        /* Preserve the failing CSR command's cmderr across s0 restore. */
+        g_rd_debug.info.last_cmderr = op_cmderr;
     }
     return status;
 }
@@ -2521,7 +2530,7 @@ static probex_status_t register_batch_item(uint16_t regno, uint8_t width_bytes, 
      * Program Buffer. Fall back transparently via progbuf on RV32. */
     if (status == PROBER_STATUS_UNAVAILABLE && g_rd_debug.info.last_cmderr == 2U &&
         regno < 0x1000U && width_bytes == 4U && g_rd_debug.info.progbufsize >= 2U) {
-        status = progbuf_csr_access(regno, value, write);
+        status = rd_progbuf_csr_access(regno, value, write);
     }
     if ((status == PROBER_STATUS_OK) && (width_bytes == 8U)) {
         /* Transfer width does not establish hart XLEN (RV32+D). */
@@ -2661,7 +2670,7 @@ static probex_status_t step_with_dcsr(uint8_t width, uint64_t dcsr, bool interru
         if (status == PROBER_STATUS_UNAVAILABLE && g_rd_debug.info.last_cmderr == 2U &&
             width == 4U && g_rd_debug.info.progbufsize >= 2U) {
             uint64_t tmp = step_dcsr;
-            status = progbuf_csr_access(CSR_DCSR, &tmp, true);
+            status = rd_progbuf_csr_access(CSR_DCSR, &tmp, true);
         }
     } else {
         status = riscv_debug_write_register(CSR_DCSR, width, step_dcsr);
@@ -2684,7 +2693,7 @@ static probex_status_t step_with_dcsr(uint8_t width, uint64_t dcsr, bool interru
         cleanup_status = rd_abstract_read_register_raw(CSR_DCSR, width, &stopped_dcsr);
         if (cleanup_status == PROBER_STATUS_UNAVAILABLE && g_rd_debug.info.last_cmderr == 2U &&
             width == 4U && g_rd_debug.info.progbufsize >= 2U) {
-            cleanup_status = progbuf_csr_access(CSR_DCSR, &stopped_dcsr, false);
+            cleanup_status = rd_progbuf_csr_access(CSR_DCSR, &stopped_dcsr, false);
         }
     }
     if (status == PROBER_STATUS_OK && cleanup_status == PROBER_STATUS_OK && ((stopped_dcsr >> 6U) & 7U) == 3U) {
@@ -2699,7 +2708,7 @@ static probex_status_t step_with_dcsr(uint8_t width, uint64_t dcsr, bool interru
         if (cleanup_status == PROBER_STATUS_UNAVAILABLE && g_rd_debug.info.last_cmderr == 2U &&
             width == 4U && g_rd_debug.info.progbufsize >= 2U) {
             uint64_t tmp = stopped_dcsr;
-            cleanup_status = progbuf_csr_access(CSR_DCSR, &tmp, true);
+            cleanup_status = rd_progbuf_csr_access(CSR_DCSR, &tmp, true);
         }
     }
     if (cleanup_status != PROBER_STATUS_OK) {

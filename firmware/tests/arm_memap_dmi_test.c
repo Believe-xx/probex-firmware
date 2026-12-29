@@ -68,9 +68,16 @@ static uint32_t s_sba_addr;
 static uint32_t s_sba_sbcs;
 static uint32_t s_s0_val = 0xCAFEBABEU;
 static uint32_t s_dcsr_val = 0x40000003U;
+static uint32_t s_misa_val = 0x40101105U; /* RV32IMAC (MXL=1) */
+static uint32_t s_tselect_val;
+static uint32_t s_tdata1_val = 0x28001041U; /* mcontrol, dmode=1, action=debug, M=1, exec=1 */
+static uint32_t s_tdata2_val = 0x80001234U;
 static uint32_t s_abstract_cmderr;
 static uint32_t s_progbuf_exec_count;
+static uint32_t s_fence_i_exec_count;
 static bool s_dcsr_reject_abstract;
+static bool s_all_csr_reject_abstract;
+static uint8_t s_tdata3_progbuf_cmderr = 3U; /* 3=illegal insn, 2=unsupported */
 
 /* Event log for UnderReset sequencing */
 enum {
@@ -134,9 +141,16 @@ static void reset_mock_state(void)
     s_dmstat_poll_countdown = 0U;
     s_s0_val = 0xCAFEBABEU;
     s_dcsr_val = 0x40000003U;
+    s_misa_val = 0x40101105U;
+    s_tselect_val = 0U;
+    s_tdata1_val = 0x28001041U;
+    s_tdata2_val = 0x80001234U;
     s_abstract_cmderr = 0U;
     s_progbuf_exec_count = 0U;
+    s_fence_i_exec_count = 0U;
     s_dcsr_reject_abstract = false;
+    s_all_csr_reject_abstract = false;
+    s_tdata3_progbuf_cmderr = 3U;
     for (uint32_t i = 0U; i < 256U; ++i) {
         s_sba_mem[i] = 0x10000000U + i * 0x0101U;
     }
@@ -229,7 +243,8 @@ static void mock_dm_write_reg(uint32_t dm_reg, uint32_t val)
                 } else {
                     s_dm_regs[DMI_DM_DATA0] = s_s0_val;
                 }
-            } else if (regno == CSR_DCSR && s_dcsr_reject_abstract) {
+            } else if ((s_all_csr_reject_abstract && regno < 0x1000U) ||
+                       (regno == CSR_DCSR && s_dcsr_reject_abstract)) {
                 s_abstract_cmderr = 2U; /* not supported */
                 return;
             } else if (regno == CSR_DCSR) {
@@ -244,12 +259,32 @@ static void mock_dm_write_reg(uint32_t dm_reg, uint32_t val)
             ++s_progbuf_exec_count;
             uint32_t insn = s_dm_regs[DMI_DM_PROGBUF0];
             assert(s_dm_regs[DMI_DM_PROGBUF0 + 1U] == RISCV_INSN_EBREAK);
-            if (insn == (((uint32_t)CSR_DCSR << 20) | 0x00002473UL)) {
+            if (insn == RISCV_INSN_FENCE_I) {
+                ++s_fence_i_exec_count;
+            } else if (insn == (((uint32_t)CSR_DCSR << 20) | 0x00002473UL)) {
                 /* csrrs s0, dcsr, x0 */
                 s_s0_val = s_dcsr_val;
             } else if (insn == (((uint32_t)CSR_DCSR << 20) | 0x00041073UL)) {
                 /* csrrw x0, dcsr, s0 */
                 s_dcsr_val = s_s0_val;
+            } else if (insn == (((uint32_t)CSR_MISA << 20) | 0x00002473UL)) {
+                s_s0_val = s_misa_val;
+            } else if (insn == (((uint32_t)CSR_TSELECT << 20) | 0x00002473UL)) {
+                s_s0_val = s_tselect_val;
+            } else if (insn == (((uint32_t)CSR_TSELECT << 20) | 0x00041073UL)) {
+                s_tselect_val = s_s0_val;
+            } else if (insn == (((uint32_t)CSR_TDATA1 << 20) | 0x00002473UL)) {
+                s_s0_val = s_tdata1_val;
+            } else if (insn == (((uint32_t)CSR_TDATA1 << 20) | 0x00041073UL)) {
+                s_tdata1_val = s_s0_val;
+            } else if (insn == (((uint32_t)CSR_TDATA2 << 20) | 0x00002473UL)) {
+                s_s0_val = s_tdata2_val;
+            } else if (insn == (((uint32_t)CSR_TDATA2 << 20) | 0x00041073UL)) {
+                s_tdata2_val = s_s0_val;
+            } else if (insn == (((uint32_t)CSR_TDATA3 << 20) | 0x00002473UL) ||
+                       insn == (((uint32_t)CSR_TDATA3 << 20) | 0x00041073UL)) {
+                /* Optional CSR tdata3 (0x7A3) absent on AG32. */
+                s_abstract_cmderr = s_tdata3_progbuf_cmderr;
             } else {
                 s_abstract_cmderr = 3U; /* exception */
             }
@@ -504,31 +539,7 @@ bool probex_board_jtag_bind_dmi_stream_backend(uint32_t a, jtag_dmi_stream_backe
     (void)a; (void)b; return false;
 }
 uint32_t probex_board_jtag_half_period_cycles(uint32_t hz) { (void)hz; return 10U; }
-probex_status_t riscv_debug_read_memory_progbuf(uint64_t a, uint8_t s, uint8_t *d, size_t l)
-{
-    (void)a; (void)s; (void)d; (void)l; return PROBER_STATUS_UNAVAILABLE;
-}
-probex_status_t riscv_debug_write_memory_progbuf(uint64_t a, uint8_t s, const uint8_t *d, size_t l)
-{
-    (void)a; (void)s; (void)d; (void)l; return PROBER_STATUS_UNAVAILABLE;
-}
-probex_status_t rd_check_halted_hart_owner(uint32_t gen, uint32_t hart, uint8_t ver, uint32_t *st)
-{
-    (void)gen; (void)hart; (void)ver; (void)st;
-    return PROBER_STATUS_UNAVAILABLE;
-}
-probex_status_t rd_try_wch_sdi_aligned_memory(uint64_t a, uint8_t s, uint8_t *r, const uint8_t *w, size_t l, wch_sdi_memory_method_t m, bool *h)
-{
-    (void)a; (void)s; (void)r; (void)w; (void)l; (void)m;
-    *h = false;
-    return PROBER_STATUS_OK;
-}
-probex_status_t rd_try_wch_pair_memory(uint64_t a, uint8_t s, uint8_t *r, const uint8_t *w, size_t l, bool p, bool *h)
-{
-    (void)a; (void)s; (void)r; (void)w; (void)l; (void)p;
-    *h = false;
-    return PROBER_STATUS_OK;
-}
+bool wch_rvswd_data1_available(void) { return false; }
 probex_status_t probex_wch_sdi_data0_batch(uint32_t *r, const uint8_t *w, size_t c, uint32_t *cs)
 {
     (void)r; (void)w; (void)c; (void)cs;
@@ -812,6 +823,78 @@ static void test_dcsr_progbuf_fallback(void)
     printf("  [PASS] test_dcsr_progbuf_fallback\n");
 }
 
+static void test_fence_i_misa_progbuf_fallback(void)
+{
+    reset_mock_state();
+    s_all_csr_reject_abstract = true; /* AG32: all CSRs reject abstract cmderr=2 */
+    debug_transport_init();
+    assert(debug_transport_configure(DEBUG_TRANSPORT_ARM_MEMAP_DMI, 20000000U) == PROBER_STATUS_OK);
+    assert(riscv_debug_get_info(NULL) == PROBER_STATUS_OK);
+    assert(riscv_debug_select_hart(0U, NULL) == PROBER_STATUS_OK);
+    s_dm_regs[DMI_DM_DMCONTROL] = DMCONTROL_DMACTIVE;
+    s_dm_regs[DMI_DM_DATA0] = 0x11223344U;
+    s_dm_regs[DMI_DM_PROGBUF0] = 0xDEADBEEFU;
+    s_dm_regs[DMI_DM_PROGBUF0 + 1U] = 0xFEEDFACEU;
+    s_s0_val = 0xCAFEBABEU;
+    s_abstract_cmderr = 0U;
+
+    riscv_debug_fence_result_t res;
+    assert(riscv_debug_fence_i(4U, &res) == PROBER_STATUS_OK);
+    assert(res.primary_status == PROBER_STATUS_OK);
+    assert(res.cleanup_status == PROBER_STATUS_OK);
+    assert((res.flags & RISCV_DEBUG_FENCE_SUBMISSION_ATTEMPTED) != 0U);
+    assert((res.flags & RISCV_DEBUG_FENCE_COMPLETED) != 0U);
+    assert((res.flags & RISCV_DEBUG_FENCE_CONTEXT_RESTORED) != 0U);
+    assert(s_fence_i_exec_count == 1U);
+    assert(s_s0_val == 0xCAFEBABEU);
+    assert(s_dm_regs[DMI_DM_DATA0] == 0x11223344U);
+    assert(s_dm_regs[DMI_DM_PROGBUF0] == 0xDEADBEEFU);
+    assert(s_dm_regs[DMI_DM_PROGBUF0 + 1U] == 0xFEEDFACEU);
+    assert(s_abstract_cmderr == 0U);
+
+    debug_transport_release();
+    printf("  [PASS] test_fence_i_misa_progbuf_fallback\n");
+}
+
+static void test_get_trigger_optional_tdata3(void)
+{
+    riscv_trigger_info_t trig;
+
+    /* Case A: TDATA3 throws illegal instruction (cmderr=3) via progbuf */
+    reset_mock_state();
+    s_all_csr_reject_abstract = true;
+    s_tdata3_progbuf_cmderr = 3U;
+    debug_transport_init();
+    assert(debug_transport_configure(DEBUG_TRANSPORT_ARM_MEMAP_DMI, 20000000U) == PROBER_STATUS_OK);
+    assert(riscv_debug_get_info(NULL) == PROBER_STATUS_OK);
+
+    assert(riscv_debug_get_trigger(0U, 4U, &trig) == PROBER_STATUS_OK);
+    assert(trig.tdata1 == s_tdata1_val);
+    assert(trig.tdata2 == s_tdata2_val);
+    assert(trig.tdata3 == 0U);
+    assert(s_abstract_cmderr == 0U);
+    assert(s_s0_val == 0xCAFEBABEU);
+
+    /* clear_trigger also tolerates missing optional TDATA3 */
+    assert(riscv_debug_clear_trigger(0U, 4U) == PROBER_STATUS_OK);
+    assert(s_tdata1_val == 0U && s_tdata2_val == 0U);
+    assert(s_abstract_cmderr == 0U);
+
+    /* Case B: TDATA3 reports unsupported (cmderr=2) */
+    s_tdata1_val = 0x28001041U;
+    s_tdata2_val = 0x80005678U;
+    s_tdata3_progbuf_cmderr = 2U;
+    assert(riscv_debug_get_trigger(0U, 4U, &trig) == PROBER_STATUS_OK);
+    assert(trig.tdata1 == 0x28001041U);
+    assert(trig.tdata2 == 0x80005678U);
+    assert(trig.tdata3 == 0U);
+    assert(s_abstract_cmderr == 0U);
+    assert(s_s0_val == 0xCAFEBABEU);
+
+    debug_transport_release();
+    printf("  [PASS] test_get_trigger_optional_tdata3\n");
+}
+
 int main(void)
 {
     printf("Running ARM_MEMAP_DMI offline unit tests...\n");
@@ -820,6 +903,8 @@ int main(void)
     test_sbadata0_burst();
     test_under_reset_setresethaltreq();
     test_dcsr_progbuf_fallback();
-    printf("ALL ARM_MEMAP_DMI tests PASSED (5/5 suites).\n");
+    test_fence_i_misa_progbuf_fallback();
+    test_get_trigger_optional_tdata3();
+    printf("ALL ARM_MEMAP_DMI tests PASSED (7/7 suites).\n");
     return 0;
 }

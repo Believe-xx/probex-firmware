@@ -619,6 +619,7 @@ if [[ -d "${CHERRYUSB_DIR}" ]]; then
         tests/arm_memap_dmi_test.c src/target/arm_memap_dmi.c src/target/debug_transport.c \
         src/protocol/tunnel_control.c src/target/riscv/riscv_dtm.c src/target/riscv/riscv_dtm_batch.c \
         src/target/riscv/riscv_debug.c src/target/riscv/riscv_debug_sba.c \
+        src/target/riscv/riscv_debug_progbuf.c src/target/riscv/riscv_debug_trigger.c \
         src/target/riscv/riscv_debug_reset.c src/core/probex_memory.c src/jtag/jtag_tap.c \
         -o "${WORK}/arm_memap_dmi_test"
     "${WORK}/arm_memap_dmi_test"

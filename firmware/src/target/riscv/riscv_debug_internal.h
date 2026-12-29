@@ -241,6 +241,7 @@ probex_status_t rd_cjtag_access_register(uint32_t command, uint64_t prefix, uint
                                          unsigned *poll_count, probex_status_t *result);
 #endif
 probex_status_t rd_abstract_write_register_raw(uint16_t regno, uint8_t width_bytes, uint64_t value, bool postexec);
+probex_status_t rd_progbuf_csr_access(uint16_t csr, uint64_t *value, bool write);
 probex_status_t rd_discover_selected_hart_xlen(uint8_t *xlen_bytes);
 probex_status_t rd_probe_autoexec(uint32_t mask, bool *available);
 probex_status_t rd_enable_autoexec(uint32_t mask, bool direct);
