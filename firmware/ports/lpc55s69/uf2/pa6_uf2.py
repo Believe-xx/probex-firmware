@@ -8,8 +8,8 @@ import struct
 import time
 import zlib
 
-APP, CAPACITY = 0x10000, 0x3fe00
-BOARD, MAGIC = 0x36415058, 0x32465850
+APP, CAPACITY = 0x10000, 0x7fe00
+BOARD, MAGIC = 0x36415058, 0x33465850
 VID, NORMAL, LOADER = 0x34b7, 0x8003, 0x80a6
 PRODUCT = {NORMAL: "ProbeX MCU-Link PA6", LOADER: "ProbeX MCU-Link PA6 UF2"}
 
@@ -21,6 +21,8 @@ def check_vectors(image, start, maximum):
     if (sp != 0x20031800 or not reset & 1 or
             not start + 512 <= reset < start + len(image)):
         raise ValueError(f"Wrong vector table for 0x{start:x}")
+    if struct.unpack_from("<4I", image, 0x1f0) != (BOARD, MAGIC, start, APP + CAPACITY):
+        raise ValueError(f"Wrong PA6 direct-write layout or role for 0x{start:x}")
 
 
 def encode(app):
@@ -28,7 +30,7 @@ def encode(app):
     check_vectors(app, APP, CAPACITY)
     crc = zlib.crc32(app)
     manifest = struct.pack("<4I", MAGIC, BOARD, len(app), crc)
-    tags = struct.pack("<6I", 0xc8a72908, BOARD, 0x6192df0c, len(app), crc, 0)
+    tags = struct.pack("<7I", 0xc8a72908, BOARD, 0x6192df10, len(app), crc, MAGIC, 0)
     blocks = bytearray()
     for pos in range(0, len(app), 256):
         header = struct.pack("<8I", 0x0a324655, 0x9e5d5157, 0xa000, APP + pos,
@@ -96,6 +98,7 @@ def query(dev, seq, op, body=b""):
 
 
 def application(dev, enter=False, expected=None):
+    import usb.core
     import usb.util
     usb.util.claim_interface(dev, 0)
     try:
@@ -111,6 +114,12 @@ def application(dev, enter=False, expected=None):
             offset += length
         print(dev.serial_number, *fields)
         if enter:
+            try:
+                record = bytes(dev.ctrl_transfer(0xc0, 0x53, 0x5041, 6, 16, timeout=2000))
+            except usb.core.USBError as exc:
+                raise RuntimeError("Cannot confirm PA6 layout. Check USB or install factory via J3 ISP.") from exc
+            if record[:8] != struct.pack("<II", MAGIC, BOARD) or len(record) != 16:
+                raise RuntimeError("Legacy or missing PA6 manifest. Install factory via J3 ISP.")
             query(dev, 3, 10, b"\2")
         elif expected is not None:
             actual = bytes(dev.ctrl_transfer(0xc0, 0x53, 0x5041, 6, 16, timeout=2000))
@@ -129,6 +138,8 @@ def update(serial, blob):
         application(dev, enter=True)
         dev = find(serial, ports, LOADER, 15)
     try:
+        if dev.bcdDevice != 0x0200:
+            raise RuntimeError("PA6 direct-write UF2 needs loader 2.0. Install the new factory image via ROM ISP.")
         print(serial, "UF2 ready")
         if blob is None:
             return

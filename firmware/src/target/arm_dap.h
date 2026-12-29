@@ -53,6 +53,11 @@ typedef struct {
 } arm_dap_apv2_cache_t;
 
 /* Exactly one buffer. JTAG and wide addresses require extended block support. */
+/* Hold one incrementing CSW across RTT metadata, ring and cursor transfers.
+ * A successful begin must be paired with apv2_close and end_swd. */
+probex_status_t arm_dap_rtt_apv2_begin(arm_dap_apv2_window_t *window, uint32_t hz, uint64_t base);
+probex_status_t arm_dap_rtt_apv2_transfer(arm_dap_apv2_window_t *window, uint32_t hz, uint32_t address,
+                                         unsigned words, const uint8_t *write, uint8_t *read);
 probex_status_t arm_dap_apv2_memory(uint32_t hz, bool jtag, uint64_t base, uint64_t address,
                                     unsigned words, const uint8_t *write, uint8_t *read);
 probex_status_t arm_dap_apv2_open(arm_dap_apv2_window_t *window, bool jtag, uint64_t base);
@@ -61,6 +66,8 @@ probex_status_t arm_dap_apv2_read(uint32_t hz, uint64_t base, uint32_t address, 
 probex_status_t arm_dap_apv2_word(arm_dap_apv2_window_t *window, uint32_t address,
                                   uint32_t *value, bool write);
 probex_status_t arm_dap_apv2_close(arm_dap_apv2_window_t *window);
+/** Restore a standalone APv2 window and terminate its SWD link if owned. */
+probex_status_t arm_dap_finish_apv2(arm_dap_apv2_window_t *window);
 
 /** Configure a fixed DRW or banked BD0..BD3 window for timed SWD reads. */
 probex_status_t arm_dap_sample_apv2_begin(arm_dap_apv2_window_t *window, uint32_t hz,
@@ -222,8 +229,20 @@ probex_status_t arm_dap_window_read(unsigned offset, uint32_t *value, const uint
 probex_status_t arm_dap_window_end(void);
 /** End a standalone SWD transaction. Only drained managed operations may park SWCLK. */
 void arm_dap_end_swd(bool drained);
-/** Close the retained memory batch and release its link state. */
+/** Finish a full raw packet without claiming ownership of its posted AP state. */
+void arm_dap_release_packet(void);
+/** First sampled protocol error in this command, including an all-zero ACK. */
+typedef struct {
+    uint8_t request;
+    uint8_t ack;
+    bool sampled;
+} arm_swd_error_t;
+extern arm_swd_error_t g_arm_swd_error;
+void arm_dap_protocol_error(uint8_t request, uint8_t ack);
+/** Abort an incomplete batch without driving any further clocks. */
 void arm_dap_close_batch(void);
+/** End a drained memory batch with the required idle clocks, then release the pins. */
+void arm_dap_release_batch(void);
 /** Close a successful drained memory batch, allowing the board to briefly park the link. */
 void arm_dap_finish_batch(void);
 /** Prepare a sequential MEM-AP read before taking its first sample timestamp.
@@ -270,6 +289,7 @@ probex_status_t arm_dap_sample_flush(uint8_t data[4]);
 probex_status_t arm_dap_sample_end(uint8_t ap, bool park);
 #else
 static inline void arm_dap_close_batch(void) {}
+static inline void arm_dap_release_batch(void) {}
 static inline void arm_dap_finish_batch(void) {}
 #endif
 /** @} */

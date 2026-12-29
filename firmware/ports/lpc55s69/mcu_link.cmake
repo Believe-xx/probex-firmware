@@ -33,13 +33,25 @@ if(PROBEX_PA6_UF2)
     set(lite_uf2_address 0x10000)
     set(sdk_linker "${linker}")
     set(linker "${CMAKE_CURRENT_BINARY_DIR}/pa6-app.ld")
+    # The last 16 bytes of the vector page identify board, layout,
+    # image role (linked origin) and manifest location. A larger vector
+    # table must fail to link instead of overwriting the record.
     file(READ "${sdk_linker}" script)
+    string(REPLACE "} > m_interrupts"
+        "} > m_interrupts\n  .pa6_layout ORIGIN(m_interrupts) + 0x1f0 : { LONG(0x36415058) LONG(0x33465850) LONG(ORIGIN(m_interrupts)) LONG(0x8fe00) } > m_interrupts"
+        script "${script}")
+    set(boot_linker "${CMAKE_CURRENT_BINARY_DIR}/pa6-boot.ld")
+    file(WRITE "${boot_linker}" "${script}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${sdk_linker}")
     string(REPLACE "ORIGIN = 0x00000000, LENGTH = 0x00000200" "ORIGIN = 0x00010000, LENGTH = 0x00000200" script "${script}")
-    string(REPLACE "ORIGIN = 0x00000200, LENGTH = 0x00071E00" "ORIGIN = 0x00010200, LENGTH = 0x0003FC00" script "${script}")
+    string(REPLACE "ORIGIN = 0x00000200, LENGTH = 0x00071E00" "ORIGIN = 0x00010200, LENGTH = 0x0007FC00" script "${script}")
+    # Both cores share the application. The SDK's unused CPU1 region
+    # must not overlap the enlarged slot or its last (manifest) page.
+    string(REPLACE "ORIGIN = 0x00072000, LENGTH = 0x0002B800" "ORIGIN = 0x00090000, LENGTH = 0x0000D800" script "${script}")
     file(WRITE "${linker}" "${script}"
+        "\nASSERT(ORIGIN(m_core1_image) >= 0x90000, \"PA6 shared image overlap\")"
         "\nASSERT(ADDR(.interrupts) == 0x10000, \"PA6 app vectors\")"
-        "\nASSERT(ORIGIN(m_text) == 0x10200 && __DATA_END <= 0x4fe00, \"PA6 app layout\")"
+        "\nASSERT(ORIGIN(m_text) == 0x10200 && __DATA_END <= 0x8fe00, \"PA6 app layout\")"
         "\nASSERT(SIZEOF(.core1_code) == 0, \"PA6 requires a shared dual-core image\")"
         "\nASSERT(__RPMSG_SH_MEM_END__ <= 0x20032fe0, \"PA6 mailbox overlap\")\n")
 endif()

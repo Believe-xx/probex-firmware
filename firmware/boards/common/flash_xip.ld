@@ -66,10 +66,11 @@ SECTIONS
         __vector_ram_end__ = .;
     } > ILM
 
-    .fast : AT(__fast_load_addr__) ALIGN(8) {
+    .fast @PROBEX_FAST_ADDRESS@ : AT(__fast_load_addr__) ALIGN(8) {
         PROVIDE(__ramfunc_start__ = .);
 @PROBEX_HOT_SECTIONS@
         *(.fast)
+@PROBEX_DISPATCH_LAYOUT@
         *(.fast.*)
         /* The DM pipeline calls these prologues and epilogues for each scan. */
         *save-restore.o(.text .text.*)
@@ -80,7 +81,9 @@ SECTIONS
     .text (__vector_load_addr__ + SIZEOF(.vectors)) : {
         . = ALIGN(8);
         *(EXCLUDE_FILE (*save-restore.o) .text)
+@PROBEX_XIP_DISPATCH@
         *(EXCLUDE_FILE (*save-restore.o) .text*)
+        *(.setup_command)
         *(.rodata)
         *(.rodata*)
         *(.srodata)
@@ -278,13 +281,8 @@ SECTIONS
         .scan_arm_jtag { *(.scan_overlay.arm_jtag) . = ALIGN(8); }
         .scan_riscv { *(.scan_overlay.riscv) . = ALIGN(8); }
         .scan_cjtag { *(.scan_overlay.cjtag) . = ALIGN(8); }
-        .scan_hslink { *(.scan_overlay.hslink) . = ALIGN(8); }
-        .scan_hslink_swd { *(.scan_overlay.hslink_swd) . = ALIGN(8); }
         .scan_wch_sdi { *(.scan_overlay.wch_sdi) . = ALIGN(8); }
 @PROBEX_SCAN_OVERLAY_SECTIONS@        .scan_wch_rvswd {
-            /* Match the qualified RVSWD instruction fetch phase without
-             * shifting the shared overlay base or any other scan engine. */
-            . = (DEFINED(_probex_hslink_pro) && SIZEOF(.scan_hslink) != 0) ? ((24 - (__scan_overlay_start & 31)) & 31) : 0;
             *(.scan_overlay.wch_rvswd)
             . = ALIGN(8);
         }
@@ -295,13 +293,12 @@ SECTIONS
 
     __overlay_size__ = MAX(MAX(MAX(SIZEOF(.scan_arm_swd), SIZEOF(.scan_arm_jtag)),
                                MAX(SIZEOF(.scan_riscv), SIZEOF(.scan_cjtag))),
-                          MAX(MAX(SIZEOF(.scan_wch_sdi), SIZEOF(.scan_wch_rvswd)),
-                              MAX(SIZEOF(.scan_hslink), SIZEOF(.scan_hslink_swd))));
+                          MAX(SIZEOF(.scan_wch_sdi), SIZEOF(.scan_wch_rvswd)));
 @PROBEX_SCAN_OVERLAY_SIZES@    /* An empty final member has no Flash load address. Sum the image
      * sizes from the common load base, as OVERLAY packs them back to back. */
     __scan_flash_end = __scan_overlay_load
         + SIZEOF(.scan_arm_swd) + SIZEOF(.scan_arm_jtag) + SIZEOF(.scan_riscv) + SIZEOF(.scan_cjtag)
-        + SIZEOF(.scan_hslink) + SIZEOF(.scan_hslink_swd) + SIZEOF(.scan_wch_sdi) + SIZEOF(.scan_wch_rvswd)
+        + SIZEOF(.scan_wch_sdi) + SIZEOF(.scan_wch_rvswd)
         @PROBEX_SCAN_OVERLAY_LOAD_SIZE@;
     __scan_ilm_end = ALIGN(__scan_overlay_start + __overlay_size__, 8);
 
@@ -314,14 +311,23 @@ SECTIONS
         KEEP(*(.ahb_sram.*))
     } > AHB_SRAM
 
-    __last_addr__ = __scan_flash_end;
+    /* HSLink Pro keeps the DAP helpers beyond every replaceable scan
+     * image. They are loaded once, before the first transport request. */
+    .dap_ilm __scan_ilm_end : AT(__scan_flash_end) {
+        __dap_ilm_start = .;
+        *(.dap_ilm.*)
+        . = ALIGN(8);
+        __dap_ilm_end = .;
+    } > ILM
+    __dap_ilm_load = LOADADDR(.dap_ilm);
+    __last_addr__ = __scan_flash_end + SIZEOF(.dap_ilm);
     __fw_size__ = __last_addr__ - __app_load_addr__;
     ASSERT((__last_addr__ - ORIGIN(FLASH)) <= LENGTH(FLASH), "ProbeX Lite exceeds Flash region")
     ASSERT(!UF2_BUILD || _start == ORIGIN(FLASH) + 4, "TinyUF2 entry must follow the four-byte signature")
     ASSERT(!UF2_BUILD || (SIZEOF(.nor_cfg_option) == 0 && SIZEOF(.boot_header) == 0),
            "TinyUF2 application must not contain ROM boot headers")
 
-    ASSERT(__scan_ilm_end <= ORIGIN(ILM) + LENGTH(ILM) - @PROBEX_RAM_RESERVE@,
+    ASSERT(__dap_ilm_end <= ORIGIN(ILM) + LENGTH(ILM) - @PROBEX_RAM_RESERVE@,
            "ProbeX exceeds the usable ILM region")
     ASSERT(ADDR(.stack) + SIZEOF(.stack) <= ORIGIN(DLM) + LENGTH(DLM) - @PROBEX_RAM_RESERVE@,
            "ProbeX exceeds the usable DLM region")

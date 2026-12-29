@@ -54,11 +54,16 @@ static const mem_step_t *s_mem_steps;
 static unsigned s_mem_steps_count;
 static unsigned s_mem_step;
 static unsigned s_mem_failure;
+static bool s_inject_swd_protocol_error;
 static unsigned s_cleanup_failure;
 static unsigned s_final_failure;
 static uint8_t s_mem_failure_ack;
 static bool s_mem_failure_valid;
 static unsigned s_parks;
+static unsigned s_idle_tails;
+static unsigned s_extra_clocks;
+static uint8_t s_packet_idle;
+static bool s_rtt_fixture;
 static bool s_can_park;
 static bool s_fail_burst;
 static bool s_burst_wait;
@@ -82,6 +87,10 @@ static void reset_wire(void)
     s_sequence_cycles = 0U;
     s_starts = 0U;
     s_parks = 0U;
+    s_idle_tails = 0U;
+    s_extra_clocks = 0U;
+    s_packet_idle = 0U;
+    s_rtt_fixture = false;
     s_burst_calls = 0U;
     s_stops = 0U;
     s_wire_calls = 0U;
@@ -91,6 +100,9 @@ static void reset_wire(void)
     s_mem_steps_count = 0U;
     s_mem_step = 0U;
     s_mem_failure = UINT32_MAX;
+    s_inject_swd_protocol_error = false;
+    /* Direct handler tests bypass the per-command reset in tunnel_arm_handle. */
+    g_arm_swd_error.sampled = false;
     s_cleanup_failure = UINT32_MAX;
     s_final_failure = UINT32_MAX;
     s_mem_failure_ack = 2U;
@@ -113,6 +125,17 @@ bool probex_board_debug_gpio_available(void) { return true; }
 uint32_t probex_pal_cycles_hz(void) { return 100000000U; }
 void probex_pal_delay_us(uint32_t us) { s_pin_waits += us; }
 void arm_jtag_forget(void) {}
+bool arm_jtag_dap_in_idle(void) { return s_jtag_state == JTAG_TAP_RUN_TEST_IDLE; }
+probex_status_t arm_jtag_apv2_window(uint32_t address, unsigned words,
+                                     const uint8_t *write, uint8_t *read)
+{
+    (void)address;
+    (void)words;
+    (void)write;
+    (void)read;
+    assert(false); /* Only the PA6 ELF fixture drives the JTAG block engine. */
+    return PROBER_STATUS_UNAVAILABLE;
+}
 bool arm_jtag_active(void) { return s_jtag_attached; }
 bool arm_jtag_uses_protocol_v1(void) { return s_jtag_v1; }
 jtag_tap_state_t arm_jtag_raw_state(void) { return s_jtag_state; }
@@ -134,6 +157,7 @@ static void finish_memory(void)
 const probex_board_info_t *probex_board_info(void)
 {
     static probex_board_info_t board = {.swd_max_clock_hz = 1000000U, .arm_jtag_max_clock_hz = 1000000U};
+    board.swd_packet_idle_cycles = s_packet_idle;
     board.finish_swd_memory = s_can_park ? finish_memory : NULL;
     board.arm_core_banked_reads = true;
     board.jtag_trst_supported = s_trst_available;
@@ -225,6 +249,12 @@ bool debug_transport_jtag_execute(const uint8_t *cycles, uint8_t *tdo, size_t bi
 bool probex_swd_sequence(unsigned bits, bool drive, uint64_t tx, uint64_t *rx)
 {
     assert(s_bus_open);
+    if (bits <= 8U && drive && tx == 0U && rx == NULL && (!s_swd_phases || s_swd_phase == s_swd_phases_count)) {
+        assert(bits > 0U && !s_usb_reset && s_voltage_ok);
+        s_extra_clocks += bits;
+        ++s_idle_tails;
+        return true;
+    }
     ++s_wire_calls;
     s_cycles += s_sequence_cycles;
     if (s_swd_phases) {
@@ -274,6 +304,9 @@ bool probex_swd_exchange(uint8_t request, uint32_t *data, uint8_t *ack, uint8_t 
             *retries = s_mem_step == s_mem_failure && s_mem_failure_ack == 2U && !(request & 16U) ? 7U : 0U;
         const bool accepted = test_mem_exchange(request, data);
         *ack = accepted ? 1U : s_mem_failure_ack;
+        if (!accepted && s_mem_failure_valid && s_inject_swd_protocol_error) {
+            arm_dap_protocol_error(request, *ack);
+        }
         return accepted || s_mem_failure_valid;
     }
     assert(request == 2U && *data == 0U);
@@ -448,7 +481,13 @@ static void check_new_wire_operations(void)
     assert(s_mem_step == 16U && probex_load_le32(s_reply.body + 8U) == 0U);
     assert(probex_load_le64(s_reply.body + 12U) == 0x6eU);
 
-    assert(s_parks == 1U);
+    assert(s_parks == 1U && s_idle_tails == 1U);
+    reset_wire();
+    s_can_park = false;
+    set_mem_steps(k_read8, 16U);
+    assert(run(k_swd_mem, sizeof(k_swd_mem), 256U) == PROBER_STATUS_OK);
+    assert(s_parks == 0U && s_idle_tails == 1U && s_stops == 1U);
+    s_can_park = true;
     /* Preserve invalid wire responses even during borrowed CSW teardown. */
     for (unsigned step = 0U; step < 16U; ++step) {
         reset_wire();
@@ -457,7 +496,7 @@ static void check_new_wire_operations(void)
         s_mem_failure_ack = 7U;
         assert(run(k_swd_mem, sizeof(k_swd_mem), 256U) == PROBER_STATUS_IO_FAULT);
         check_prefix(0U, 0U, 7U);
-        assert(s_mem_step == step + 1U && s_parks == 0U);
+        assert(s_mem_step == step + 1U && s_parks == 0U && s_idle_tails == 0U);
     }
     s_can_park = false;
     reset_wire();
@@ -709,6 +748,7 @@ static void check_swd_target_select(void)
     assert(run(request, sizeof(request), 256U) == PROBER_STATUS_OK);
     check_prefix(1U, UINT16_MAX, 0U);
     assert(s_swd_phase == 13U && s_mem_step == 6U);
+    assert(s_idle_tails == 1U && !s_parks);
     assert(probex_load_le64(s_reply.body + 12U) == UINT64_C(0x110029272ba02477));
 
     reset_wire();
@@ -1081,6 +1121,20 @@ bool probex_swd_mem_ap_burst(unsigned words, const uint8_t *write, uint8_t *read
 
 bool probex_swd_rtt_read_burst(uint32_t address, unsigned words, uint8_t *read)
 {
+    if (s_rtt_fixture) {
+        /* An empty up-channel requires two reads in one retained batch. */
+        assert(s_bus_open && words == 6U && s_idle_tails == 0U);
+        memset(read, 0, 24U);
+        if (address == 0x20000000U) {
+            memcpy(read, "SEGGER RTT", sizeof("SEGGER RTT"));
+            probex_store_le32(read + 16U, 1U);
+        } else {
+            assert(address == 0x20000018U);
+            probex_store_le32(read + 4U, 0x20000100U);
+            probex_store_le32(read + 8U, 128U);
+        }
+        return true;
+    }
     assert(s_bus_open && window_index < 3U && words == lengths[window_index]);
     assert(read == window_data + offsets[window_index] * 4U);
     assert(address == 0x3f8U + offsets[window_index] * 4U);
@@ -1105,6 +1159,7 @@ static void check_full_window(void)
         assert(arm_dap_memory(100000U, 0U, 0x3f8U, 260U, write ? window_data : NULL,
                               write ? NULL : window_data, false) == PROBER_STATUS_OK);
         assert(!s_bus_open && window_index == 3U && s_mem_step == s_mem_steps_count);
+        assert(s_idle_tails == 1U && s_extra_clocks == 8U);
         assert(buffer[0] == 0U && buffer[1041] == 0U);
         for (unsigned i = 0; i < 1040U; ++i) {
             assert(window_data[i] == (i < 8U ? 1U : i < 1032U ? 2U : 3U));
@@ -1146,7 +1201,9 @@ static void check_apv2_paced_window(void)
         assert(arm_dap_sample_apv2_begin(&window, 100000U, base, banked ? 0xfffffff4U : 0xfffffffcU,
                                          banked) == PROBER_STATUS_OK);
         assert(s_mem_step == count && s_bus_open);
+        assert(s_idle_tails == 0U);
         assert(arm_dap_sample_apv2_end(&window, (uint32_t)base) == PROBER_STATUS_OK);
+        assert(s_idle_tails == 1U && s_parks == 0U);
         assert(s_mem_step == s_mem_steps_count && !s_bus_open);
     }
 }
@@ -1427,6 +1484,7 @@ static void check_transactions(void)
                                   write ? NULL : data, false) ==
                    (fault == 8U ? PROBER_STATUS_OK : PROBER_STATUS_IO_FAULT));
             assert(!s_bus_open && transactions == 1U + (fault >= 4U));
+            assert(s_idle_tails == (fault == 8U ? 1U : 0U));
             assert(s_mem_step == (fault == 3U ? 5U : fault < 8U ? fault + 1U : 8U));
             assert(probex_load_le32(data) == (write || fault < 8U ? 15U : 0x1234U));
         }
@@ -1482,6 +1540,7 @@ static void check_bidirectional_batch(void)
     assert(!arm_dap_read_batch_matches(1000000U, 0U));
     assert(arm_dap_memory(1000000U, 0U, 0x104U, 1U, NULL, data, true) == PROBER_STATUS_OK);
     assert(arm_dap_read_batch_matches(1000000U, 0U) && probex_load_le32(data) == 42U);
+    assert(s_idle_tails == 0U);
     assert(arm_dap_memory(1000000U, 0U, 0x100U, 1U, data, NULL, true) == PROBER_STATUS_IO_FAULT);
     assert(s_starts == 1U && !s_bus_open && s_mem_step == s_mem_steps_count);
     sequences = false;
@@ -1560,7 +1619,6 @@ static void check_register_window(bool fused)
 
 #ifdef PROBEX_ENABLE_ARM_NATIVE_DEBUG
 bool tunnel_riscv_debug_any_stream_active(void) { return false; }
-bool arm_jtag_dap_in_idle(void) { return s_jtag_state == JTAG_TAP_RUN_TEST_IDLE; }
 probex_status_t arm_jtag_core_begin(uint8_t ap, uint32_t address)
 {
     (void)ap;
@@ -1578,6 +1636,45 @@ probex_status_t arm_jtag_core_read(unsigned offset, uint32_t *value, const uint8
     (void)value;
     (void)selector;
     return PROBER_STATUS_UNAVAILABLE;
+}
+
+static void check_legacy_core_release(const probex_session_t *session)
+{
+    /* Native snapshot of a running core. No register capture is needed. */
+    static const mem_step_t snapshot_steps[] = {
+        {8U, 0U}, {3U, 0U}, {14U, 0x52U},
+        {5U, ARM_CORE_CPUID}, {15U, 0U}, {14U, 0x410fc241U}, {6U, 0U},
+        {5U, ARM_CORE_DHCSR}, {15U, 0U}, {14U, 0U}, {6U, 0U},
+    };
+    uint8_t snapshot[16] = {1U};
+    probex_store_le32(snapshot + 4U, 100000U);
+    tunnel_frame_t request = {.body = snapshot, .body_length = sizeof(snapshot)};
+    reset_wire();
+    set_mem_steps(snapshot_steps, sizeof(snapshot_steps) / sizeof(*snapshot_steps));
+    assert(tunnel_arm_native_handle(session, &request, &s_reply) == PROBER_STATUS_OK);
+    assert(s_reply.body[1] == PROBER_STATUS_OK && s_reply.body[2] == PROBER_STATUS_OK);
+    assert(s_mem_step == s_mem_steps_count && s_stops == 1U && s_idle_tails == 1U);
+
+    /* A register read and the final DCRDR restore share one idle tail. */
+    static const mem_step_t register_steps[] = {
+        {8U, 0U}, {3U, 0U}, {14U, 0x52U},
+        {5U, ARM_CORE_DHCSR}, {15U, 0U}, {14U, 0x30000U}, {6U, 0U},
+        {5U, ARM_CORE_DCRDR}, {15U, 0U}, {14U, 0xbeefU}, {6U, 0U},
+        {5U, ARM_CORE_DCRSR}, {13U, 1U}, {14U, 0U}, {6U, 0U},
+        {5U, ARM_CORE_DHCSR}, {15U, 0U}, {14U, 0x30000U}, {6U, 0U},
+        {5U, ARM_CORE_DCRDR}, {15U, 0U}, {14U, 0xabcdU}, {6U, 0U},
+        {5U, ARM_CORE_DCRDR}, {13U, 0xbeefU}, {14U, 0U}, {6U, 0U},
+    };
+    uint8_t registers[12] = {0};
+    probex_store_le32(registers, 100000U);
+    registers[5] = 1U; /* One register. */
+    registers[7] = 1U; /* R1. */
+    request = (tunnel_frame_t){.body = registers, .body_length = sizeof(registers)};
+    reset_wire();
+    set_mem_steps(register_steps, sizeof(register_steps) / sizeof(*register_steps));
+    assert(handle_arm_core_register_batch(session, &request, &s_reply) == PROBER_STATUS_OK);
+    assert(probex_load_le32(s_reply.body + 2U) == 0xabcdU);
+    assert(s_mem_step == s_mem_steps_count && s_stops == 1U && s_idle_tails == 1U);
 }
 
 static void check_apv2_extensions(const probex_session_t *session)
@@ -1740,6 +1837,22 @@ static void check_core_apv2(const probex_session_t *session)
     s_mem_failure_valid = false;
     assert(handle_arm_core_register_batch(session, &request, &s_reply) == PROBER_STATUS_IO_FAULT);
     assert(s_mem_step == s_mem_steps_count && !s_bus_open);
+    assert(s_reply.body_length != 4U); /* No ACK was sampled. */
+
+    /* A wire error replaces the register results, even for ACK 000. */
+    const uint8_t invalid_acks[] = {0U, 3U, 5U, 6U, 7U};
+    for (size_t i = 0; i < sizeof(invalid_acks) / sizeof(invalid_acks[0]); ++i) {
+        reset_wire();
+        set_mem_steps(steps, sizeof(steps) / sizeof(*steps));
+        s_mem_failure = 30U; /* AP DRW write to DCRSR for the first selector. */
+        s_mem_failure_ack = invalid_acks[i];
+        s_inject_swd_protocol_error = true;
+        assert(handle_arm_core_register_batch(session, &request, &s_reply) == PROBER_STATUS_IO_FAULT);
+        assert(!s_bus_open && s_mem_step == s_mem_failure + 1U);
+        const uint8_t expected[] = {0x53U, 1U, 13U, invalid_acks[i]};
+        assert(s_reply.body_length == sizeof(expected));
+        assert(memcmp(s_reply.body, expected, sizeof(expected)) == 0);
+    }
     reset_wire();
 }
 #endif
@@ -1824,6 +1937,7 @@ static void check_borrowed_csw(void)
         }
         assert(status == (failure == 12U ? PROBER_STATUS_OK : PROBER_STATUS_IO_FAULT));
         assert(!s_bus_open && s_mem_step == expected);
+        assert(s_idle_tails == (failure == 12U ? 1U : 0U));
         assert(arm_dap_sample_end(2U, false) == PROBER_STATUS_INVALID_STATE);
     }
 
@@ -1848,6 +1962,46 @@ static void check_borrowed_csw(void)
     }
 }
 
+static void check_rtt_stop_clocks(const probex_session_t *session)
+{
+    static const mem_step_t steps[] = {
+        {8U, 0U}, {3U, 0U}, {14U, 0x52U}, {6U, 0U}, {6U, 0U},
+    };
+    uint8_t body[12] = {0};
+    probex_store_le32(body, 0x20000000U);
+    probex_store_le32(body + 4U, 1000000U);
+    body[8] = 16U;
+    const tunnel_frame_t request = {.body = body, .body_length = sizeof(body)};
+
+    /* Unknown, one-clock and full-tail backends, respectively. */
+    const uint8_t packet_idle[] = {0U, 1U, 8U};
+    for (unsigned i = 0U; i < sizeof(packet_idle); ++i) {
+        reset_wire();
+        s_rtt_fixture = true;
+        s_packet_idle = packet_idle[i];
+        s_can_park = true;
+        set_mem_steps(steps, sizeof(steps) / sizeof(*steps));
+        assert(tunnel_arm_rtt_handle(session, &request, &s_reply) == PROBER_STATUS_OK);
+        assert(s_mem_step == s_mem_steps_count && s_starts == 1U && s_stops == 1U);
+        assert(s_extra_clocks == 8U - s_packet_idle);
+        assert(s_idle_tails == (s_packet_idle < 8U ? 1U : 0U));
+        assert(s_parks == 0U);
+
+        /* The header read completed, but only channel zero exists. A
+         * channel validation error must still pay the same idle tail. */
+        reset_wire();
+        s_rtt_fixture = true;
+        s_packet_idle = packet_idle[i];
+        body[11] = 1U;
+        set_mem_steps(steps, 4U);
+        assert(tunnel_arm_rtt_handle(session, &request, &s_reply) == PROBER_STATUS_INVALID_STATE);
+        assert(s_mem_step == 4U && s_stops == 1U && s_extra_clocks == 8U - s_packet_idle);
+        body[11] = 0U;
+    }
+    s_can_park = false;
+    reset_wire();
+}
+
 int main(void)
 {
     check_borrowed_csw();
@@ -1866,16 +2020,18 @@ int main(void)
     check_write_window();
     reset_wire();
     const probex_session_t session = {.hello_complete = true, .host_max_rx_body = 256U};
+    check_rtt_stop_clocks(&session);
     const uint8_t v2 = 2U;
     const tunnel_frame_t extended = {.opcode = ARM_OP_GET_DFP_CAPS, .body = &v2, .body_length = 1U};
     assert(handle_get_dfp_caps(&session, &extended, &s_reply) == PROBER_STATUS_OK);
-    assert(s_reply.body_length == 12U && s_reply.body[0] == 2U && probex_load_le16(s_reply.body + 2U) == 3U);
+    assert(s_reply.body_length == 12U && s_reply.body[0] == 2U && probex_load_le16(s_reply.body + 2U) == 0x7fU);
     const tunnel_frame_t caps_request = {.opcode = ARM_OP_GET_DFP_CAPS};
     assert(handle_get_dfp_caps(&session, &caps_request, &s_reply) == PROBER_STATUS_OK);
     assert(s_reply.body_length == 12U && s_reply.body[0] == 1U && s_reply.body[1] == 16U);
 #ifdef PROBEX_ENABLE_ARM_NATIVE_DEBUG
     assert(probex_load_le16(s_reply.body + 2U) == 0U && probex_load_le16(s_reply.body + 4U) == 0xfffbU);
     assert(probex_load_le16(s_reply.body + 6U) == 0xfef5U && probex_load_le32(s_reply.body + 8U) == 20000U);
+    check_legacy_core_release(&session);
     check_core_apv2(&session);
     check_apv2_jtag_point(&session);
     check_apv2_extensions(&session);
@@ -1886,7 +2042,7 @@ int main(void)
 
     assert(run(k_mixed, sizeof(k_mixed), 256U) == PROBER_STATUS_OK);
     check_prefix(3U, UINT16_MAX, 0U);
-    assert(s_wire_calls == 3U);
+    assert(s_wire_calls == 3U && s_idle_tails == 1U && !s_parks);
     assert(probex_load_le32(s_reply.body + 8U) == 0U && probex_load_le64(s_reply.body + 12U) == 0U);
     assert(probex_load_le32(s_reply.body + 20U) == 0U && probex_load_le64(s_reply.body + 24U) == UINT64_C(0x123456abcdef9087));
     assert(probex_load_le32(s_reply.body + 32U) == 1U && probex_load_le64(s_reply.body + 36U) == UINT32_C(0x2ba01477));
@@ -1898,7 +2054,7 @@ int main(void)
     s_can_park = true;
     assert(run(k_capture, sizeof(k_capture), 256U) == PROBER_STATUS_OK);
     check_prefix(1U, UINT16_MAX, 0U);
-    assert(s_wire_calls == 1U && s_parks == 0U);
+    assert(s_wire_calls == 1U && s_parks == 0U && s_idle_tails == 0U);
     s_can_park = false;
     assert(probex_load_le64(s_reply.body + 12U) == UINT64_C(0x123456abcdef9087));
 

@@ -371,10 +371,16 @@ mkdir -p "${WORK}/scan_overlay"
 printf '%s\n' '#include <stdbool.h>' 'bool probex_hpm_sampling_irq_active(void);' > "${WORK}/scan_overlay/hpm_board_hw.h"
 printf '%s\n' 'SCAN_IMAGE(SCAN_OVERLAY_SWD, 6, scan_arm_swd_6)' \
     'SCAN_IMAGE(SCAN_OVERLAY_SWD, 9, scan_arm_swd_9)' \
-    'SCAN_IMAGE(SCAN_OVERLAY_ARM_JTAG, 9, scan_arm_jtag_9)' > "${WORK}/scan_overlay/evk_scan_images.inc"
-for mode in PROBEX_USE_SCAN_OVERLAY; do
-    overlay_flags=("-D${mode}=1")
-    gcc -std=c11 -Wall -Wextra -Werror "${overlay_flags[@]}" -DPROBEX_SCAN_OVERLAY_ENABLED=1 \
+    'SCAN_IMAGE(SCAN_OVERLAY_ARM_JTAG, 9, scan_arm_jtag_9)' \
+    'SCAN_IMAGE(SCAN_OVERLAY_ARM_JTAG, 6, scan_arm_jtag_6)' \
+    'SCAN_IMAGE(SCAN_OVERLAY_WCH_RVSWD, 9, scan_wch_rvswd_9)' > "${WORK}/scan_overlay/evk_scan_images.inc"
+for mode in evk compact; do
+    overlay_flags=(-DPROBEX_USE_SCAN_OVERLAY=1 -DPROBEX_SCAN_OVERLAY_ENABLED=1)
+    if [[ "$mode" == compact ]]; then
+        overlay_flags+=(-DPROBEX_COMPACT_ILM=1 -DPROBEX_ENABLE_ARM=0 -DPROBEX_JTAG_COMPAT_IR_MAX_HZ=20000000U
+                        -ffunction-sections -fdata-sections -Wl,--gc-sections src/jtag/jtag_gpio.c)
+    fi
+    gcc -std=c11 -O2 -Wall -Wextra -Werror "${overlay_flags[@]}" \
         -I "${WORK}/scan_overlay" "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" \
         boards/common/scan_overlay.c tests/scan_overlay_test.c -o "${WORK}/scan_overlay_test"
     "${WORK}/scan_overlay_test"
@@ -545,12 +551,12 @@ gcc "${swo_flags[@]}" -DPROBEX_USB_PORT_CONFIG_HEADER=\"probex_usb_port_config.h
     src/usb/probex_vendor_tx_slots.c -o "${WORK}/akalink_swo_bridge"
 timeout -k 5s 20s python3 -B tests/akalink_swo_bridge_test.py "${WORK}/akalink_swo_bridge" --case all
 gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
-    -DPROBEX_ARM_MEM_PIPELINE=1 "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" tests/arm_dfp_batch_test.c src/target/arm_dap.c \
+    -DPROBEX_ARM_MEM_PIPELINE=1 "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" tests/arm_dfp_batch_test.c src/target/arm_dap.c src/protocol/tunnel_arm_monitor.c \
     src/jtag/jtag_tap.c -o "${WORK}/arm_dfp_batch_test"
 "${WORK}/arm_dfp_batch_test"
 gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -DPROBEX_ARM_MEM_PIPELINE=1 -DPROBEX_SWD_WINDOW_30=1 -DPROBEX_ENABLE_ARM_NATIVE_DEBUG=1 "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" \
-    tests/arm_dfp_batch_test.c src/target/arm_dap.c src/protocol/tunnel_arm_native.c src/jtag/jtag_tap.c -o "${WORK}/arm_core_apv2_test"
+    tests/arm_dfp_batch_test.c src/target/arm_dap.c src/protocol/tunnel_arm_monitor.c src/protocol/tunnel_arm_native.c src/jtag/jtag_tap.c -o "${WORK}/arm_core_apv2_test"
 "${WORK}/arm_core_apv2_test"
 gcc -DPROBEX_ENABLE_ARM=1 -DPROBEX_ENABLE_ARM_NATIVE_DEBUG=1 -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
     "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" tests/arm_native_dwt_test.c -o "${WORK}/arm_native_dwt_test"

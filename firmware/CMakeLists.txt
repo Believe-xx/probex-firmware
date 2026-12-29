@@ -152,6 +152,81 @@ elseif(PROBEX_BOARD STREQUAL "probex_ob")
         *(.rodata.probex_usb_descriptor .rodata.s_config_descriptor_*)
     ]=])
 endif()
+
+set(probex_nds_layout OFF)
+if(TOOLCHAIN STREQUAL "nds-gcc" OR
+        (NOT TOOLCHAIN AND "$ENV{HPM_SDK_TOOLCHAIN_VARIANT}" STREQUAL "nds-gcc"))
+    set(probex_nds_layout ON)
+endif()
+
+# Keep the dispatch region in input order. Lite trades foreground RISC-V
+# setup for DAP code, while Pro uses the tail after its largest scan image.
+# The NDS GCC Release map gives the section-relative offsets of the first
+# untouched object (tunnel_riscv_memory in ILM and arm_jtag in XIP). Pad
+# only a shrinking region. Never truncate code or change any clock table.
+if(PROBEX_BOARD STREQUAL "akalink_lite")
+    set(PROBEX_DISPATCH_LAYOUT [=[
+        *main.c.obj(.fast.*)
+        *probex_sched.c.obj(.fast.*)
+        *probex_stream.c.obj(.fast.*)
+        */jtag_gpio.c.obj(.fast.*)
+        */jtag_tap.c.obj(.fast.*)
+        *tunnel_frame.c.obj(.fast.*)
+        *tunnel_dispatch.c.obj(.fast.*)
+        *tunnel_jtag.c.obj(.fast.*)
+        *tunnel_reset.c.obj(.fast.*)
+        *tunnel_riscv.c.obj(.fast.*)
+        *(.dap_ilm.*)
+    ]=])
+    if(probex_nds_layout)
+        # The old NDS Release offsets were 0x4a98 after the copy helpers
+        # and 0xa2be after dispatch. Reclaim 896 of the 908 bytes from the
+        # two cold copies and another 160 from JTAG acquisition. Move each
+        # following group by whole 32-byte blocks, never truncate growth.
+        set(PROBEX_LITE_COPY_BOUNDARY ". = MAX(., 0x4718);")
+        string(APPEND PROBEX_DISPATCH_LAYOUT "        . = MAX(., 0x9e9e);")
+    endif()
+    string(CONFIGURE "${PROBEX_HOT_SECTIONS}" PROBEX_HOT_SECTIONS @ONLY)
+elseif(PROBEX_BOARD STREQUAL "hslink_pro")
+    # The shared SWD reader is 32-byte aligned. Let the linker pad its
+    # input section, without realigning the entire resident code region.
+    set(PROBEX_FAST_ADDRESS "ALIGN(8)")
+    set(PROBEX_DISPATCH_LAYOUT [=[
+        /* Keep the wire group in input order. RISC-V call relaxation in
+         * unrelated code can otherwise shift SWD by a halfword. The Pro
+         * Release reference starts swd_wire_finish at 0x128d4, offset
+         * 20 within a 32-byte fetch block. Only pad between objects. */
+        *(EXCLUDE_FILE (*swd_wire.c.obj *fgpio_wch_rvswd.c.obj *board_profile.c.obj
+                        *board_io.c.obj *scan_hal.c.obj *scan.c.obj *scan_d25.S.obj
+                        *cjtag.c.obj *hpm_dmav2_drv.c.obj) .fast.*)
+        . = ALIGN(32) + 20;
+        *swd_wire.c.obj(.fast.*)
+        *board_profile.c.obj(.fast.*)
+        *board_io.c.obj(.fast.*)
+        *scan_hal.c.obj(.fast.*)
+        *scan.c.obj(.fast.*)
+        *cjtag.c.obj(.fast.*)
+        /* Shared RVSWD and the scheduled SWD reader follow this group. */
+    ]=])
+endif()
+if(probex_nds_layout AND (PROBEX_BOARD STREQUAL "akalink_lite" OR PROBEX_BOARD STREQUAL "hslink_pro"))
+    set(PROBEX_XIP_DISPATCH [=[
+        *main.c.obj(.text.*)
+        *scan_overlay.c.obj(.text.scan_overlay_init_resident_dap)
+        *probex_stream.c.obj(.text.*)
+        */jtag_gpio.c.obj(.text.*)
+        */jtag_tap.c.obj(.text.*)
+        *tunnel_*.c.obj(EXCLUDE_FILE (*tunnel_spi.c.obj *native.c.obj) .text.*)
+        *debug_transport.c.obj(.text.*)
+        *arm_dap.c.obj(.text.*)
+    ]=])
+    if(PROBEX_BOARD STREQUAL "akalink_lite")
+        string(APPEND PROBEX_XIP_DISPATCH "        . = MAX(., 0x9b28);")
+    else()
+        string(APPEND PROBEX_XIP_DISPATCH "        . = MAX(., 0xb658);")
+    endif()
+endif()
+
 configure_file(boards/common/flash_xip.ld "${CUSTOM_GCC_LINKER_FILE}" @ONLY)
 set(EXCLUDED_IDES "iar;ses")
 
@@ -403,20 +478,31 @@ if(PROBEX_BOARD STREQUAL "hslink_pro" OR PROBEX_BOARD STREQUAL "akalink_lite")
         if(CUSTOM_TARGET_TRIPLET STREQUAL "riscv64-zephyr-elf")
             target_compile_options(app PRIVATE -msave-restore)
         endif()
-        sdk_compile_definitions(-DPROBEX_AKALINK_LITE=1 -DPROBEX_CDC_LOG_RX=1 -DPROBEX_CDC_SHARED_TDI_TDO=1 -DPROBEX_USE_SCAN_OVERLAY=1)
+        sdk_compile_definitions(-DPROBEX_AKALINK_LITE=1 -DPROBEX_CDC_LOG_RX=1 -DPROBEX_CDC_SHARED_TDI_TDO=1)
         sdk_ld_options(-Wl,--emit-relocs)
-        target_compile_definitions(app PRIVATE PROBEX_ENABLE_ARM_SWO=1)
+        target_compile_definitions(app PRIVATE PROBEX_DAP_ILM_SHARED=1 PROBEX_ENABLE_ARM_SWO=1
+            PROBEX_JTAG_ACQUIRE_XIP=1)
         sdk_app_src(boards/akalink_lite/board_backend.c boards/akalink_lite/log_uart.c)
     else()
-        sdk_compile_definitions(-DPROBEX_USE_SCAN_OVERLAY=0)
+        # Splitting the kernels must not promote the foreground RISC-V
+        # command dispatcher and cJTAG setup code from Flash to ILM.
+        target_compile_definitions(app PRIVATE PROBEX_SCAN_SHARED_XIP=1)
+        # Pro also uses this driver for SPI. Lite uses it only for RX
+        # setup and recovery. Its CDC TX path programs DMA directly.
+        set(probex_sdk_dma "$ENV{HPM_SDK_BASE}/drivers/src/hpm_dmav2_drv.c")
+        set_property(SOURCE "${probex_sdk_dma}" TARGET_DIRECTORY ${HPM_SDK_LIB}
+            APPEND PROPERTY COMPILE_OPTIONS
+            -include "${CMAKE_CURRENT_SOURCE_DIR}/ports/hpm/hpm_dma_ilm.h")
         sdk_ld_options("-Wl,--wrap=init_usb0_pins")
         sdk_app_src(boards/hslink_pro/hardware_version.c boards/hslink_pro/status_led.c)
-        target_compile_definitions(app PRIVATE PROBEX_ENABLE_SPI0_DMA=1
+        target_compile_definitions(app PRIVATE PROBEX_DAP_ILM_TAIL=1 PROBEX_ENABLE_SPI0_DMA=1
             PROBEX_HSLINK_EXTERNAL_SPI2=1 PROBEX_SPI_NO_CONFIG_IO=1)
         sdk_app_src(boards/common/spi0_dma.c src/protocol/tunnel_spi.c)
     endif()
-    sdk_compile_definitions(-DPROBEX_HSLINK_WCH=1 -DPROBEX_COMPACT_ILM=1)
-    target_compile_definitions(app PRIVATE PROBEX_WCH_RVSWD_BURST=1)
+    sdk_compile_definitions(-DPROBEX_HSLINK_WCH=1 -DPROBEX_COMPACT_ILM=1 -DPROBEX_USE_SCAN_OVERLAY=1)
+    # The compatibility IR scan needs a supported rate at or below
+    # 25 MHz. Both compact boards have 20 MHz four-wire JTAG, then 30.
+    target_compile_definitions(app PRIVATE PROBEX_WCH_RVSWD_BURST=1 PROBEX_JTAG_COMPAT_IR_MAX_HZ=20000000U)
     sdk_linker_global_symbols("_probex_hslink_pro=1")
     set(probex_usb_device "$ENV{HPM_SDK_BASE}/components/usb/device/hpm_usb_device.c")
     if(NOT probex_usb_device IN_LIST probex_sdk_sources)
@@ -439,10 +525,6 @@ if(PROBEX_BOARD STREQUAL "hslink_pro" OR PROBEX_BOARD STREQUAL "akalink_lite")
         PROBEX_ENABLE_ARM_PACED_RTT=1
         PROBEX_LIMIT_DEBUG_ILM=1
     )
-    set(probex_sdk_dma "$ENV{HPM_SDK_BASE}/drivers/src/hpm_dmav2_drv.c")
-    set_property(SOURCE "${probex_sdk_dma}" TARGET_DIRECTORY ${HPM_SDK_LIB}
-        APPEND PROPERTY COMPILE_OPTIONS
-        -include "${CMAKE_CURRENT_SOURCE_DIR}/ports/hpm/hpm_dma_ilm.h")
     sdk_app_src(ports/hpm/arm_paced.c)
     target_compile_definitions(app PRIVATE
         "PROBER_USB_TYPE=PROBER_USB_TYPE_LITE"
@@ -596,6 +678,13 @@ add_custom_target(check_dm_ilm ALL
             "${CMAKE_OBJDUMP}" "$<TARGET_FILE:${APP_ELF_NAME}>"
     DEPENDS ${APP_ELF_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_dm_ilm.py"
     VERBATIM)
+if(PROBEX_BOARD STREQUAL "akalink_lite" OR PROBEX_BOARD STREQUAL "hslink_pro")
+    add_custom_target(check_scan_images ALL
+        COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_scan_images.py"
+                "${CMAKE_OBJDUMP}" "$<TARGET_FILE:${APP_ELF_NAME}>" "${PROBEX_BOARD}"
+        DEPENDS ${APP_ELF_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_scan_images.py"
+        VERBATIM)
+endif()
 if(PROBEX_BOARD STREQUAL "akalink_lite")
     add_custom_target(check_lite_ilm ALL
         COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_lite_ilm.py"

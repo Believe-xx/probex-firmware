@@ -744,7 +744,7 @@ WCH 主机按接口能力位启用原生事务和停机采集（位 60–63）�
 | `0x05` | `NRESET` | `operation:u8`（`0`=查询、`1`=拉低、`2`=释放） | `asserted:u8`（取决于 `ENUM_DEBUG_TRANSPORTS` 特性位 `bit 3`） |
 | `0x06` | `ATTACH_JTAG` | `clock_hz:u32, bypass_ir_bits:u8, flags:u8, reserved:u8[2]` | `idcode:u32`；`flags=0` 标准附接并确认电源，`bit 0=1` 从已知 Run-Test/Idle 附接 |
 | `0x07` | `PERIODIC_DUMP` | 17 B 起 + 可选多段 `[addr:u32, bytes:u16]` | 周期内存读取（见 7.5 节，特性位 `bit 4`） |
-| `0x08` | `RTT` | 12 B 头（下行附数据） | 12 B 头（上行附数据），见 7.5 节（特性位 `bit 5`） |
+| `0x08` | `RTT` | 12 B 头、可选 AP 基址及下行数据 | 12 B 头（上行附数据），见 7.5 节（特性位 `bit 5`） |
 | `0x09` | `CORE_REGISTER_BATCH` | 6 B 头 + `1–16（只读可达 32）` 项 6 B 描述 | 核心寄存器有序批量读写（见 7.2 节，特性位 `bit 7`） |
 | `0x0A` | `GET_DFP_CAPS` | 空或单字节 `0x02` | 12 B DFP 批处理能力与预算（见 7.3 节） |
 | `0x0B` | `EXECUTE_DAP_BATCH` | 8 B 头 + `1–16` 条变长操作 | 有界 DFP 线上操作批执行（见 7.3 节） |
@@ -766,6 +766,8 @@ WCH 主机按接口能力位启用原生事务和停机采集（位 60–63）�
 - 从偏移 16 开始是 N 个严格递增的 u32 离散速率，均在最小值和最大值范围内且高于连续上限。连续上限为零时仅支持离散值，首项须为最小值。非空列表末项须为最大值。列表为空时连续上限须等于最大值。
 
 描述符给出完整可请求集合。遇到忙、超时、查询失败、格式错误、未知版本或编码，主机须停止，不回退、不发送 START。对允许的速率只发送一次 START，并检查返回的实际波特率。当前 profile 6 返回 `01 06 01 00 10 27 00 00 00 12 7a 00 00 12 7a 00`，即 10000–8000000，含两端。UART 精度和持续吞吐量仍需实测。
+
+SWD 块传输的错误回执。仅当 `MEM_READ`、`MEM_WRITE` 或 `CORE_REGISTER_BATCH` 返回 `IO_FAULT` 且实际采到了非法 ACK 时，响应可带四字节 `53 01 request ack`（十六进制）。对于寄存器批处理，这四字节会替代包括计数字节在内的全部结果。后两字节分别是首个失败请求的标志和三位 ACK，含 `000`。空响应不证明掉线。先释放可能的数据阶段，再尝试线路复位。恢复时须重新选择并验证原 DP。不得自动重放写入或带副作用的读取。
 
 ### 7.2 Cortex-M 核心寄存器批量读写（`0x09`）
 
@@ -801,6 +803,8 @@ WCH 主机按接口能力位启用原生事务和停机采集（位 60–63）�
 | `7` | 可恢复的逐项目标错误（`0x80` 标志） | `15` | SWD APv2 块读 / JTAG 核寄存器分组读 WAIT |
 
 **APv2 连续读写**　空查询的 `swd_flags` 位 15 仍表示支持 SWD 的 20 字节 `MEM_READ` 请求。要查询更多能力，向 `0x0A` 发送单字节 `0x02`。支持此扩展的固件（如 MCU-Link PA6 r7）返回 `version=2`，在偏移 2 处用小端 `block_flags:u16` 替代保留字段，其他字段不变。位 0、1 分别表示 SWD 读、写，位 2、3 分别表示 JTAG 读、写，位 4 允许追加目标地址高字。若返回 `LENGTH_MISMATCH`，主机可用空查询获取原有能力。缺少相应能力时，在发起传输前选用 `kind 9`。 通用 SWD 构建支持位 0、1。仅在实际支持时声明 JTAG 和高地址位。写入失败时可能已有部分数据生效，不得自动重发或改用另一条路径重写。
+
+`block_flags` 位 5 表示支持 SWD APv2 RTT（操作码 `0x08`，标志 `0x40`）。位 6 表示支持 JTAG APv2 RTT（标志 `0x20`）。读写前须确认对应位，JTAG 还要求已连接 JTAG-DP v1。两种标志互斥。探针不支持扩展查询或该位为零时提示升级固件，禁止回退到 APSEL 0。忽略未知能力位。
 
 | `flags` | 请求头 | 用途 |
 |---|---|---|
@@ -930,6 +934,8 @@ Armv8-M 读取 FUNCTION 会清除 MATCHED。分配时检查后继槽是否反向
 | `0x07` 周期读取 | `clock_hz:u32, ap:u8, addr0:u32, bytes0:u16, samples:u16, period_us:u32` + 可选多段 `[addr_i:u32, bytes_i:u16]` | `timer_hz:u32, sample_bytes:u16, completed:u16` + `completed` × `[timestamp:u64 + 数据]` | 每段地址与长度 4 B 对齐；`period_us × (samples - 1) ≤ 250 ms`；单点 4 B 自动启用流水线采集 |
 | `0x08` SEGGER RTT | `control_addr:u32, clock_hz:u32, limit:u16, ap:u8, flags:u8`（bit 7=下行、bits 3:0=通道），下行附 `limit` B | `confirmed:u16, reserved:u16(0), peer_offset:u32, next_host_offset:u32`，上行附 `confirmed` B | 上下行单帧 `1–8,168 B`；缓存已验证的控制块布局，提交偏移前复核描述符不变量与 owner 偏移；`confirmed=0` 表示空/满 |
 | `0x0F` 严格周期采样 | `clock_hz:u32, ap:u8, samples:u16 (0–65535), period_us:u32 (1–250000), samples_per_frame:u16 (0=自动)` + `1–16` × `[addr:u32, bytes:u16]` | 流式帧：`timer_hz:u32, sample_bytes:u16, first_index:u16, count:u16, reserved:u16(0), deadline_origin:u64` + `count` × `[timestamp:u64 + 数据]` | 相位容差 ≤ 5%；超期 `TIMEOUT` 可附 `issued:u16, reason:u16 (1=未触发, 2=积压, 3=超容差, 4=单时隙超期), lateness_cycles:u32`；槽耗尽以 `OVERFLOW` 终止 |
+
+APv2 RTT 按传输方式将 flags 位 6（SWD）或位 5（JTAG）置一、ap 置零，在 12 字节头后追加小端 64 位、4 KiB 对齐且小于 2⁵² 的 AP 基址。下行数据从偏移 20 开始，最大 8160 字节。仅独占调试通道时使用，不与定时采样交错。旧探针拒绝该保留位，禁止回退到 APSEL 0。
 
 HSLink Pro 和 akaLink Lite 的 SWD APv2 采样请求长 27 字节。设置 `ap=0`，仅指定一个区域，在末尾追加小端 `u64` 格式的 MEM-AP 组件基址，要求 4 KiB 对齐且小于 2^52。DPv3 需已上电并关闭溢出检测。区域长度为 4、8、12 或 16 字节，须位于同一 16 字节对齐窗口内。组周期除以字数必须为整数微秒，20 MHz 下每字至少 6 µs，30 MHz 下每字至少 5 µs。四字每通道 25 kS/s 对应组周期 40 µs，每隔 10 µs 顺序读一个字。时间戳标记组内首次读取。连续采样沿用下文的停止和回绕规则，采样期间不支持并发 RTT。旧固件会拒绝此请求长度。
 

@@ -748,7 +748,7 @@ WCH hosts check the interface bits for native transactions and stop capture (bit
 | `0x05` | `NRESET` | `operation:u8` (`0`=query, `1`=assert, `2`=release) | `asserted:u8` (gated by `ENUM_DEBUG_TRANSPORTS` feature `bit 3`) |
 | `0x06` | `ATTACH_JTAG` | `clock_hz:u32, bypass_ir_bits:u8, flags:u8, reserved:u8[2]` | `idcode:u32`; `flags=0` full attach + power-up, `bit 0=1` attach from known Run-Test/Idle |
 | `0x07` | `PERIODIC_DUMP` | 17 B+ with optional `[addr:u32, bytes:u16]` segments | Periodic memory read (Section 7.5, feature `bit 4`) |
-| `0x08` | `RTT` | 12 B header (down-write appends data) | 12 B header (up-read appends data), Section 7.5 (feature `bit 5`) |
+| `0x08` | `RTT` | 12 B header + optional AP base + down data | 12 B header (up-read appends data), Section 7.5 (feature `bit 5`) |
 | `0x09` | `CORE_REGISTER_BATCH` | 6 B header + `1–16 (up to 32 read-only)` × 6 B items | Ordered Cortex-M core register batch (Section 7.2, feature `bit 7`) |
 | `0x0A` | `GET_DFP_CAPS` | Empty or one byte `0x02` | 12 B DFP batch capabilities & time budget (Section 7.3) |
 | `0x0B` | `EXECUTE_DAP_BATCH` | 8 B header + `1–16` variable-length ops | Bounded DFP wire batch execution (Section 7.3) |
@@ -770,6 +770,8 @@ Send CAPS with argument zero. If bit 7 is clear, keep the v1 flow without anothe
 - Offset 16 starts N strictly increasing u32 rates within the bounds and above the continuous limit. A zero limit requires a discrete list starting at the minimum. A nonempty list ends at the maximum. An empty list requires the continuous limit to equal the maximum.
 
 This is the complete request set. On busy, timeout, query failure, invalid descriptor or unknown version or encoding, abort before START without fallback. For an accepted rate issue START once and check the returned actual baud. Profile 6 currently returns `01 06 01 00 10 27 00 00 00 12 7a 00 00 12 7a 00` (10000–8000000 inclusive). UART accuracy and sustained throughput depend on hardware and traffic.
+
+SWD block error receipt. Only a sampled invalid ACK on `MEM_READ`, `MEM_WRITE`, or `CORE_REGISTER_BATCH` with `IO_FAULT` permits the four-byte body `53 01 request ack` (hex). For a register batch this body replaces all results, including the count byte. The last two bytes identify the first failing request flags and three-bit ACK, including `000`. An empty error body does not prove loss of synchronization. Release the potential data phase before attempting a line reset. Reselect and verify the original DP before continuing. Never replay writes or reads with side effects.
 
 ### 7.2 Cortex-M Core Register Batch (`0x09`)
 
@@ -805,6 +807,8 @@ An empty request returns `version:u8(1), max_ops:u8(16), reserved:u16(0), swd_fl
 | `7` | Recoverable per-item target fault (`0x80` flag) | `15` | SWD APv2 block read / JTAG banked WAIT |
 
 **APv2 block transfers**. Bit 15 of the empty query’s `swd_flags` still permits a 20-byte SWD `MEM_READ` request. To discover additional support, send one byte `0x02` to `0x0A`. Supporting builds such as MCU-Link PA6 r7 return `version=2` and little-endian `block_flags:u16` at offset 2 in place of the reserved field. Other fields retain their meanings. Bits 0 and 1 advertise SWD reads and writes, bits 2 and 3 advertise JTAG reads and writes, and bit 4 permits the extra target address word. On `LENGTH_MISMATCH`, use the empty query. For unsupported operations select `kind 9` before starting the transfer. Portable SWD builds support bits 0 and 1. Check JTAG and wide address bits independently. A failed write can have committed a prefix. Never replay it or retry over another path.
+
+Bit 5 of `block_flags` explicitly enables SWD APv2 RTT (opcode `0x08`, flag `0x40`). Bit 6 enables JTAG APv2 RTT (flag `0x20`). Require the corresponding bit and an attached JTAG-DP v1 for JTAG. The two flags are mutually exclusive. A missing extension or clear bit requires a probe upgrade. Never substitute APSEL 0. Ignore unknown capability bits.
 
 | `flags` | Header | Use |
 |---|---|---|
@@ -934,6 +938,8 @@ On Armv8-M, reading FUNCTION clears MATCHED. Allocation checks for backward link
 | `0x07` Periodic Read | `clock_hz:u32, ap:u8, addr0:u32, bytes0:u16, samples:u16, period_us:u32` + optional `[addr_i:u32, bytes_i:u16]` | `timer_hz:u32, sample_bytes:u16, completed:u16` + `completed` × `[timestamp:u64 + data]` | 4-byte aligned segments; `period_us × (samples - 1) ≤ 250 ms`; single 4 B address uses fast pipelined reader |
 | `0x08` SEGGER RTT | `control_addr:u32, clock_hz:u32, limit:u16, ap:u8, flags:u8` (bit 7=down, bits 3:0=channel), down appends `limit` B | `confirmed:u16, reserved:u16(0), peer_offset:u32, next_host_offset:u32`, up appends `confirmed` B | `1–8,168 B` per frame; caches the validated control-block layout and revalidates descriptor invariants/owner offsets before committing the offset; `confirmed=0` means empty/full |
 | `0x0F` Strict Paced Capture | `clock_hz:u32, ap:u8, samples:u16 (0–65535), period_us:u32 (1–250000), samples_per_frame:u16 (0=auto)` + `1–16` × `[addr:u32, bytes:u16]` | Stream frame: `timer_hz:u32, sample_bytes:u16, first_index:u16, count:u16, reserved:u16(0), deadline_origin:u64` + `count` × `[timestamp:u64 + data]` | ≤ 5% phase tolerance; mid-capture `TIMEOUT` may include `issued:u16, reason:u16 (1=missed tick, 2=backlog, 3=tolerance, 4=slot overrun), lateness_cycles:u32`; TX exhaustion ends with `OVERFLOW` |
+
+For APv2 RTT, use ap=0 and set only bit 6 for SWD or bit 5 for JTAG in addition to channel and direction. Append a little-endian 64-bit AP base (4 KiB aligned, below 2⁵²) after the 12-byte header. Down data starts at byte 20, up to 8160 bytes. Requires exclusive access without a paced capture. Older probes reject the reserved bit. Never fall back to APSEL 0.
 
 On HSLink Pro and akaLink Lite, SWD APv2 capture uses a 27-byte request. Set `ap=0`, use one region and append the 4 KiB-aligned MEM-AP component base as a little-endian `u64` below 2^52. Supply a powered DPv3 with overrun detection off. The 4, 8, 12 or 16 byte region must fit in one aligned 16-byte window. Divide the group period by the word count for a whole number of microseconds per read, at least 6 at 20 MHz or 5 at 30 MHz. Four words at 25 kS/s per channel use a 40 µs period and four sequential reads 10 µs apart. The timestamp marks the first read. Continuous capture follows the stop and wrap rules below. Concurrent RTT is unavailable. Older firmware rejects this request length.
 
