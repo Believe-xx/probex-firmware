@@ -75,5 +75,5 @@ log_uart_poll restart_rx
 batch_word abort_pending_ap batch_jtag_word.constprop.0 record_failure wire_stage
 batch_check_status record_failure
 # Interface discovery and trigger configuration are foreground commands.
-tunnel_riscv_debug_handle handle_get_interface_info.isra.0 handle_enum_triggers handle_get_trigger
+tunnel_riscv_debug_handle handle_get_interface_info.isra.0 handle_get_jtag_chain handle_enum_triggers handle_get_trigger
 tunnel_riscv_debug_handle handle_configure_trigger handle_clear_trigger

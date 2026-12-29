@@ -16,7 +16,8 @@ def render(bundle, source):
         files = [n for n in archive.namelist() if n.endswith((".uf2", ".bin"))]
     if not files or sorted(files) != sorted(listed):
         raise ValueError(f"Release guide and bundle disagree: {set(files) ^ set(listed)}")
-    return template.replace("@BUNDLE@", bundle.stem).replace("@SOURCE@", source)
+    version = (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="utf-8").strip()
+    return template.replace("@VERSION@", version).replace("@BUNDLE@", bundle.stem).replace("@SOURCE@", source)
 
 
 if __name__ == "__main__":

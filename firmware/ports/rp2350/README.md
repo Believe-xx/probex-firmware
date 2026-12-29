@@ -113,7 +113,7 @@ OScan1 仅在 TDO 拍采样。RVSWD 的普通应答与窄应答分别保持各�
 | 高于 6 MHz 至 20 MHz | 4 | 上升沿后 1 周期 | 上升沿后 2 周期 |
 | 25、30 MHz | 5 | 上升沿后 2 周期 | 上升沿后 4 周期 |
 
-25、30 MHz 连续段在下降沿采样。RVSWD 各阶段的最后一位保持相同采样偏移并延长高电平，避免额外时钟。可在构建后运行 `python3 firmware/tests/pico2_pio_sampling_test.py firmware/build/pico2/pioasm/pioasm` 检查汇编后的周期、方向和采样位置。
+25、30 MHz 连续段在下降沿采样。RVSWD 各阶段的最后一位保持相同采样偏移并延长高电平，避免额外时钟。可在构建后运行 `python3 firmware/tests/pico2_pio_sampling_test.py firmware/build/pico2/pioasm-install/pioasm/pioasm` 检查汇编后的周期、方向和采样位置。
 
 接入支持 30 MHz 的 SWD 目标后，可用 `python3 firmware/tests/pico2_usb_smoke.py --swd-target` 正反向遍历 18 档并核对 DPIDR。连接 STM32F103ZE 后也可用 `--f103-jtag` 通过 Arm JTAG-DP 核对 IDCODE 和 CPUID。这两项检查均不写目标内存。
 

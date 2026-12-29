@@ -341,6 +341,14 @@ static bool read_jtag_ids(riscv_jtag_taps_t *chain, const uint8_t first[8])
     probex_memset(tdi, 0xff, bytes);
     if (!debug_transport_tap_reset() || !scan_discovery_dr(tdi, tdo, 8U * bytes) || memcmp(tdo, first, 8U))
         return false;
+    /* The initial 64-bit scan covers at most two IDCODEs. Both candidate
+     * probes use this same ID list, so verify the rest independently. */
+    if (g_dtm.tap_count > 2U) {
+        uint8_t confirm[sizeof(tdi)];
+        if (!debug_transport_tap_reset() || !scan_discovery_dr(tdi, confirm, 8U * bytes) ||
+            memcmp(tdo, confirm, bytes))
+            return false;
+    }
     unsigned pos = 0U;
     for (unsigned i = 0U; i < g_dtm.tap_count; ++i) {
         if ((tdo[pos / 8U] >> (pos % 8U)) & 1U) {
@@ -569,6 +577,11 @@ static __attribute__((noinline)) probex_status_t scan_reset_idcode(debug_transpo
     g_dtm.ir_offset = 0U;
     g_dtm.current_ir = RISCV_JTAG_IR_IDCODE;
     return PROBER_STATUS_OK;
+}
+
+bool riscv_dtm_single_tap(void)
+{
+    return g_dtm.info.discovered && g_dtm.tap_count == 1U;
 }
 
 bool riscv_dtm_gd32vf103_chain(void)

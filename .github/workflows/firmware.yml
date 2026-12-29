@@ -365,8 +365,19 @@ jobs:
           "$py" firmware/ports/ag32/ag32_pinmap.py --in dist/ProbeX-AG32-q32-tcx-fpga.bin --out "${RUNNER_TEMP}/q32_patched.bin" \
             --swclk U4-15 --swdio U4-16 --nrst H5-7 --ntrst none --dir none
           "$py" firmware/ports/ag32/ag32_pinmap.py --inspect "${RUNNER_TEMP}/q32_patched.bin"
-          cp firmware/ports/ag32/{ag32_pinmap.py,ag32_dap_flash.cfg,QUICKSTART.md,QUICKSTART.zh-CN.md} dist/
-          (cd dist && sha256sum ProbeX-AG32-*.bin | tee SHA256SUMS >> "$GITHUB_STEP_SUMMARY")
+          cp LICENSE firmware/ports/ag32/{ag32_pinmap.py,ag32_dap_flash.cfg,QUICKSTART.md,QUICKSTART.zh-CN.md} dist/
+          (cd dist && sha256sum ProbeX-AG32-*.bin ag32_pinmap.py ag32_dap_flash.cfg QUICKSTART.md QUICKSTART.zh-CN.md LICENSE | tee SHA256SUMS >> "$GITHUB_STEP_SUMMARY")
+          "$py" -c '
+          import pathlib, zipfile
+          dist = pathlib.Path("dist")
+          members = sorted(p.name for p in dist.glob("ProbeX-AG32-*.bin")) + [
+              "ag32_pinmap.py", "ag32_dap_flash.cfg", "QUICKSTART.md", "QUICKSTART.zh-CN.md", "LICENSE", "SHA256SUMS"
+          ]
+          with zipfile.ZipFile(dist / "ProbeX-AG32.zip", "w", zipfile.ZIP_DEFLATED) as zf:
+              for name in members:
+                  zf.write(dist / name, name)
+          '
+          (cd dist && sha256sum ProbeX-AG32.zip | tee ProbeX-AG32.zip.sha256 >> "$GITHUB_STEP_SUMMARY")
 
       - name: Upload AG32 images and SHA-256
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -460,16 +471,21 @@ jobs:
           gh run download "$GITHUB_RUN_ID" --name ProbeX-Pico2-RP2350 --dir bundle
           gh run download "$GITHUB_RUN_ID" --name ProbeX-Pico1-RP2040 --dir bundle
           gh run download "$GITHUB_RUN_ID" --name ProbeX-MCU-Link-PA6 --dir bundle
+          gh run download "$GITHUB_RUN_ID" --name ProbeX-AG32-ubuntu-24.04 --dir ag32
+          (cd ag32 && sha256sum -c SHA256SUMS)
+          cp ag32/ProbeX-AG32.{zip,zip.sha256} bundle/
           cd bundle
           for file in ProbeX-MCU-Link-PA6.{uf2,zip}; do
             sha256sum "$file" | diff - "$file.sha256"
           done
+          sha256sum ProbeX-AG32.zip | diff - ProbeX-AG32.zip.sha256
           sha256sum ProbeX-Pico2-RP2350.uf2 | diff - ProbeX-Pico2-RP2350.uf2.sha256
           sha256sum ProbeX-Pico1-RP2040.uf2 | diff - ProbeX-Pico1-RP2040.uf2.sha256
           sha256sum "$BUNDLE.zip" | diff - "$BUNDLE.zip.sha256"
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
             --notes-file release-notes.md --title "ProbeX Firmware $GITHUB_REF_NAME" \
             ProbeX-MCU-Link-PA6.{uf2,uf2.sha256,zip,zip.sha256} \
+            ProbeX-AG32.{zip,zip.sha256} \
             "$BUNDLE.zip" "$BUNDLE.zip.sha256" \
             ProbeX-Pico2-RP2350.uf2 ProbeX-Pico2-RP2350.uf2.sha256 \
             ProbeX-Pico1-RP2040.uf2 ProbeX-Pico1-RP2040.uf2.sha256

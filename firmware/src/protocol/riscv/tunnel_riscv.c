@@ -121,6 +121,8 @@ static probex_status_t handle_get_interface_info(const tunnel_frame_t *request, 
      * reply and read absent words as zero. The trailing u32 (reply length
      * 43) adds the cumulative DMI BUSY counter for host-side diagnosis. */
     uint32_t capabilities_word1 = TUNNEL_RISCV_CAPABILITIES_WORD1;
+    if (!riscv_dtm_single_tap())
+        capabilities_word1 &= ~TUNNEL_RISCV_CAP1_GPCR_SOFT_RESET;
     if (transport.type == DEBUG_TRANSPORT_JTAG_GPIO && riscv_dtm_gd32vf103_chain()) {
         capabilities_word1 |= TUNNEL_RISCV_CAP1_GD32VF103_CHAIN;
     }
@@ -154,7 +156,7 @@ static probex_status_t handle_get_interface_info(const tunnel_frame_t *request, 
 
 /* Available before GET_INTERFACE_INFO succeeds. Keep identical IDCODEs
  * separate and report reset BYPASS TAPs in their physical positions. */
-PROBER_DEBUG_RAMFUNC
+PROBEX_SETUP_COMMAND
 static probex_status_t handle_get_jtag_chain(const tunnel_frame_t *request, tunnel_reply_t *reply,
                                             uint32_t generation, uint16_t limit)
 {

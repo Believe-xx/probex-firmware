@@ -1,6 +1,6 @@
 ![ProbeX — Open USB protocol and portable debug firmware](firmware/docs/figures/probex-header.svg)
 
-[简体中文](README.zh-CN.md) · [Wire protocol](firmware/docs/ProbeX-Protocol.md) · [Porting guide](firmware/ports/template/README.md) · [Downloads](https://github.com/probex-embedded/probex-firmware/releases/latest) · [BSD-3-Clause](LICENSE)
+[简体中文](README.zh-CN.md) · [IDE & host tools](#ide-and-host-toolchain-support) · [Wire protocol](firmware/docs/ProbeX-Protocol.md) · [Porting guide](firmware/ports/template/README.md) · [Downloads](https://github.com/probex-embedded/probex-firmware/releases/latest) · [BSD-3-Clause](LICENSE)
 
 **One USB debug probe for Arm, RISC-V, WCH, FPGAs and peripheral fixtures.**
 
@@ -15,6 +15,20 @@ ProbeX brings these tools together over one USB connection. The probe tells the 
 - **Six debug transports and raw scans.** Use Arm SWD / JTAG, RISC-V JTAG / two-wire cJTAG (OScan1), or WCH single-wire SDI / two-wire RVSWD. FPGA tools and custom TAP chains can use raw JTAG and cJTAG scans directly.
 - **Peripherals and test fixtures.** Read target logs over USB CDC, access external NOR flash over SPI, or use GPIO for pin control, timed pulses and edge capture. [Ordered GPIO and SPI operations](firmware/docs/ProbeX-GPIO-Protocol.md) let a fixture coordinate pin changes with data transfers.
 - **Efficient bulk access.** The host submits a task and the probe executes the individual bus transactions locally, reducing USB round trips for memory transfers, register snapshots, bidirectional SEGGER RTT and live sampling.
+
+## IDE and host toolchain support
+
+ProbeX probes work out of the box with mainstream IDEs, open-source debuggers, and the ProbeX host suite over the frozen [ProbeX V2.0 protocol](firmware/docs/ProbeX-Protocol.md):
+
+| Tool / Integration | Target & Workflow Coverage |
+|---|---|
+| [**ProbeX for Keil MDK**](https://github.com/probex-embedded/probex-keil-plugin) | Native Arm Cortex-M AGDI debugger plugin for Keil µVision 5 on Windows — USB & TCP/IP discovery, CMSIS DFP / `.flm` Flash & RAM debug, non-intrusive Attach, Live Watch, Logic Analyzer waveforms via MEM-AP (no SWO pin needed), Event Recorder / RTX Viewer, SWO, and RP2350 Core 0 ETM instruction history (no external GDB server). |
+| [**ProbeX Debug for VS Code**](https://github.com/probex-embedded/probex-debug-vsc-plugin) | Native Cortex-M & RISC-V debugging in VS Code with built-in ELF/DWARF engine (no GDB needed), non-intrusive Attach, live variable waveforms, SEGGER RTT, SWO/ITM, SystemView RTOS timelines, and AI collaboration. |
+| [**ProbeX Insight**](https://github.com/probex-embedded/probex-insight) | Cross-platform ELF debugger workbench (Desktop + zero-install **WebUSB/WASM** WebUI) for Arm Cortex-M, RISC-V, and WCH — 7,190+ built-in Cortex-M device records, SignalWave 200 kHz live scope, RTOS views, GDB `vFlash`, and built-in MCP. |
+| [**ProbeX Host Tools**](https://github.com/probex-embedded/probex-host-tools) | Portable Windows / Linux / macOS suite: `probex-desktop`, `probex-cli`, `probex-gdbserver` (standard GDB RSP for CLion / VS Code / CLI GDB), `probex-mcp` + `probexd` (AI-native hardware debugging with human approval), and standalone **SPI NOR** & **FPGA** programmers. |
+| [**OpenOCD**](https://github.com/probex-embedded/openocd) (`probex-probe` branch) | Native `probex-probe` (`interface/probex-probe.cfg` for RISC-V JTAG/cJTAG & WCH SDI/RVSWD) and `probex-probe-dap` (Arm SWD/JTAG) adapter drivers with prebuilt Linux, Windows, and macOS releases. |
+| [**probe-rs**](https://github.com/probex-embedded/probe-rs) (`probex-probe` branch) | Native `probex-probe` driver (`jtag`, `cjtag`, `armswd`, `armjtag`, `wchsdi`, `wchrvswd`, `wchrvswd-from-sdi`) for Rust embedded workflows and CLI flashing/debugging. |
+| [**openFPGALoader**](https://github.com/probex-embedded/openFPGALoader) (`probex-probe` branch) | `openFPGALoader -c probex-probe` (legacy `-c probex` alias supported) for high-speed JTAG FPGA bitstream loading, SPI NOR programming, and Vivado XVC. |
 
 ## How one protocol serves different probes
 
@@ -52,9 +66,9 @@ These measurements use reference hardware and report USB payload throughput. Res
 | **akaLink Lite** | All six transports, nRESET, UART | UART shares TDI/TDO pins, TinyUF2 |
 | **akaLink Pro A.0** | Lite features plus nTRST and a receive-only log UART | Shares the Lite loader and app. The app enables 5 V on J103.19 |
 | [**Raspberry Pi Pico 2 (RP2350)**](firmware/ports/rp2350/README.md) | Arm SWD / JTAG, RISC-V JTAG / cJTAG, WCH SDI / RVSWD | Fixed 3.3 V, nRESET, UART0, USB Full Speed · BOOTSEL, standalone UF2 |
-| [**MCU-Link Base PA6 (dual-core LPC55S69)**](firmware/ports/lpc55s69/README.md) | Arm SWD / JTAG, RISC-V JTAG / cJTAG (OScan1), Raw JTAG | VTref level shifting, nRESET, UART, USB HS · J3 ISP, BIN / HEX / UF2 (OScan1 tested offline) |
+| [**MCU-Link Base PA6 (dual-core LPC55S69)**](firmware/ports/lpc55s69/README.md) | Arm SWD / JTAG, Arm SWO, RISC-V JTAG / cJTAG (OScan1), Raw JTAG | VTref level shifting, nRESET, UART, USB HS · J3 ISP, BIN / HEX / [UF2](firmware/ports/lpc55s69/uf2/README.md) (OScan1 tested offline) |
 | [**Raspberry Pi Pico 1 (RP2040)**](firmware/ports/rp2040/README.md) ([简体中文](firmware/ports/rp2040/README.zh-CN.md)) | Arm SWD / JTAG, RISC-V JTAG / cJTAG, WCH SDI (10 MHz) / RVSWD (25 MHz) | Fixed 3.3 V, nRESET, UART0, USB Full Speed · BOOTSEL, standalone UF2 |
-| [**AGM AG32 (`AG32VF303` / `VF407` / `VH407`)**](firmware/ports/ag32/README.md) | Arm SWD / JTAG, RISC-V JTAG, WCH SDI / RVSWD | Fixed 3.3 V, nRESET, UART0, I2C0, USB Full Speed · 2K-LUT on-chip FPGA (or 0-LUT GPIO fallback), `L100` / `L48` / `Q32` single-file `.bin` |
+| [**AGM AG32 (`AG32VF303` / `VF407` / `VH407`)**](firmware/ports/ag32/README.md) ([Quickstart](firmware/ports/ag32/QUICKSTART.md)) | Arm SWD / JTAG, RISC-V JTAG / cJTAG (OScan1, 4 MHz), WCH SDI / RVSWD | Fixed 3.3 V, nRESET, UART0, USB Full Speed · 2K-LUT on-chip FPGA (16-pad header crossbar + zero-SDK remap, or 0-LUT GPIO fallback), `L48` / `Q32` / `L100` single-file `.bin` |
 
 ## Turn a Pico 2 into a debug probe
 
@@ -66,11 +80,11 @@ Pico 2 is the first ProbeX board with **USB Full Speed (12 Mbit/s)**. Three wire
 
 ## Turn an AG32 into an FPGA-accelerated debug probe
 
-AG32 (`AG32VF303` / `AG32VF407` / `AG32VH407`, `AGRV2K` die) pairs a single-core RV32IMAFC MCU with a 2,112-LUT / 4-M9K on-chip FPGA. Prebuilt bitstreams for **LQFP100 (`L100`)**, **LQFP48 (`L48`)**, and **QFN32 (`Q32`)** are embedded directly into `probex.bin` — **no AGM Supra install required**.
+AG32 (`AG32VF303` / `AG32VF407` / `AG32VH407`, `AGRV2K` die) pairs a single-core RV32IMAFC MCU with a 2,112-LUT / 4-M9K on-chip FPGA. Prebuilt bitstreams for **LQFP48 (`L48`)**, **QFN32 (`Q32`)**, and **LQFP100 (`L100`)** are embedded directly into a single `probex.bin` (fits inside `256 KiB` `AG32VF303` Flash) — **no AGM Supra, AgRV SDK, or C compiler required**.
 
-1. Download or build `probex.bin` for your package (`-DAG32_PACKAGE=l100|l48|q32`, fits inside `256 KiB` `AG32VF303` Flash).
-2. Flash to `0x80000000` with `probe-rs` or `openocd`. On cold boot the MCU auto-loads the embedded FPGA bitstream and enumerates as **ProbeX AG32 FPGA** (`PXAG-...`).
-3. Need custom pins without Supra? Remap all 8 debug pads in pure C via `PIN_MUX`, or select `-DAG32_BITSTREAM_MODE=gpio-allpins` for the 0-LUT 200 MHz ITIM GPIO bit-bang backend. See the [AG32 setup, wiring, pin-remapping and `0x10` guide](firmware/ports/ag32/README.md) ([简体中文](firmware/ports/ag32/README.zh-CN.md)) and [open-source FPGA RTL](fpga/ag32_fpga/README.md).
+1. Download `ProbeX-AG32.zip` from [Releases](https://github.com/probex-embedded/probex-firmware/releases) (or the `ProbeX-AG32-*` CI artifact) for `ProbeX-AG32-{l48,q32}-tcx-fpga.bin`, [`ag32_pinmap.py`](firmware/ports/ag32/ag32_pinmap.py), and [`ag32_dap_flash.cfg`](firmware/ports/ag32/ag32_dap_flash.cfg). For a TCX build use `-DAG32_TCX=ON -DAG32_PACKAGE=l48`. Replace `l48` with `q32` for the 32-pin board.
+2. Flash to `0x80000000` using any CMSIS-DAP + stock OpenOCD (`openocd -f ag32_dap_flash.cfg ...`), USB-TTL via ROM UART0 ISP (`ag32_pinmap.py --flash uart`), or `probe-rs`. On cold boot the MCU auto-loads the embedded FPGA bitstream and enumerates as **ProbeX AG32 FPGA** (`PXAG-...`).
+3. Need custom header pins without Supra or a compiler? Patch any of the 16 header pads directly in the `.bin` (and optionally flash in one step) with `ag32_pinmap.py`, override `-DAG32_PIN_*` in CMake, or select `gpio-allpins` for the 0-LUT 200 MHz ITIM GPIO fallback. See the [**Zero-SDK Quickstart**](firmware/ports/ag32/QUICKSTART.md), [full AG32 port guide](firmware/ports/ag32/README.md) ([简体中文](firmware/ports/ag32/README.zh-CN.md)), and [open-source FPGA RTL](fpga/ag32_fpga/README.md).
 
 ## HPM quick start
 
@@ -84,10 +98,11 @@ Choose a branch in [Build firmware](https://github.com/probex-embedded/probex-fi
 
 - **Pico 2** — `ProbeX-Pico2-RP2350` contains the UF2 and its checksum.
 - **Pico 1** — `ProbeX-Pico1-RP2040` contains the standalone RP2040 UF2 and its checksum. See [Pico 1 port guide](firmware/ports/rp2040/README.md) ([简体中文](firmware/ports/rp2040/README.zh-CN.md)).
-- **AG32 (Linux & Windows CI)** — `ProbeX-AG32-*` builds `l100`, `l48`, `q32` (FPGA mode) and `l100` (`gpio-allpins` 0-LUT mode) on both `ubuntu-24.04` and `windows-latest`, verifying `<= 256 KiB` Flash, `<= 12 KiB` ITIM and `.text.sram` placement.
+- **MCU-Link Base PA6** — `ProbeX-MCU-Link-PA6` contains the standalone UF2 update, the factory installation ZIP (`pa6-factory.bin`), and their checksums, verified with dual-core offline emulation tests. See [PA6 guide](firmware/ports/lpc55s69/README.md) and [UF2 update guide](firmware/ports/lpc55s69/uf2/README.md).
+- **AG32 (Linux & Windows CI)** — `ProbeX-AG32-*` builds 10 single-file `.bin` images (`l100`, `l48`, `q32`, `l48-tcx`, and `q32-tcx` in both `fpga` and `gpio-allpins` 0-LUT modes) plus `ag32_pinmap.py`, `ag32_dap_flash.cfg`, and quickstart guides on `ubuntu-24.04` and `windows-latest`, verifying `<= 256 KiB` Flash, `<= 12 KiB` ITIM, `.text.sram` placement, and binary pin-patching roundtrips.
 - **HPM53xx** — `ProbeX-HPM53xx-…-images` contains the image ZIP and its checksum. The ZIP includes seven applications, four bootloaders and per-file checksums.
 
-Firmware changes on pull requests and the default branch trigger builds. Artifacts expire after 30 days. Pushing a new `vMAJOR.MINOR.PATCH` tag sets the firmware version and publishes the Pico 2 UF2, HPM ZIP and their checksums to GitHub Releases.
+Firmware changes on pull requests and the default branch trigger builds. Artifacts expire after 30 days. Pushing a new `vMAJOR.MINOR.PATCH` tag sets the firmware version and publishes the HPM53xx ZIP, Pico 2 UF2, Pico 1 UF2, MCU-Link Base PA6 UF2/ZIP, AG32 ZIP and their SHA-256 checksums to GitHub Releases.
 
 ## Bring ProbeX to another MCU
 

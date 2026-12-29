@@ -79,7 +79,23 @@ class Probe:
         return raw[FRAME.size:]
 
 
+def select_tap(probe, generation, lengths, tap, expected_id=None):
+    if not 0 <= tap < len(lengths) or lengths[tap] < 5:
+        raise RuntimeError(f"TAP {tap} must have at least 5 IR bits in the supplied layout")
+    info = probe.request(1, 1, bytes([tap, len(lengths)]) + lengths)
+    if len(info) < 41 or info[0] != 1 or info[1] < 32 or info[2] != 1:
+        raise RuntimeError("Expected JTAG GET_INTERFACE_INFO with chain selection support (1.32+)")
+    current, ident = struct.unpack_from("<I4xI", info, 3)
+    if (current != generation or not ident & 1 or ident == 0xffffffff
+            or (expected_id is not None and ident != expected_id)):
+        raise RuntimeError("GET_INTERFACE_INFO did not confirm the selected JTAG generation and IDCODE")
+    print(f"Verified TAP {tap} (0x{ident:08X}) for this session only. A new session must select it again.")
+
+
 def inspect(probe, generation, ir, tap):
+    if ir and tap is not None:
+        # Avoid candidate opcodes on companion TAPs with private instructions.
+        return select_tap(probe, generation, ir, tap)
     data = probe.request(1, 0x41, bytes([len(ir)]) + ir if ir else b"")
     if len(data) < CHAIN.size:
         raise RuntimeError("Truncated GET_JTAG_CHAIN header")
@@ -111,10 +127,7 @@ def inspect(probe, generation, ir, tap):
         return
     if not 0 <= tap < count or rows[tap][2] != 1:
         raise RuntimeError(f"TAP {tap} is not a verified DTM")
-    info = probe.request(1, 1, bytes([tap, count]) + lengths)
-    if (len(info) < 41 or info[2] != 1 or struct.unpack_from("<I4xI", info, 3) != (generation, rows[tap][0])):
-        raise RuntimeError("GET_INTERFACE_INFO did not confirm the selected JTAG generation and IDCODE")
-    print(f"Verified TAP {tap} for this session only. A new session must select it again.")
+    select_tap(probe, generation, lengths, tap, rows[tap][0])
 
 
 def run(device, hz=1_000_000, ir=None, tap=None):
@@ -146,7 +159,7 @@ def main():
     parser.add_argument("--serial", help="exact USB serial number (required with multiple probes)")
     parser.add_argument("--hz", type=int, default=1_000_000, help="JTAG clock in Hz (default 1000000)")
     parser.add_argument("--ir", type=parse_ir, help="try known IR lengths in TDO-to-TDI order, e.g. 5,8")
-    parser.add_argument("--tap", type=int, help="select and verify a DTM in this session (TDO index 0)")
+    parser.add_argument("--tap", type=int, help="select a DTM (TDO index 0). With --ir, skip full enumeration")
     args = parser.parse_args()
     if not 1 <= args.hz <= 0xffffffff or (args.tap is not None and not 0 <= args.tap < 16):
         parser.error("expected a positive 32-bit clock and TAP index 0–15")

@@ -131,6 +131,11 @@ static void exercise(uint32_t id, bool modern)
         assert(lower == 42U && lower_function == 0U && comp == 123U && function == 0U && demcr == 1U);
         assert(handle_point(&access, ARM_NATIVE_INSTALL, 1U, 0x1000U, 3U, 32U, &detail) == PROBER_STATUS_OK);
         assert(lower == 0x1000U && lower_function == 0x15U && function == 7U && comp == 0x101fU);
+        /* A second allocation must not acknowledge either owned comparator. */
+        memset(function_reads, 0, sizeof(function_reads));
+        assert(handle_point(&access, ARM_NATIVE_INSTALL, 4U, 0x2000U, 3U, 4U, &detail)
+               == PROBER_STATUS_RESOURCE_CONFLICT);
+        assert(function_reads[0] == 0U && function_reads[1] == 0U);
         ++comp;
         assert(handle_point(&access, ARM_NATIVE_REMOVE, 2U, 1U, 0U, 0U, &detail) == PROBER_STATUS_RESOURCE_CONFLICT);
         assert(lower_function == 0x15U && function == 7U);

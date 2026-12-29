@@ -277,11 +277,14 @@ cmake --build firmware/build/ag32-clang
 
 ## 8. Testing & Verification Runbook
 
-1. **Host C11 Unit Test (Linux & Windows, `-Wall -Wextra -Werror`)**:
+1. **Host C11 Unit Test (Linux & Windows, `-Wall -Wextra -Werror`, including cJTAG paths)**:
    ```bash
-   cc -std=c11 -Wall -Wextra -Werror -DPROBEX_AG32_HOST_TEST=1 \
-     -Ifirmware/boards/ag32_fpga -Ifirmware/src \
+   cc -std=c11 -Wall -Wextra -Werror -DPROBEX_AG32_HOST_TEST=1 -DPROBEX_ENABLE_CJTAG=1 \
+     -Ifirmware/boards/ag32_fpga -Ifirmware/boards -Ifirmware/ports/ag32 \
+     -Ifirmware/src -Ifirmware/src/core -Ifirmware/src/jtag -Ifirmware/src/pal \
+     -Ifirmware/src/protocol -Ifirmware/src/target -Ifirmware/src/usb \
      firmware/tests/ag32_fpga_stream_test.c firmware/boards/ag32_fpga/ag32_dbg_fpga.c \
+     firmware/boards/ag32_fpga/ag32_cjtag.c \
      -o /tmp/ag32_fpga_stream_test && /tmp/ag32_fpga_stream_test
    ```
 2. **Upstream Portability Suite (Linux / WSL)**:

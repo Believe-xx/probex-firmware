@@ -13,7 +13,7 @@ ARM_SYSINC="${ARM_GCC_SYSINC:-/opt/SEGGER/segger_embedded_studio_8.30b/include}"
 
 echo "[1/5] Static hygiene checks..."
 cd "${FW_DIR}"
-if grep -rnE "hpm_|HPM_|board\.h" src/main.c src/core src/pal src/jtag/jtag_* src/protocol src/target src/usb boards/board_hal.h; then
+if grep -rnE "hpm_|HPM_|board\.h" src boards/board_hal.h; then
     echo "ERROR: SoC-specific HPM references found in portable core!" >&2
     exit 1
 fi
@@ -143,6 +143,7 @@ if [[ -d "${CHERRYUSB_DIR}" ]]; then
     for defs in \
         "-DPROBEX_ENABLE_ARM=0 -DPROBEX_ENABLE_RISCV=1 -DPROBEX_ENABLE_CJTAG=0 -DPROBEX_ENABLE_WCH=0" \
         "-DPROBEX_ENABLE_ARM=1 -DPROBEX_ENABLE_RISCV=0 -DPROBEX_ENABLE_CJTAG=0 -DPROBEX_ENABLE_WCH=0" \
+        "-DPROBEX_ENABLE_ARM=1 -DPROBEX_ENABLE_ARM_STRICT_DUMP=1 -DPROBEX_SWD_SAMPLE_REQUIRES_ORUNDETECT_OFF=1 -DPROBEX_ENABLE_RISCV=0 -DPROBEX_ENABLE_CJTAG=0 -DPROBEX_ENABLE_WCH=0" \
         "-DPROBEX_ENABLE_ARM=0 -DPROBEX_ENABLE_RISCV=0 -DPROBEX_ENABLE_CJTAG=0 -DPROBEX_ENABLE_WCH=0 -DPROBER_MAX_WIRE_PAYLOAD=2044 -DPROBER_USB_RX_QUEUE_BUFFER_COUNT=2 -DPROBER_VENDOR_TX_SLOT_COUNT=2"; do
         for f in "${CORE_SRCS[@]}"; do
             # shellcheck disable=SC2086
@@ -345,6 +346,14 @@ gcc -std=c11 -Wall -Wextra -Werror "${CORE_INCS[@]}" -I "${FW_DIR}/ports/templat
     src/core/probex_stream.c ports/hpm/probex_paced_engine.c tests/probex_stream_test.c -o "${WORK}/probex_stream_test"
 "${WORK}/probex_stream_test"
 "${WORK}/probex_sched_test"
+# The HPM timer model supplies SDK types and register stubs in the test.
+mkdir -p "${WORK}/paced"
+touch "${WORK}/paced"/{board,board_pins,hpm_clock_drv,hpm_dmav2_drv,hpm_interrupt,usbd_core,usbd_cdc_acm}.h
+gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -DPROBEX_HSLINK_WCH=1 -DPROBEX_ENABLE_ARM_STRICT_DUMP=1 -DPROBEX_ENABLE_ARM_PACED_RTT=1 \
+    -I "${WORK}/paced" "${CORE_INCS[@]}" -I ports/template -I ports/hpm tests/arm_paced_test.c \
+    ports/hpm/probex_paced_engine.c src/core/probex_sched.c src/core/probex_stream.c -o "${WORK}/arm_paced_test"
+timeout 10s "${WORK}/arm_paced_test"
 gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
     "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" tests/reset_transaction_test.c \
     src/target/reset_transaction.c src/target/riscv/riscv_debug_reset.c -o "${WORK}/reset_transaction_test"

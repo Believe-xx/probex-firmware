@@ -25,7 +25,7 @@ static bool extra_capture;
 static uint16_t capture_5_8;
 static enum {
     NO_FAULT, BAD_CAPTURE, NO_IR_ECHO, BAD_BYPASS, BAD_IDCODE, TDO_LOW, TDO_HIGH, BAD_DMI_WIDTH, BAD_VERSION,
-    GLITCH_ABITS, GLITCH_SECOND_DMI, PRIVATE_DMI_CAPTURE
+    GLITCH_ABITS, GLITCH_SECOND_DMI, GLITCH_THIRD_ID, PRIVATE_DMI_CAPTURE
 } fault;
 enum { BYPASS = 0xffU };
 static uint8_t instruction[17];
@@ -203,6 +203,10 @@ bool debug_transport_tap_scan_dr_idle(const uint8_t *tdi, uint8_t *tdo, size_t b
     if (transport.type == DEBUG_TRANSPORT_CJTAG_GPIO && at_reset)
         assert(bits == 32U);
     shift(reg, width, tdi, tdo, bits);
+    if (fault == GLITCH_THIRD_ID && at_reset && bits == 128U && tdo) {
+        tdo[8] ^= 2U;
+        fault = NO_FAULT;
+    }
     if (tdo && (fault == TDO_LOW || fault == TDO_HIGH))
         memset(tdo, fault == TDO_HIGH ? 0xff : 0, (bits + 7U) / 8U);
 
@@ -294,6 +298,7 @@ static void check_discovery(chain_t target, bool vf103)
     assert(chain_probes && !hard_resets);
     assert(g_dtm.info.idcode == chain.id[chain.dtm] && g_dtm.info.abits == abits);
     assert(g_dtm.tap_count == tap_count() && riscv_dtm_gd32vf103_chain() == vf103);
+    assert(riscv_dtm_single_tap() == (tap_count() == 1U));
     unsigned width = 0U;
     for (size_t i = 0U; i < tap_count(); ++i) {
         if (i == chain.dtm)
@@ -360,6 +365,17 @@ static void check_inconsistent_dtm_probes(void)
     check_rejected_chain();
     assert(fault == NO_FAULT);
     assert(dtm_discover_dtm() == PROBER_STATUS_RESOURCE_CONFLICT && !g_dtm.info.discovered);
+    /* Two DTMs separated by a 4-bit companion. The third reset ID
+     * starts beyond the first 64 bits and must also be confirmed. */
+    chain = (chain_t){0, {5, 4, 5}, {0x07110cfdU, 0x12345679U, 0x07110cfdU}};
+    ++transport.generation;
+    hard_resets = 0U;
+    assert(riscv_dtm_hard_reset() == PROBER_STATUS_RESOURCE_CONFLICT);
+    fault = GLITCH_THIRD_ID;
+    assert(riscv_dtm_hard_reset() == PROBER_STATUS_IO_FAULT);
+    assert(!hard_resets && fault == NO_FAULT && !g_dtm.info.discovered);
+    fault = GLITCH_THIRD_ID;
+    check_rejected_chain();
     two_dtms = false;
 
     /* The long private DR reproduces just one marker. Neither enumeration

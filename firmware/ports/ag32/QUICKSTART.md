@@ -27,7 +27,7 @@
    - **macOS**: `brew install openocd python3`
 
 ### Put These 3 Files in One Folder
-Download from GitHub Actions (`ProbeX-AG32-*` artifact) and place together (e.g., `ag32_flash/`):
+Download **`ProbeX-AG32.zip`** from [GitHub Releases](https://github.com/probex-embedded/probex-firmware/releases) (or the `ProbeX-AG32-*` GitHub Actions artifact), verify `ProbeX-AG32.zip.sha256`, and extract into one folder (e.g., `ag32_flash/`):
 1. Prebuilt firmware image for your board:
    - 48-pin board → **`ProbeX-AG32-l48-tcx-fpga.bin`**
    - 32-pin board → **`ProbeX-AG32-q32-tcx-fpga.bin`**

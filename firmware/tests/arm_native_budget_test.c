@@ -12,7 +12,8 @@ int main(void)
     assert(!completed_step_needs_halt(0x02130007U));
     assert(!completed_step_needs_halt(0x001b0007U));
     assert(!completed_step_needs_halt(0x00110005U));
-    assert(tunnel_arm_native_actions() == 0x1dffeU);
+    /* The DWT receipt capability occupies bit 17, above GROUP. */
+    assert(tunnel_arm_native_actions() == 0x3dffeU);
     uint8_t body[28] = {ARM_NATIVE_APV2, ARM_NATIVE_STEP_REGS};
     tunnel_frame_t frame = {.body = body, .body_length = 24U};
     probex_store_le64(body + 16, UINT64_C(0x100009000));
