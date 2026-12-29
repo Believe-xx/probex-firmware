@@ -1245,7 +1245,7 @@ hslink_swd_timed_read_20:
     hslink_rise_sample \sample
     .endm
 
-/* a0: remaining words, a1: halfword-aligned destination. */
+/* a0: remaining words, a1: halfword-aligned destination, a2: header transitions. */
     .macro hslink_read_drw name, half, odd
     .set low\@, \half
     .set high\@, \half - \odd
@@ -1282,7 +1282,7 @@ hslink_swd_timed_read_20:
 .Lword\@:
     /* Drive START and the remaining seven request bits. */
     sw a6, HSLINK_GPIOA_SET(a5)
-    li t1, ((0x9f ^ (0x9f << 1)) >> 1)
+    srli t1, a2, 1
     li t2, 7
     hslink_fall
     hslink_pad 2 + low_pad\@
@@ -1386,7 +1386,7 @@ hslink_swd_timed_read_20:
     rate_image arm_swd, 9
     hslink_read_drw hslink_swd_read_words_20, 9, 0
 
-/* a0: remaining words, a1: aligned source. */
+/* a0: remaining words, a1: aligned source, a2: header transitions. */
     .macro hslink_write_drw name, half, odd
     .set low\@, \half
     .set high\@, \half - \odd
@@ -1421,7 +1421,7 @@ hslink_swd_timed_read_20:
     hslink_fall
     sw a6, HSLINK_GPIOA_SET(a5)
     sw a6, HSLINK_GPIOA_OE_SET(a5)
-    li t1, ((0xbb ^ (0xbb << 1)) >> 1)
+    srli t1, a2, 1
     li t2, 7
     hslink_pad 2 + low_pad\@
     hslink_rise
@@ -1498,13 +1498,11 @@ hslink_swd_timed_read_20:
     bnez s2, .Lwword\@
     li a3, 1
 .Lwdone\@:
-#ifdef PROBEX_AKALINK_LITE
     /* Scheduled 8 MHz phases expect SWCLK low on entry, including
      * the status read and ACK recovery following the batch. */
     .if \half == 23
     hslink_fall
     .endif
-#endif
     sw s2, 0(s0)
     mv a0, a3
     lw s0, 0(sp)
@@ -1517,10 +1515,8 @@ hslink_swd_timed_read_20:
     .size \name, . - \name
     .endm
 
-#ifdef PROBEX_AKALINK_LITE
     rate_image arm_swd, 23
     hslink_write_drw hslink_swd_write_words_8, 23, 1
-#endif
     rate_image arm_swd, 18
     hslink_write_drw hslink_swd_write_words_10, 18, 0
     rate_image arm_swd, 15

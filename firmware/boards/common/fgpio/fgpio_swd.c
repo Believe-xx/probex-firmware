@@ -405,7 +405,9 @@ static bool swd_mem_ap_burst(uint8_t request, unsigned words, const uint8_t *wri
     return true;
 }
 
-#ifdef PROBEX_SWD_WINDOW_30
+#ifdef PROBEX_SWD_WINDOW
+bool probex_swd_window_ready(void) { return s_swd_period && g_fgpio_debug_ticks == 6U; }
+
 bool probex_swd_window_word(uint8_t request, uint32_t *data, bool *wait)
 {
     *wait = false;

@@ -45,7 +45,9 @@
 #define AP_CSW_R 0x03U
 #define AP_CSW_W 0x01U
 #define AP_TAR_W 0x05U
-#define AP_BD1_W 0x05U /* APBANKSEL = 1 */
+#define AP_BD0_R 0x03U /* APBANKSEL = 1 */
+#define AP_BD1_W 0x05U
+#define AP_BD2_R 0x0bU
 #define AP_TAR_HIGH_W 0x09U
 #define AP_TAR_HIGH_R 0x0bU
 #define AP_DRW_R 0x0fU
@@ -1310,6 +1312,41 @@ static probex_status_t open_swd_ap(uint32_t hz, uint8_t ap, bool write, bool inc
     return PROBER_STATUS_OK;
 }
 
+/* BD0..3 address TAR[31:4] directly and never advance TAR. */
+static bool select_window(uint32_t address, uint32_t select)
+{
+    return dap_write(AP_TAR_W, address) && finish_swd_write() &&
+           dap_write(DP_SELECT_W, select | 0x10U);
+}
+
+static probex_status_t apv2_bank_failure(arm_dap_apv2_window_t *window)
+{
+    /* A CSW write with bank 1 still selected would write BD0. */
+    window->restore = false;
+    window->failed = true;
+    return swd_fault();
+}
+
+probex_status_t arm_dap_core_begin(arm_dap_apv2_window_t *window, uint32_t hz, uint32_t base, uint32_t address)
+{
+    if (!window)
+        return arm_dap_window_begin(hz, (uint8_t)base, address);
+    if (window->jtag || window->overrun || !probex_board_info()->arm_core_banked_reads)
+        return PROBER_STATUS_UNAVAILABLE;
+    if (!select_window(address, base | 0xd00U))
+        return apv2_bank_failure(window);
+    return PROBER_STATUS_OK;
+}
+
+probex_status_t arm_dap_core_end(arm_dap_apv2_window_t *window, uint32_t base)
+{
+    if (!window)
+        return g_arm_swd_error.sampled ? PROBER_STATUS_IO_FAULT : arm_dap_window_end();
+    if (window->failed || g_arm_swd_error.sampled || !dap_write(DP_SELECT_W, base | 0xd00U))
+        return apv2_bank_failure(window);
+    return PROBER_STATUS_OK;
+}
+
 probex_status_t arm_dap_window_begin(uint32_t hz, uint8_t ap, uint32_t base)
 {
     if (arm_jtag_selected() || !arm_dap_read_batch_matches(hz, ap) ||
@@ -1317,9 +1354,7 @@ probex_status_t arm_dap_window_begin(uint32_t hz, uint8_t ap, uint32_t base)
         return PROBER_STATUS_UNAVAILABLE;
     if (base & 15U)
         return PROBER_STATUS_INVALID_ARGUMENT;
-    /* BD0..3 address TAR[31:4] directly and never advance TAR. */
-    if (!dap_write(AP_TAR_W, base) || !finish_swd_write() ||
-        !dap_write(DP_SELECT_W, ((uint32_t)ap << 24U) | 0x10U)) {
+    if (!select_window(base, (uint32_t)ap << 24U)) {
         arm_dap_close_batch();
         return swd_fault();
     }
@@ -1327,7 +1362,7 @@ probex_status_t arm_dap_window_begin(uint32_t hz, uint8_t ap, uint32_t base)
     return PROBER_STATUS_OK;
 }
 
-#ifdef PROBEX_SWD_WINDOW_30
+#ifdef PROBEX_SWD_WINDOW
 static bool window_word(uint8_t request, uint32_t *value)
 {
     bool wait = false;
@@ -1337,6 +1372,40 @@ static bool window_word(uint8_t request, uint32_t *value)
     return ok;
 }
 #endif
+
+/* BD0 and BD2 are consecutive posted reads. BD2 returns DHCSR, and
+ * RDBUFF drains DCRDR. Only the caller can accept the data after checking
+ * S_HALT and S_REGRDY. Polls omit the already completed BD1 write. */
+probex_status_t arm_dap_core_read(arm_dap_apv2_window_t *window, const uint8_t *selector,
+                                  uint32_t *dhcsr, uint32_t *data)
+{
+    if (!window && (!s_swd.open || !s_swd.window))
+        return PROBER_STATUS_INVALID_STATE;
+    if (!window && dap_sequences_ready()) {
+        /* Preserve a port's fused transaction when it provides one. */
+        if (dhcsr) {
+            const probex_status_t status = arm_dap_window_read(0U, dhcsr, selector);
+            if (status != PROBER_STATUS_OK)
+                return status;
+        }
+        return arm_dap_window_read(8U, data, NULL);
+    }
+    bool (*word)(uint8_t, uint32_t *) = dap_word;
+#ifdef PROBEX_SWD_WINDOW
+    if (probex_swd_window_ready())
+        word = window_word;
+#endif
+    uint32_t scratch = selector ? *selector : 0U;
+    uint32_t status = 0U;
+    if (probex_usb_protocol_reset_pending() ||
+        (selector && !word(AP_BD1_W, &scratch)) ||
+        (dhcsr && !word(AP_BD0_R, &scratch)) ||
+        !word(AP_BD2_R, dhcsr ? dhcsr : &scratch) ||
+        !word(DP_RDBUFF_R, data) || !word(DP_CTRL_STAT_R, &status) ||
+        (status & DP_STICKY_ERRORS) || probex_usb_protocol_reset_pending())
+        return window ? apv2_bank_failure(window) : swd_fault();
+    return PROBER_STATUS_OK;
+}
 
 probex_status_t arm_dap_window_read(unsigned offset, uint32_t *value, const uint8_t *selector)
 {
@@ -1351,8 +1420,8 @@ probex_status_t arm_dap_window_read(unsigned offset, uint32_t *value, const uint
      * read drains the write before its own RDBUFF and CTRL/STAT.
      * A WAIT on BD0 must never repeat the selector write. */
     uint32_t status = 0U, result = 0U;
-#ifdef PROBEX_SWD_WINDOW_30
-    if (s_swd.hz == 30000000U) {
+#ifdef PROBEX_SWD_WINDOW
+    if (probex_swd_window_ready()) {
         uint32_t scratch = selector ? *selector : 0U;
         if ((selector && !window_word(AP_BD1_W, &scratch)) ||
             !window_word((uint8_t)(offset | 3U), &scratch) ||

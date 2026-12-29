@@ -416,21 +416,32 @@ static probex_status_t capture_snapshot(arm_native_access_t *access, uint8_t *ou
     probex_status_t status = read_word(access, DCRDR, &saved);
     if (status != PROBER_STATUS_OK)
         return status;
+    if (!in_budget(access))
+        return PROBER_STATUS_TIMEOUT;
+    arm_dap_apv2_window_t *window = (access->route & ARM_CORE_APV2_TAG) ? &access->window : NULL;
+    status = arm_dap_core_begin(window, access->hz, (uint32_t)access->route, DHCSR);
+    if (status != PROBER_STATUS_OK && status != PROBER_STATUS_UNAVAILABLE)
+        return status;
+    const bool paired = status == PROBER_STATUS_OK;
     bool restore_safe = true;
     for (uint32_t reg = 0U; reg < ARM_NATIVE_REG_COUNT; ++reg) {
         if (!in_budget(access)) {
-            if (reg == 0U)
-                return PROBER_STATUS_TIMEOUT;
             status = PROBER_STATUS_TIMEOUT;
             break;
         }
         restore_safe = false;
-        status = write_word(access, DCRSR, reg);
-        if (status != PROBER_STATUS_OK)
-            break;
-        uint32_t dhcsr = 0U;
+        if (!paired) {
+            status = write_word(access, DCRSR, reg);
+            if (status != PROBER_STATUS_OK)
+                break;
+        }
+        uint32_t dhcsr = 0U, value = 0U;
+        const uint8_t index = (uint8_t)reg;
+        const uint8_t *selector = &index;
         do {
-            status = read_word(access, DHCSR, &dhcsr);
+            status = paired ? arm_dap_core_read(window, selector, &dhcsr, &value)
+                            : read_word(access, DHCSR, &dhcsr);
+            selector = NULL;
         } while (status == PROBER_STATUS_OK && (dhcsr & (ready | S_RESET_ST)) == S_HALT &&
                  in_budget(access));
         if (status != PROBER_STATUS_OK)
@@ -446,13 +457,17 @@ static probex_status_t capture_snapshot(arm_native_access_t *access, uint8_t *ou
             break;
         }
         restore_safe = true;
-        uint32_t value = 0U;
-        status = read_word(access, DCRDR, &value);
-        if (status != PROBER_STATUS_OK)
-            break;
+        if (!paired) {
+            status = read_word(access, DCRDR, &value);
+            if (status != PROBER_STATUS_OK)
+                break;
+        }
         probex_store_le32(out + 4U * reg, value);
     }
-    set_cleanup(access, restore_safe ? write_word(access, DCRDR, saved) : PROBER_STATUS_INVALID_STATE);
+    if (paired)
+        set_cleanup(access, arm_dap_core_end(window, (uint32_t)access->route));
+    if (access->cleanup == PROBER_STATUS_OK)
+        set_cleanup(access, restore_safe ? write_word(access, DCRDR, saved) : PROBER_STATUS_INVALID_STATE);
     if (access->cleanup != PROBER_STATUS_OK)
         core->scratch_dirty = true;
     if (status == PROBER_STATUS_OK && access->cleanup == PROBER_STATUS_OK) {

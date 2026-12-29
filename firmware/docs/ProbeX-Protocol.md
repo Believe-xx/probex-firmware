@@ -145,7 +145,7 @@ Each frame consists of a fixed **8-byte header** followed by **0–8,180 bytes o
 | Offset | Size | Field | Description |
 |---:|---:|---|---|
 | `0` | 1 | `tunnel_id` | Target logical tunnel ID, see [Section 1.2](#12-logical-tunnel-index) |
-| `1` | 1 | `flags` | `bits[1:0]` class: `0`=REQ, `1`=RESP, `2`=EVENT, `3`=STREAM; `bit[2] (0x04)`=ERROR; `bit[3] (0x08)`=MORE; `bits[7:4]` **must be 0** (non-zero reserved bits are rejected) |
+| `1` | 1 | `flags` | `bits[1:0]` class: `0`=REQ, `1`=RESP, `2`=EVENT, `3`=STREAM; `bit[2] (0x04)`=ERROR; `bit[3] (0x08)`=MORE; `bits[7:4]` must be zero except for C6 Arm v1.4 `0x10` push starts |
 | `2` | 2 | `tag` | Host-assigned correlation tag (`1–65535`; `0` is invalid for requests). RESP and STREAM frames echo the originating `tunnel_id`, `opcode`, and `tag` |
 | `4` | 2 | `payload_length` | Body length in bytes following the 8 B header (`0–8,180`) |
 | `6` | 1 | `opcode` | Tunnel-specific command opcode |
@@ -757,6 +757,7 @@ WCH hosts check the interface bits for native transactions and stop capture (bit
 | `0x0E` | `NATIVE_DEBUG` | `action=0` (1 B) or 16 B header + payload | Cortex-M native run-control, FPB breakpoints & DWT watchpoints (Section 7.4) |
 | `0x0F` | `STRICT_DUMP` | 13 B header + `1–16` × `[addr:u32, bytes:u16]` | Strict-deadline paced streaming capture (Section 7.5) |
 | `0x10` | `SAMPLE_STREAM` | ≥ 14 B: `clock_hz:u32, ap:u8, address:u32, count:u32, encoding:u8` + encoding args | Dual-core high-rate Arm sample stream (`PROBEX_ARM_WORKER` builds such as Pico 2); emits `STREAM` blocks + terminal counters (12 B body for encodings 0–2, 28 B for encodings ≥ 3) (see [ports/rp2350/README.md](../ports/rp2350/README.md)) |
+| `0x10` | `SAMPLE_STREAM` (C6 Arm v1.4 only) | Request header FLAGS `0x10` continuous sampling (`0x07` body) or `0x20` RTT up (12-byte APSEL RTT header plus `idle_ms:u32`) | Stop the active producer with an empty request, flags zero and a fresh tag. Replies and pushes omit mode bits. Bounded USB requests always use flags zero. See the ESP protocol for push formats. |
 | `0x11` | `SWO` | `op:u8, arg:u32` | akaLink Lite profile 6 and MCU-Link PA6. Query RATES only when CAPS bit 7 is set. |
 
 #### SWO rate discovery (Arm `0x03/0x11`)

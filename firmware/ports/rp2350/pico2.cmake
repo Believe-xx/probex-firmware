@@ -50,9 +50,10 @@ set(port_sources boards/pico2/board_profile.c boards/pico2/wire.c boards/pico2/c
     src/protocol/riscv/tunnel_rv32_native.c)
 set_source_files_properties(${port_sources} PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 # The entire image runs from SRAM. Keep the 16 KiB stacks and USB queues
-# intact by sizing the RISC-V command handlers separately from the timed
+# intact by sizing setup and command handlers separately from the timed
 # DMI, sampling and PIO paths.
 set_property(SOURCE src/protocol/riscv/tunnel_riscv.c src/protocol/riscv/tunnel_rv32_native.c
+    src/protocol/tunnel_control.c src/protocol/tunnel_reset.c src/target/riscv/riscv_debug_trigger.c
     APPEND PROPERTY COMPILE_OPTIONS -Os)
 add_executable(probex ${PROBEX_CORE_C_SOURCES} ${PROBEX_PORTABLE_MEM_SOURCE}
     boards/common/swd_wire.c ${port_sources}
@@ -63,8 +64,8 @@ target_include_directories(probex PRIVATE ${PROBEX_CORE_INCLUDE_DIRS}
 target_compile_definitions(probex PRIVATE
     PROBEX_ENABLE_CJTAG=1 PROBEX_ENABLE_WCH=1 PROBEX_WCH_SDI_NATIVE_CLOCK=1 PROBEX_WCH_PIO=1 PROBEX_USE_SCAN_OVERLAY=0
     PROBEX_JTAG_UNALIGNED_BURST=1 PROBEX_SBA_REGION_INCREMENT=1
-    PROBEX_ENABLE_ARM_NATIVE_DEBUG=1 PROBEX_ARM_MEM_PIPELINE=1
-    PROBEX_ENABLE_RV32_NATIVE_DEBUG=1
+    PROBEX_ENABLE_ARM_NATIVE_DEBUG=1 PROBEX_ARM_MEM_PIPELINE=1 PROBEX_ARM_APV2_BLOCK=1
+    PROBEX_ENABLE_RV32_NATIVE_DEBUG=1 PROBEX_DM_CAPTURE_PIPELINE=1
     # The RP DCD delivers individual FS packets. Buffer a maximum frame
     # while the preceding command is still driving the debug port.
     PROBEX_USB_ARM_HANDOFF=1 PROBEX_USB_OUT_PACKET_BYTES=64U PROBER_USB_RX_QUEUE_BUFFER_COUNT=130U

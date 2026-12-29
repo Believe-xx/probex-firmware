@@ -349,7 +349,7 @@ probex_status_t arm_jtag_attach_chain(uint32_t hz, const uint8_t *ir_lengths, un
     arm_jtag_forget();
     debug_transport_release();
     /* Select JTAG at a conservative rate before applying the requested clock. */
-    const uint32_t select_hz = from_idle ? hz : 1000000U;
+    const uint32_t select_hz = (from_idle || hz < 1000000U) ? hz : 1000000U;
     probex_status_t status = debug_transport_configure_arm_jtag(select_hz, !from_idle);
     if (status != PROBER_STATUS_OK)
         return status;

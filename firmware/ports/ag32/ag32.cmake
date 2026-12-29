@@ -55,6 +55,7 @@ set(AG32_PORT_SOURCES
     boards/ag32_fpga/ag32_dbg_gpio.c
     boards/ag32_fpga/board_profile.c
     src/protocol/tunnel_arm_native.c
+    src/protocol/riscv/tunnel_rv32_native.c
 )
 set_source_files_properties(${AG32_PORT_SOURCES} PROPERTIES COMPILE_OPTIONS "-std=gnu11;-Wall;-Wextra;-Werror")
 set_source_files_properties(boards/ag32_fpga/ag32_dbg_fpga.c boards/ag32_fpga/ag32_dbg_gpio.c boards/ag32_fpga/ag32_arm_stream.c boards/ag32_fpga/ag32_cjtag.c
@@ -111,7 +112,8 @@ target_compile_definitions(probex PRIVATE
     PROBEX_WCH_SDI_NATIVE_CLOCK=1
     PROBEX_USE_SCAN_OVERLAY=0
     PROBEX_ENABLE_ARM_NATIVE_DEBUG=1
-    PROBEX_ARM_MEM_PIPELINE=1
+    PROBEX_ENABLE_RV32_NATIVE_DEBUG=1 PROBEX_DM_CAPTURE_PIPELINE=1
+    PROBEX_ARM_MEM_PIPELINE=1 PROBEX_ARM_APV2_BLOCK=1
     PROBEX_ARM_FAST_IR=1
     PROBEX_ARM_WORKER=1
     PROBEX_USB_ARM_HANDOFF=1

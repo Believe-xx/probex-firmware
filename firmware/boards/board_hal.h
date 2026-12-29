@@ -480,7 +480,9 @@ void probex_swd_stop(void);
  * @return true if the requested sequence completed.
  */
 bool probex_swd_sequence(unsigned bits, bool drive, uint64_t tx, uint64_t *rx);
-#ifdef PROBEX_SWD_WINDOW_30
+#ifdef PROBEX_SWD_WINDOW
+/** Whether the selected wire engine can execute both BD reads and writes. */
+bool probex_swd_window_ready(void);
 bool probex_swd_window_word(uint8_t request, uint32_t *data, bool *wait);
 #endif
 #ifdef PROBEX_ARM_FAST_IR

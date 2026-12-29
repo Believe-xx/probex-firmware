@@ -145,7 +145,7 @@
 | 帧偏移 | 大小 | 字段 | 说明 |
 |---:|---:|---|---|
 | `0` | 1 | `tunnel_id` | 目标逻辑通道号，见 [1.2 节](#12-逻辑通道tunnel索引) |
-| `1` | 1 | `flags` | `bits[1:0]` 帧类：`0`=REQ、`1`=RESP、`2`=EVENT、`3`=STREAM；`bit[2] (0x04)`=ERROR；`bit[3] (0x08)`=MORE；`bits[7:4]` **必须为 0**（非零保留位会被拒绝） |
+| `1` | 1 | `flags` | `bits[1:0]` 帧类：`0`=REQ、`1`=RESP、`2`=EVENT、`3`=STREAM；`bit[2] (0x04)`=ERROR；`bit[3] (0x08)`=MORE；`bits[7:4]` 必须为 0，唯一例外是 C6 Arm v1.4 的 `0x10` 推流启动请求 |
 | `2` | 2 | `tag` | 请求关联标签（`1–65535`，禁止为 `0`）。RESP 与 STREAM 回显对应请求的 `tunnel_id`、`opcode` 和 `tag` |
 | `4` | 2 | `payload_length` | 8 B 帧头之后的 Body 字节数（`0–8,180`） |
 | `6` | 1 | `opcode` | 通道内操作码 |
@@ -753,6 +753,7 @@ WCH 主机按接口能力位启用原生事务和停机采集（位 60–63）�
 | `0x0E` | `NATIVE_DEBUG` | `action=0`（1 B）或 16 B 头 + 可选参数 | Cortex-M 原生运行控制、FPB 断点与 DWT 观察点（见 7.4 节） |
 | `0x0F` | `STRICT_DUMP` | 13 B 头 + `1–16` 段 `[addr:u32, bytes:u16]` | 严格定时周期流式采样（见 7.5 节） |
 | `0x10` | `SAMPLE_STREAM` | ≥ 14 B：`clock_hz:u32, ap:u8, address:u32, count:u32, encoding:u8` + 编码参数 | 双核高速 Arm 采样流（`PROBEX_ARM_WORKER` 构建如 Pico 2）；持续回传 `STREAM` 数据块，末尾附 12 B（编码 0–2）或 28 B（编码 ≥ 3）的终止帧载荷（详见 [ports/rp2350/README.md](../ports/rp2350/README.md)） |
+| `0x10` | `SAMPLE_STREAM`（仅 C6 Arm v1.4） | 帧头 FLAGS `0x10` 连续采样（`0x07` 请求体），`0x20` RTT 上行（12 字节 APSEL RTT 头加 `idle_ms:u32`） | 空请求、FLAGS 为零、新标签停止当前流。响应和推送不回显模式位。USB 定量采样始终使用 FLAGS 零。详见 ESP 协议。 |
 | `0x11` | `SWO` | `op:u8, arg:u32` | akaLink Lite profile 6 和 MCU-Link PA6。仅在 CAPS 位 7 置位时查询 RATES。 |
 
 #### SWO 波特率查询（Arm `0x03/0x11`）

@@ -2305,10 +2305,9 @@ dtm_dmi_stream_read32(uint32_t address, uint8_t *data, size_t word_count, uint32
         return PROBER_STATUS_INVALID_ARGUMENT;
     }
     const debug_transport_status_t transport = debug_transport_get_status();
-    bool checked_rtt_stream = transport.clock_hz == 30000000U;
     const bool rtt_jtag_short = g_dtm_rtt_dmi_bound && g_dtm.info.version == RISCV_DTM_VERSION_1 &&
         address == 0x3cU && word_count <= 63U &&
-        transport.type == DEBUG_TRANSPORT_JTAG_GPIO && checked_rtt_stream;
+        transport.type == DEBUG_TRANSPORT_JTAG_GPIO;
     if (!rtt_jtag_short) {
         status = dtm_discover_dtm();
         if (status != PROBER_STATUS_OK) {
@@ -2378,11 +2377,7 @@ dtm_dmi_stream_read32(uint32_t address, uint8_t *data, size_t word_count, uint32
 #ifdef PROBEX_JTAG_SBA_DIRECT_TX
     
     burst_output_aligned |= address == 0x3cU && transport.type == DEBUG_TRANSPORT_JTAG_GPIO &&
-#ifndef PROBEX_JTAG_SBA_WRITE_CONTINUATION
-                            transport.clock_hz == 50000000U && ((uintptr_t)data & 1U) == 0U;
-#else
                             ((uintptr_t)data & 1U) == 0U;
-#endif
 #endif
 #if defined(PROBEX_CJTAG_FRAME_SCAN)
     burst_output_aligned |= address == RISCV_DMI_SBDATA0 && transport.type == DEBUG_TRANSPORT_CJTAG_GPIO;
@@ -2392,9 +2387,6 @@ dtm_dmi_stream_read32(uint32_t address, uint8_t *data, size_t word_count, uint32
 #endif
     /* Prime the verified prefetched word before the bulk SBDATA0 scans. */
     if (sba_ready && checked_read &&
-#ifndef PROBEX_JTAG_SBA_WRITE_CONTINUATION
-        transport.clock_hz == 50000000U &&
-#endif
         burst_output_aligned && packed_data && stream.backend.burst != NULL && idle_cycles <= 21U && word_count >= 16U &&
         dtm_rtt_use_dma_burst(word_count)) {
         fence_initial_data_responses = false;
@@ -2662,7 +2654,7 @@ static PROBER_DEBUG_RAMFUNC probex_status_t board_progbuf_polled(
     bool eligible = transport.type == DEBUG_TRANSPORT_JTAG_GPIO;
 #ifdef PROBEX_CJTAG_FRAME_SCAN
     const bool compact = transport.type == DEBUG_TRANSPORT_CJTAG_GPIO;
-    eligible |= compact && transport.clock_hz >= 1000000U && idle <= 18U && group_words == 4U;
+    eligible |= compact && idle <= 18U && group_words == 4U;
 #endif
     if (!eligible || idle > 32U ||
         !dtm_fixed_dmi_scanner_eligible() || address != 0x04U || poll_address != 0x16U ||

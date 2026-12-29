@@ -564,7 +564,7 @@ gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-
     src/jtag/jtag_tap.c -o "${WORK}/arm_dfp_batch_test"
 "${WORK}/arm_dfp_batch_test"
 gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
-    -DPROBEX_ARM_MEM_PIPELINE=1 -DPROBEX_SWD_WINDOW_30=1 -DPROBEX_ENABLE_ARM_NATIVE_DEBUG=1 \
+    -DPROBEX_ARM_MEM_PIPELINE=1 -DPROBEX_SWD_WINDOW=1 -DPROBEX_ENABLE_ARM_NATIVE_DEBUG=1 \
     -DPROBEX_SWD_SAMPLE_REQUIRES_ORUNDETECT_OFF=1 -DPROBEX_ENABLE_ARM_STRICT_DUMP=1 "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" \
     tests/arm_dfp_batch_test.c src/target/arm_dap.c src/protocol/tunnel_arm_monitor.c src/protocol/tunnel_arm_native.c src/jtag/jtag_tap.c -o "${WORK}/arm_core_apv2_test"
 "${WORK}/arm_core_apv2_test"

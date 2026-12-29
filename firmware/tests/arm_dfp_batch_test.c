@@ -1546,7 +1546,9 @@ static void check_bidirectional_batch(void)
     sequences = false;
 }
 
-#ifdef PROBEX_SWD_WINDOW_30
+#ifdef PROBEX_SWD_WINDOW
+bool probex_swd_window_ready(void) { return !sequences; }
+
 bool probex_swd_window_word(uint8_t request, uint32_t *value, bool *wait)
 {
     uint8_t ack = 0U;
@@ -1842,6 +1844,69 @@ static void check_apv2_dwt_receipt(void)
     reset_wire();
 }
 
+static void check_core_apv1_banked(const probex_session_t *session)
+{
+    static const mem_step_t steps[] = {
+        {8, 0}, {3, 0}, {14, 0x52},
+        {5, ARM_CORE_DHCSR}, {15, 0}, {14, 0x30000}, {6, 0},
+        {5, ARM_CORE_DHCSR}, {14, 0}, {6, 0}, {8, 0x10},
+        {11, 0}, {14, 0xbeef}, {6, 0},
+        {5, 1}, {3, 0}, {11, 0x30000}, {14, 0xabcd}, {6, 0},
+        {5, 2}, {3, 0}, {11, 0x30000}, {14, 0x1234}, {6, 0},
+        {8, 0}, {5, ARM_CORE_DCRDR}, {13, 0xbeef}, {14, 0}, {6, 0},
+    };
+    uint8_t body[18] = {[5] = 2, [7] = 1, [13] = 2};
+    probex_store_le32(body, 100000U);
+    tunnel_frame_t request = {.body = body, .body_length = sizeof(body)};
+    reset_wire();
+    set_mem_steps(steps, sizeof(steps) / sizeof(*steps));
+    assert(handle_arm_core_register_batch(session, &request, &s_reply) == PROBER_STATUS_OK);
+    assert(s_reply.body_length == 11 && !s_reply.body[1] && !s_reply.body[6]);
+    assert(probex_load_le32(s_reply.body + 2) == 0xabcd);
+    assert(probex_load_le32(s_reply.body + 7) == 0x1234);
+    assert(s_mem_step == s_mem_steps_count && !s_bus_open && s_stops == 1);
+}
+
+static void check_core_apv2_banked(const probex_session_t *session)
+{
+    /* Keep SELECT1 intact. Poll BD0 twice without repeating the BD1 write. */
+    static const mem_step_t steps[] = {
+        {8, 0}, {2, 0x2ba03477}, {8, 1}, {2, 48}, {8, 5}, {4, 0x1234},
+        {8, 0x98765df0}, {6, 0}, {15, 0}, {14, 0x24770011},
+        {7, 0}, {14, 0}, {6, 0}, {8, 0x98765d00}, {3, 0}, {14, 0xc2000052},
+        {6, 0}, {1, 0xc2000042}, {3, 0}, {14, 0xc2000042}, {6, 0},
+        {5, ARM_CORE_DHCSR}, {15, 0}, {14, 0x30000}, {6, 0},
+        {5, ARM_CORE_DHCSR}, {14, 0}, {6, 0}, {8, 0x98765d10},
+        {11, 0}, {14, 0xbeef}, {6, 0},
+        {5, 1}, {3, 0}, {11, 0x20000}, {14, 0xdead}, {6, 0},
+        {3, 0}, {11, 0x30000}, {14, 0xabcd}, {6, 0},
+        {5, 2}, {3, 0}, {11, 0x30000}, {14, 0x1234}, {6, 0},
+        {8, 0x98765d00},
+        {5, ARM_CORE_DCRDR}, {13, 0xbeef}, {14, 0}, {6, 0},
+        {1, 0xc2000052}, {14, 0}, {6, 0},
+    };
+    uint8_t body[26] = {[5] = 0x82, [7] = 1, [13] = 2};
+    probex_store_le32(body, 1000000U);
+    probex_store_le64(body + 18U, UINT64_C(0x123498765000));
+    tunnel_frame_t request = {.body = body, .body_length = sizeof(body)};
+    reset_wire();
+    set_mem_steps(steps, sizeof(steps) / sizeof(*steps));
+    assert(handle_arm_core_register_batch(session, &request, &s_reply) == PROBER_STATUS_OK);
+    assert(s_reply.body_length == 11 && !s_reply.body[1] && !s_reply.body[6]);
+    assert(probex_load_le32(s_reply.body + 2) == 0xabcd);
+    assert(probex_load_le32(s_reply.body + 7) == 0x1234);
+    assert(s_mem_step == s_mem_steps_count && !s_bus_open && s_stops == 1);
+
+    /* If bank zero cannot be selected, never restore CSW through BD0. */
+    reset_wire();
+    set_mem_steps(steps, sizeof(steps) / sizeof(*steps));
+    s_mem_failure = s_mem_steps_count - 8;
+    s_mem_failure_valid = false;
+    assert(handle_arm_core_register_batch(session, &request, &s_reply) == PROBER_STATUS_IO_FAULT);
+    assert(s_mem_step == s_mem_failure + 1 && !s_bus_open && s_stops == 1);
+    reset_wire();
+}
+
 static void check_core_apv2(const probex_session_t *session)
 {
     /* One selection and CSW save/restore around a mixed read/write batch. */
@@ -2085,7 +2150,7 @@ int main(void)
     check_transaction_limit();
     check_transactions();
     check_register_window(true);
-#ifdef PROBEX_SWD_WINDOW_30
+#ifdef PROBEX_SWD_WINDOW
     check_window_wait();
 #endif
     check_register_window(false);
@@ -2109,6 +2174,8 @@ int main(void)
     assert(probex_load_le16(s_reply.body + 6U) == 0xfef5U && probex_load_le32(s_reply.body + 8U) == 20000U);
     check_legacy_core_release(&session);
     check_core_apv2(&session);
+    check_core_apv1_banked(&session);
+    check_core_apv2_banked(&session);
     check_apv2_jtag_point(&session);
     check_apv2_dwt_receipt();
     check_apv2_extensions(&session);

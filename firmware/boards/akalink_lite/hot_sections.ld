@@ -4,7 +4,7 @@
         *(.text.service_slow_wire .text.hslink_timed_dmi .text.hslink_dmi_burst)
         *(.text.hslink_jtag_bind_dmi .text.jtag_dmi_* .text.hslink_cjtag_*)
         *(.text.hslink_swd_batch_* .text.probex_swd_exchange .text.probex_swd_mem_ap_burst)
-        *(.text.swd_exchange* .text.swd_fixed_* .text.swd_wire_sequence .text.probex_swd_sequence)
+        *(.text.swd_exchange* .text.swd_fixed_* .text.swd_word_* .text.swd_wire_sequence .text.probex_swd_sequence)
         *(.text.cjtag_dmi_* .text.cjtag_continuous_* .text.cjtag_scan_* .text.cjtag_sba_burst)
         *(.text.cjtag_gpio_bind_* .text.cjtag_gpio_execute .text.cjtag_shift .text.cjtag_clock)
         *(.text.cjtag_drive_slot .text.cjtag_sample_slot .text.cjtag_backend_clock)
@@ -35,9 +35,11 @@
         *(.text.sba_write_memory_autoincrement_* .text.sba_read_memory_stream_burst*)
         *(.text.consume_sba_pipeline_result .text.submit_sba_pipeline_read .text.sba_configure_readback)
         *(.text.sba_disable_streaming_checked .text.register_snapshot_context_matches)
+        *(.text.register_frame_transport .text.register_frame_bound .text.begin_primitive_scope)
+        *(.text.single_register .text.riscv_debug_try_gpr_reads)
         *(.text.probex_stream_has_ready_frame .text.probex_stream_take_ready_frame .text.probex_stream_tunnel)
         *(.text.decode_header .text.tunnel_parser_init .text.tunnel_reset_request_allowed)
-        *(.text.tunnel_arm_memory_kind .text.tunnel_riscv_debug_prefetch_samples)
+        *(.text.tunnel_arm_memory_kind)
         *(.text.probex_usb_take_protocol_reset_request .text.probex_board_debug_pins_clear_park)
         *_udivdi3.o(.text)
         /* Local memcpy clones can have identical symbol names. Only the
@@ -45,6 +47,8 @@
          * Keep the scan, RTT, memory and CDC copies in their original order. */
         *(EXCLUDE_FILE (*tunnel_control.c.obj *tunnel_rv32_native.c.obj) .text.usb_memcpy.*
           .text.rd_enable_autoexec .text.rd_allow_direct_data0_batch)
+        /* Keep the compressed tail jump to the region emitter within range. */
+        *(.text.tunnel_riscv_debug_prefetch_samples)
         @PROBEX_LITE_COPY_BOUNDARY@
         *(.text.rd_rtt_read_and_check .text.emit_periodic_memory_region_dump_chunk)
         *(.text.tunnel_riscv_debug_any_stream_active .text.trv_discard_sample_prefetch)

@@ -59,7 +59,7 @@ probex_status_t arm_dap_prepare_legacy_tar_high(bool jtag, uint8_t ap)
 }
 
 bool probex_usb_protocol_reset_pending(void) { return s_reset_pending; }
-bool probex_board_arm_jtag_rate_supported(uint32_t hz) { return hz == 1000000U; }
+bool probex_board_arm_jtag_rate_supported(uint32_t hz) { return hz == 1000000U || hz == 100000U; }
 bool debug_transport_drive_allowed(uint32_t generation) { return s_configured && generation == 1U; }
 
 debug_transport_status_t debug_transport_get_status(void)
@@ -74,7 +74,7 @@ void debug_transport_release(void)
 
 probex_status_t debug_transport_configure_arm_jtag(uint32_t hz, bool reset_tap)
 {
-    assert(!s_configured && hz == 1000000U);
+    assert(!s_configured && hz == s_hz);
     s_configured = true;
     s_reset_requests += reset_tap;
     return PROBER_STATUS_OK;
@@ -473,5 +473,10 @@ int main(void)
     s_prime_wait_mask = 0xfeU;
     assert(arm_jtag_attach_chain(1000000U, chain, 3U, 1U, true, &value) == PROBER_STATUS_IO_FAULT);
     assert(s_prime_scans == 8U && s_ctrl_writes == writes && !s_configured);
+    /* The initial SWJ selection must also respect a sub-MHz request. */
+    s_prime_wait_mask = 0U;
+    s_v1 = false;
+    s_hz = 100000U;
+    assert(arm_jtag_attach_chain(s_hz, chain, 3U, 1U, false, &value) == PROBER_STATUS_OK);
     return 0;
 }

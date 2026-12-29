@@ -688,20 +688,19 @@ static probex_status_t handle_read_registers_batch(const tunnel_frame_t *request
         return trv_reply_status(reply, request->opcode, PROBER_STATUS_OVERFLOW);
     }
 
-#ifdef PROBEX_JTAG_FRAME_DMA
-    if (count >= 4U && count <= 32U) {
+#ifdef PROBEX_RV32_REGISTER_PIPELINE
+    if (count >= 2U && count <= RISCV_DEBUG_SNAPSHOT_REGS) {
+        uint16_t regs[RISCV_DEBUG_SNAPSHOT_REGS];
         const uint8_t *item = request->body + RISCV_DEBUG_BATCH_HEADER_SIZE;
-        const uint16_t first = probex_load_le16(item + 1U);
         for (index = 0U; index < count; ++index, item += 3U) {
-            if (item[0] != 4U || probex_load_le16(item + 1U) != first + index) {
-                break;
-            }
+            if (item[0] != 4U) break;
+            regs[index] = probex_load_le16(item + 1U);
         }
         if (index == count) {
-            uint32_t values[32];
-            probex_status_t errors[32];
+            uint32_t values[RISCV_DEBUG_SNAPSHOT_REGS];
+            probex_status_t errors[RISCV_DEBUG_SNAPSHOT_REGS];
             bool handled;
-            const probex_status_t rc = riscv_debug_try_gpr_reads(first, count, values, errors, &handled);
+            const probex_status_t rc = riscv_debug_try_gpr_reads(regs, count, values, errors, &handled);
             if (rc != PROBER_STATUS_OK) {
                 return trv_reply_status(reply, request->opcode, rc);
             }
