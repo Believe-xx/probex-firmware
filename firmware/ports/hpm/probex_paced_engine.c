@@ -31,6 +31,19 @@ unsigned probex_paced_window_tick(uint32_t clock_hz, unsigned period_us, unsigne
     return clock_hz == 30000000U && tick >= 5U ? tick : 0U;
 }
 
+bool probex_paced_swd_packet_fits(unsigned period_us, unsigned total, unsigned frame,
+                                  unsigned min_frame, uint32_t cpu_hz, uint32_t packet_cycles)
+{
+    /* The foreground path charges the next deadline for all work following
+     * a posted read. Admit a single bounded packet at the requested cadence.
+     * A board without a fixed TX/RX pair supplies a zero cycle budget. */
+    if (!total || !frame || period_us > PROBEX_PACED_SHORT_PERIOD_US ||
+        (frame < min_frame && total > PROBEX_PACED_SLOT_MAX * frame))
+        return false;
+
+    return paced_word_fits(period_us, cpu_hz, packet_cycles);
+}
+
 unsigned probex_paced_timer_tick(uint32_t clock_hz, unsigned period_us, unsigned words,
                                  bool bounded, bool extended_single_word, uint32_t cpu_hz, uint32_t word_cycles)
 {

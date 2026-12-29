@@ -41,7 +41,7 @@ enum {
     slots = 4U,
     timer_tx_slots = 2U,
     timer_dlm_slots = 6U,
-    timer_slots = 14U,
+    timer_slots = PROBEX_PACED_SLOT_MAX,
     timer_cdc_hold_frames = 4U,
     timer_group_cdc_hold_frames = 3U,
     timer_word_period_20mhz_us = 6U,
@@ -54,7 +54,7 @@ enum {
     max_windows = 2U * max_regions + slot_bytes / ARM_DAP_SAMPLE_WINDOW_BYTES,
     cycles_per_us = PROBER_BOARD_CPU_CLOCK_HZ / 1000000U,
     guard_cycles = PROBER_BOARD_CPU_CLOCK_HZ / 400000U,
-    short_period = 32U * cycles_per_us,
+    short_period = PROBEX_PACED_SHORT_PERIOD_US * cycles_per_us,
     fixed_deferred_period = 160U * cycles_per_us,
     foreground_runway = 16U * cycles_per_us,
     fixed_short_runway = 8U * cycles_per_us,
@@ -139,6 +139,7 @@ static struct {
 #ifdef PROBEX_HSLINK_WCH
     arm_dap_apv2_window_t apv2_window;
     bool timer_word;
+    bool timer_post;
     uint8_t timer_words;
     uint8_t timer_first_lane;
     uint8_t timer_word_offset;
@@ -394,6 +395,8 @@ static PROBER_DEBUG_RAMFUNC void capture_timer_word(void)
     bool read;
     if (s_capture.jtag)
         read = arm_jtag_timer_read(lane, &value);
+    else if (s_capture.timer_post)
+        read = probex_hpm_swd_timed_post(&value);
 #ifdef PROBEX_ENABLE_ARM_PACED_RTT
     else if (words == 1U && !s_capture.apv2 && s_capture.period >= rtt_min_period_us * cycles_per_us)
         read = probex_hpm_swd_timed_transfer(0x0fU, &value);
@@ -936,6 +939,16 @@ static probex_status_t prepare_capture(const probex_session_t *session, const tu
     }
     const unsigned stride = 8U + bytes;
     const bool fixed = bytes == 4U;
+    /* Respect the negotiated payload and explicit frame cap before choosing
+     * the producer. A zero frame hint delegates sizing to the probe. */
+    const unsigned limit = tunnel_response_limit(session);
+    if (limit < response_header + stride)
+        return PROBER_STATUS_OVERFLOW;
+    unsigned frame = probex_paced_frame_limit(limit, response_header, slot_bytes, stride);
+    frame = MIN(frame, MAX(1U, 200000U / period_us));
+    if (frame_hint != 0U)
+        frame = MIN(frame, frame_hint);
+
 #ifdef PROBEX_HSLINK_WCH
     const unsigned timer_words = bytes / 4U;
     const uint32_t address = probex_load_le32(p + request_header);
@@ -949,12 +962,12 @@ static probex_status_t prepare_capture(const probex_session_t *session, const tu
         word_cycles = 54U * (PROBER_BOARD_CPU_CLOCK_HZ / 30000000U) + 700U;
     }
 #endif
-    /* JTAG and APv2 use one posted read per tick. Keep legacy SWD on
-     * its existing profile, including its optional concurrent RTT slot. */
+    /* Preserve the qualified multi-word and concurrent RTT profiles. */
+    const unsigned min_frame = MIN(timer_stream_min_words / timer_words, MAX(1U, 200000U / period_us));
     const unsigned window_tick = banked ? probex_paced_window_tick(hz, period_us, timer_words) : 0U;
     if (jtag && !window_tick)
         return PROBER_STATUS_UNAVAILABLE;
-    const unsigned timer_tick = (jtag || apv2) ? window_tick :
+    unsigned timer_tick = (jtag || apv2) ? window_tick :
         probex_paced_timer_tick(hz, period_us, timer_words, fixed || banked,
 #ifdef PROBEX_ENABLE_ARM_PACED_RTT
             fixed,
@@ -962,6 +975,14 @@ static probex_status_t prepare_capture(const probex_session_t *session, const tu
             false,
 #endif
             PROBER_BOARD_CPU_CLOCK_HZ, word_cycles);
+    /* A fixed-address APv1 burst uses DRW, without changing the bank or
+     * the SWD packet between foreground and timer reads. The last posted
+     * value is still collected in the foreground via RDBUFF. */
+    const bool timer_post = fixed && !jtag && !apv2 &&
+        probex_paced_swd_packet_fits(period_us, total, frame, min_frame,
+                                     PROBER_BOARD_CPU_CLOCK_HZ, probex_hpm_swd_post_cycles(hz));
+    if (timer_post)
+        timer_tick = period_us;
     const bool timer_word = timer_tick != 0U;
     if (apv2 && (jtag || ap || !timer_word || (base & 0xfffU) || (base >> 52U)))
         return PROBER_STATUS_INVALID_ARGUMENT;
@@ -984,19 +1005,10 @@ static probex_status_t prepare_capture(const probex_session_t *session, const tu
 #endif
         (uint64_t)period_us * hz <= UINT64_C(46000000) * transactions)
         return PROBER_STATUS_INVALID_ARGUMENT;
-    const unsigned limit = tunnel_response_limit(session);
-    if (limit < response_header + stride)
-        return PROBER_STATUS_OVERFLOW;
-    unsigned frame = probex_paced_frame_limit(limit, response_header, slot_bytes, stride);
-    frame = MIN(frame, MAX(1U, 200000U / period_us));
-    if (frame_hint != 0U)
-        frame = MIN(frame, frame_hint);
-
 #ifdef PROBEX_HSLINK_WCH
     if (timer_word) {
         frame = MIN(frame, timer_frame_samples / timer_words);
         /* Keep near-full frames for sustained capture. */
-        const unsigned min_frame = MIN(timer_stream_min_words / timer_words, MAX(1U, 200000U / period_us));
         if (frame < min_frame && (total == 0U || total > timer_slots * frame)) {
             return PROBER_STATUS_INVALID_ARGUMENT;
         }
@@ -1064,6 +1076,7 @@ static probex_status_t prepare_capture(const probex_session_t *session, const tu
     s_capture.fixed = posted;
 #ifdef PROBEX_HSLINK_WCH
     s_capture.timer_word = timer_word;
+    s_capture.timer_post = timer_post;
     /* Both the 5 us profile and 20 MHz JTAG at 6 us need the shorter
      * alignment wait to leave room for APACC and interrupt return. */
     if (timer_word)

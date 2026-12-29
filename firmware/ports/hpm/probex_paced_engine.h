@@ -13,6 +13,7 @@ enum {
     PROBEX_PACED_SLOT_READY,
     PROBEX_PACED_SLOT_COPYING,
     PROBEX_PACED_SLOT_MAX = 14U,
+    PROBEX_PACED_SHORT_PERIOD_US = 32U,
 };
 
 typedef struct {
@@ -24,6 +25,12 @@ typedef struct {
 
 /** Whole microseconds per word in a prepared Arm window, or zero if unsupported. */
 unsigned probex_paced_window_tick(uint32_t clock_hz, unsigned period_us, unsigned words);
+
+/** A finite APv1 single-word burst can use one complete packet per tick
+ * when both the CPU and the sample ring can sustain the requested cadence.
+ * Small frames are safe when the full capture fits in the ring. */
+bool probex_paced_swd_packet_fits(unsigned period_us, unsigned total, unsigned frame,
+                                  unsigned min_frame, uint32_t cpu_hz, uint32_t packet_cycles);
 
 /** Select the paced profile from the qualified cadence and backend bound.
  * @param[in] clock_hz Debug wire frequency.

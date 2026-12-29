@@ -77,6 +77,23 @@ int main(void)
     assert(probex_paced_timer_tick(30000000U, 33U, 1U, false, true, 360000000U, 1348U) == 0U);
     assert(probex_paced_timer_tick(30000000U, 20U, 4U, true, true, 360000000U, 852U) == 5U);
 
+    /* Single-word APv1 uses a complete packet only when both the slot
+     * and the negotiated frame fit. Test the 65% boundary independently
+     * of any board clock table, including the last short-period tick. */
+    for (unsigned period = 5U; period <= 32U; ++period) {
+        const unsigned budget = 360U * period * 65U / 100U;
+        assert(probex_paced_swd_packet_fits(period, 10000U, 341U, 340U, 360000000U, budget));
+        assert(!probex_paced_swd_packet_fits(period, 10000U, 341U, 340U, 360000000U, budget + 1U));
+    }
+    assert(probex_paced_swd_packet_fits(10U, 10000U, 340U, 340U, 360000000U, 1546U));
+    assert(probex_paced_swd_packet_fits(8U, 12500U, 341U, 340U, 360000000U, 1264U));
+    assert(!probex_paced_swd_packet_fits(10U, 10000U, 341U, 340U, 360000000U, 0U));
+    assert(!probex_paced_swd_packet_fits(10U, 0U, 341U, 340U, 360000000U, 1546U));
+    assert(!probex_paced_swd_packet_fits(33U, 10000U, 341U, 340U, 360000000U, 1546U));
+    assert(!probex_paced_swd_packet_fits(10U, 10000U, 339U, 340U, 360000000U, 1546U));
+    assert(probex_paced_swd_packet_fits(10U, 224U, 16U, 340U, 360000000U, 1546U));
+    assert(!probex_paced_swd_packet_fits(10U, 225U, 16U, 340U, 360000000U, 1546U));
+
     /* 25 k groups/s for four words. The maximum is still wire-clock dependent. */
     for (unsigned words = 1U; words <= 4U; ++words) {
         assert(probex_paced_window_tick(20000000U, 10U * words, words) == 10U);

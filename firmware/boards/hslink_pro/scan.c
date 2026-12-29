@@ -576,6 +576,28 @@ static bool swd_fixed_slice(unsigned *remaining, uintptr_t buffer, bool write, u
 #if defined(PROBEX_ENABLE_ARM_STRICT_DUMP) && PROBEX_ENABLE_ARM
 extern bool hslink_swd_timed_read_20(uint32_t *word, unsigned transitions);
 
+uint32_t probex_hpm_swd_post_cycles(uint32_t hz)
+{
+    const scan_clock_t *clock = fixed_clock(hz);
+    if (!clock || !clock->tx || !clock->rx)
+        return 0U;
+    /* Same phase overhead allowance as the paced RTT packet. The normal
+     * posted read uses 8 request + 4 turnaround/ACK + 34 data/parity/
+     * turnaround + 1 idle clocks. Never run a software-timed scan in ISR. */
+    const uint32_t wire = (UINT64_C(47) * PROBER_BOARD_CPU_CLOCK_HZ + hz - 1U) / hz;
+    return wire + 700U;
+}
+
+PROBER_DEBUG_RAMFUNC
+bool probex_hpm_swd_timed_post(uint32_t *word)
+{
+    /* Same packet and idle count as the single-word APv1 foreground read.
+     * No clock setup, voltage polling or WAIT retry inside a timer slot. */
+    uint8_t ack;
+    return s_swd_clock && swd_wire_packet(s_swd_half, 0x0fU, word, &ack, 1U, false) &&
+        ack == SWD_ACK_OK;
+}
+
 PROBER_DEBUG_RAMFUNC
 bool probex_hpm_swd_timed_word(unsigned lane, uint32_t *word)
 {

@@ -47,6 +47,10 @@ void probex_hpm_cdc_service_stop(void);
  */
 void probex_hpm_cdc_dma_set_polled(bool polled);
 #if defined(PROBEX_HSLINK_WCH) && defined(PROBEX_ENABLE_ARM_STRICT_DUMP) && PROBEX_ENABLE_ARM
+/** Cost of a single posted DRW packet, or zero without fixed TX and RX kernels. */
+uint32_t probex_hpm_swd_post_cycles(uint32_t hz);
+/** Issue one DRW read with the prepared clock and normal SWD packet phases. */
+bool probex_hpm_swd_timed_post(uint32_t *word);
 /** Issue one prepared posted SWD AP read without retry.
  * @param[in] lane AP register address bits A[3:2] in the selected bank.
  * @param[out] word Previous posted AP result.
