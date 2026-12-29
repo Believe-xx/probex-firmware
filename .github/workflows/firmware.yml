@@ -31,7 +31,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -47,7 +47,7 @@ jobs:
           echo "bundle=ProbeX-HPM53xx-$id-images" >> "$GITHUB_OUTPUT"
 
       - name: Check out HPM SDK
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: hpmicro/hpm_sdk
           ref: ccc5ec467a047f3ea85cd2fa4565e91db7135a38 # v1.13.0
@@ -97,7 +97,7 @@ jobs:
           cat "$BUNDLE.zip.sha256" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload images and SHA-256
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.identify.outputs.bundle }}
           path: |
@@ -116,12 +116,12 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Check out Pico SDK 2.2.0
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: raspberrypi/pico-sdk
           ref: a1438dff1d38bd9c65dbd693f0e5db4b9ae91779
@@ -129,7 +129,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out CherryUSB
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: cherry-embedded/CherryUSB
           ref: b6076abe8b1ebd38416ceed27b30d9533f870970
@@ -137,7 +137,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out picotool 2.2.0
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: raspberrypi/picotool
           ref: a7eb3988f0645239185fadb4e25d8279478c2dbb
@@ -173,7 +173,7 @@ jobs:
           sha256sum ProbeX-Pico2-RP2350.uf2 | tee ProbeX-Pico2-RP2350.uf2.sha256 >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload standalone UF2 and SHA-256
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ProbeX-Pico2-RP2350
           path: dist/ProbeX-Pico2-RP2350.uf2*
@@ -188,12 +188,12 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Check out Pico SDK 2.2.0
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: raspberrypi/pico-sdk
           ref: a1438dff1d38bd9c65dbd693f0e5db4b9ae91779
@@ -201,7 +201,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out CherryUSB
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: cherry-embedded/CherryUSB
           ref: b6076abe8b1ebd38416ceed27b30d9533f870970
@@ -209,7 +209,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out picotool 2.2.0
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: raspberrypi/picotool
           ref: a7eb3988f0645239185fadb4e25d8279478c2dbb
@@ -248,7 +248,7 @@ jobs:
           sha256sum ProbeX-Pico1-RP2040.uf2 | tee ProbeX-Pico1-RP2040.uf2.sha256 >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload standalone UF2 and SHA-256
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ProbeX-Pico1-RP2040
           path: dist/ProbeX-Pico1-RP2040.uf2*
@@ -267,12 +267,12 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Check out AgRV SDK
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: OS-Q/framework-agrv_sdk
           ref: 3c729cb4745330e8cd1c9aac48c73bdf997fc9b0
@@ -280,7 +280,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out CherryUSB
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: cherry-embedded/CherryUSB
           ref: b6076abe8b1ebd38416ceed27b30d9533f870970
@@ -369,7 +369,7 @@ jobs:
           (cd dist && sha256sum ProbeX-AG32-*.bin | tee SHA256SUMS >> "$GITHUB_STEP_SUMMARY")
 
       - name: Upload AG32 images and SHA-256
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ProbeX-AG32-${{ matrix.os }}
           path: dist/
@@ -381,10 +381,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: nxp-mcuxpresso/mcux-sdk
           ref: 6f3fd257cdcf978a4d26e7d6e9eed9240037422b
@@ -394,13 +394,13 @@ jobs:
             boards/lpcxpresso55s69
             drivers
           persist-credentials: false
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ARM-software/CMSIS_6
           ref: 840f74e17d601d0e3836faf2f054accddcd9c855
           path: .cmsis
           persist-credentials: false
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: cherry-embedded/CherryUSB
           ref: b6076abe8b1ebd38416ceed27b30d9533f870970
@@ -427,7 +427,7 @@ jobs:
       - name: Package factory kit and application update
         run: |
           bash firmware/scripts/package_pa6.sh build dist
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ProbeX-MCU-Link-PA6
           path: dist/
