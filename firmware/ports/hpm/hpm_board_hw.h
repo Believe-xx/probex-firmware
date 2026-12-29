@@ -59,6 +59,8 @@ typedef enum {
 
 /** Cost of a single posted DRW packet, or zero without fixed TX and RX kernels. */
 uint32_t probex_hpm_swd_post_cycles(uint32_t hz);
+/** Resolve the installed board's fixed TX timing during capture setup. */
+unsigned probex_hpm_swd_compact_tail(uint32_t hz, unsigned tick_us, bool apv2);
 /** Issue one DRW read with the prepared clock and normal SWD packet phases. */
 probex_timed_swd_result_t probex_hpm_swd_timed_post(uint32_t *word);
 /** Issue one prepared posted SWD AP read without retry.

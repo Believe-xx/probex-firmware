@@ -582,6 +582,22 @@ _Static_assert(PROBEX_TIMED_SWD_OK == SWD_ACK_OK && PROBEX_TIMED_SWD_WAIT == SWD
 
 extern unsigned hslink_swd_timed_read_20(uint32_t *word, unsigned transitions);
 
+/* Derive the period from the same slot definitions as scan_d25.S.
+ * Keep this lookup out of the fixed-clock table and the timer ISR. */
+unsigned probex_hpm_swd_compact_tail(uint32_t hz, unsigned tick_us, bool apv2)
+{
+    switch (hz) {
+#define SWD_TAIL_CASE(mhz, low, high) \
+    case (mhz) * 1000000U: \
+        return probex_paced_swd_tail((low) + (high), HSLINK_SCAN_SLOTS(mhz), tick_us, \
+                                     PROBER_BOARD_CPU_CLOCK_HZ, apv2);
+    HSLINK_SWD_FIXED_CLOCKS(SWD_TAIL_CASE)
+#undef SWD_TAIL_CASE
+    default:
+        return 0U;
+    }
+}
+
 uint32_t probex_hpm_swd_post_cycles(uint32_t hz)
 {
     const scan_clock_t *clock = fixed_clock(hz);

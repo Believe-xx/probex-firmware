@@ -30,9 +30,22 @@ typedef struct {
 /** Whole microseconds per word in a prepared Arm window, or zero if unsupported. */
 unsigned probex_paced_window_tick(uint32_t clock_hz, unsigned period_us, unsigned words);
 
-/** Additional idle clocks after the compact kernel's one idle. Returns zero
- * if the reserved time cannot accommodate a complete stop sequence. */
-unsigned probex_paced_swd_tail(uint32_t clock_hz, unsigned tick_us, uint32_t cpu_hz);
+/** Cap the in-interrupt alignment wait at 20% of a compact SWD word.
+ * The scan budget is 65%, leaving at least 15% for interrupt overhead
+ * and foreground work (notably USB submission and frame packing).
+ * Use the per-word timer interval even for multi-word sample groups. */
+static inline uint32_t probex_paced_swd_lead(uint32_t word_cycles, uint32_t max_lead)
+{
+    const uint32_t limit = word_cycles / 5U;
+    return limit < max_lead ? limit : max_lead;
+}
+
+/** Plan the additional low clocks after a compact posted read.
+ * clock_cycles is the TX kernel's actual low + high instruction count.
+ * tx_slots is the maximum number of clocks in a single TX call.
+ * tick_us is the time per word. Zero means the full tail cannot fit. */
+unsigned probex_paced_swd_tail(unsigned clock_cycles, unsigned tx_slots, unsigned tick_us,
+                               uint32_t cpu_hz, bool apv2);
 
 /** A finite APv1 single-word burst can use one complete packet per tick
  * when both the CPU and the sample ring can sustain the requested cadence.

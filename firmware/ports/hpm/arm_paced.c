@@ -1057,7 +1057,7 @@ static probex_status_t prepare_capture(const probex_session_t *session, const tu
         timer_post = true;
 #endif
     const unsigned idle_tail = timer_word && !jtag && !timer_post ?
-        probex_paced_swd_tail(hz, timer_tick, PROBER_BOARD_CPU_CLOCK_HZ) : 0U;
+        probex_hpm_swd_compact_tail(hz, timer_tick, apv2) : 0U;
     if (timer_word && !jtag && !timer_post && !idle_tail)
         return PROBER_STATUS_UNAVAILABLE;
     if (apv2 && (jtag || ap || !timer_word || (base & 0xfffU) || (base >> 52U)))
@@ -1163,10 +1163,15 @@ static probex_status_t prepare_capture(const probex_session_t *session, const tu
     s_capture.timer_idle_tail = (uint8_t)idle_tail;
     s_capture.timer_swd_result = PROBEX_TIMED_SWD_OK;
     s_capture.timer_cleanup = PROBER_STATUS_OK;
-    /* Both the 5 us profile and 20 MHz JTAG at 6 us need the shorter
-     * alignment wait to leave room for APACC and interrupt return. */
-    if (timer_word)
-        s_capture.lead = (tick_us == 5U || (jtag && tick_us == 6U)) ? cycles_per_us : timer_word_lead;
+    /* The IRQ waits until due before starting a word. A longer SWD tail
+     * must not starve the foreground USB pump during that alignment wait.
+     * Keep standard packets (including concurrent RTT) and JTAG unchanged. */
+    if (timer_word) {
+        if (!jtag && !timer_post)
+            s_capture.lead = probex_paced_swd_lead(tick_us * cycles_per_us, timer_word_lead);
+        else
+            s_capture.lead = (tick_us == 5U || (jtag && tick_us == 6U)) ? cycles_per_us : timer_word_lead;
+    }
     s_capture.timer_words = (uint8_t)timer_words;
     s_capture.timer_first_lane = fixed ? 3U : (uint8_t)((address >> 2U) & 3U);
     s_capture.timer_word_offset = 0U;

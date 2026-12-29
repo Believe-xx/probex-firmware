@@ -33,31 +33,52 @@ unsigned probex_paced_window_tick(uint32_t clock_hz, unsigned period_us, unsigne
     return clock_hz == 30000000U && tick >= 5U ? tick : 0U;
 }
 
-unsigned probex_paced_swd_tail(uint32_t clock_hz, unsigned tick_us, uint32_t cpu_hz)
+/* Arm IHI 0031G B4.1.1 p.106 and IHI 0074D B4.1.1 p.114 require at
+ * least eight low idle clocks before the host stops SWCLK. B4.2.3 still
+ * permits WAIT when the preceding posted AP read is outstanding.
+ *
+ * Compact reads already drive the first idle. Measure from the first
+ * rising edge of the following TX call, excluding software handoff time.
+ * The last three edges are the engineering margin suggested by the
+ * fixed-duration edge-placement experiment, not a DP pipeline depth.
+ * The previous 15-clock TX at 30 MHz placed the first of those three
+ * edges 12 periods (400 ns) after the first TX edge. Preserve that span
+ * across rates without adding a delay loop or changing any sample point.
+ */
+unsigned probex_paced_swd_tail(unsigned clock_cycles, unsigned tx_slots, unsigned tick_us,
+                               uint32_t cpu_hz, bool apv2)
 {
-    /* Arm IHI 0031G B4.1.1 p.106 and IHI 0074D B4.1.1 p.114 require
-     * at least eight idle clocks before stopping SWCLK. A DP can still
-     * need more clocks to retire a posted read. Spend only the spare
-     * part of this word's 65% budget, never time from the next word.
-     * Both compact rates have a 32-slot TX overlay. The additional
-     * call, jump into TX and return have a separate 64-cycle allowance. */
-    if (!cpu_hz || !clock_hz || !tick_us)
+    enum {
+        kernel_idle = 1U,
+        access_margin_ns = 400U,
+        trailing_clocks = 3U,
+        previous_long_idle = 16U,
+    };
+    if (!clock_cycles || !cpu_hz || !tick_us)
         return 0U;
+
+    const uint64_t period = (uint64_t)clock_cycles * 1000000000U;
+    const unsigned intervals = (unsigned)(((uint64_t)cpu_hz * access_margin_ns + period - 1U) / period);
+    unsigned tail = MAX(PROBEX_PACED_SWD_IDLE_MIN - kernel_idle, intervals + trailing_clocks);
+
+    /* Budget in whole CPU cycles. Division before the percentage keeps
+     * even the largest input product inside uint64_t. Leave the IRQ and
+     * foreground USB reserve intact for every word in a banked group. */
     const uint64_t budget = (uint64_t)cpu_hz * tick_us / 1000000U * paced_work_percent / 100U;
-    const unsigned overhead = PROBEX_PACED_SWD_COMPACT_OVERHEAD + PROBEX_PACED_SWD_TAIL_OVERHEAD;
-    if (budget <= overhead)
+    const uint64_t fixed = (uint64_t)(PROBEX_PACED_SWD_READ_CLOCKS + kernel_idle) * clock_cycles +
+        PROBEX_PACED_SWD_COMPACT_OVERHEAD + PROBEX_PACED_SWD_TAIL_OVERHEAD;
+    if (fixed >= budget)
         return 0U;
-    const uint64_t cycles_per_clock = ((uint64_t)cpu_hz + clock_hz - 1U) / clock_hz;
-    const uint64_t clocks = (budget - overhead) / cycles_per_clock;
-    if (clocks < PROBEX_PACED_SWD_READ_CLOCKS + PROBEX_PACED_SWD_IDLE_MIN)
-        return 0U;
-    /* Offer one additional stop-length window when the complete window
-     * fits. Do not fill all remaining slots with clocks: measured interrupt
-     * latency and USB frame packing also need headroom. The compact kernel
-     * drove the first low bit before returning to its caller. */
-    const unsigned idle = PROBEX_PACED_SWD_IDLE_MIN;
-    const bool extra_window = clocks >= PROBEX_PACED_SWD_READ_CLOCKS + 2U * idle;
-    return (extra_window ? 2U * idle : idle) - 1U;
+    const uint64_t available = (budget - fixed) / clock_cycles;
+
+    /* Longer APv2 windows previously sent 16 idles whenever they fit.
+     * Keep that coverage until shorter tails are qualified on APv2. */
+    if (apv2 && available >= previous_long_idle - kernel_idle)
+        tail = MAX(tail, previous_long_idle - kernel_idle);
+
+    /* A truncated tail would defeat the time guarantee. Reject before
+     * starting the timer instead of borrowing time from the next word. */
+    return tail <= tx_slots && tail <= available ? tail : 0U;
 }
 
 bool probex_paced_swd_packet_fits(unsigned period_us, unsigned total, unsigned frame,
