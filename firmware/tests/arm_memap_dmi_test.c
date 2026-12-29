@@ -81,6 +81,10 @@ static uint32_t s_fence_i_exec_count;
 static bool s_dcsr_reject_abstract;
 static bool s_all_csr_reject_abstract;
 static uint8_t s_tdata3_progbuf_cmderr = 3U; /* 3=illegal insn, 2=unsupported */
+static uint8_t s_tinfo_progbuf_cmderr = 3U;  /* 3=illegal insn, 2=unsupported, 0=return s_tinfo_val */
+static uint32_t s_tinfo_val;
+static uint32_t s_tselect_max = 8U;
+static bool s_tdata1_keep_type2;
 
 /* Event log for UnderReset sequencing */
 enum {
@@ -157,6 +161,10 @@ static void reset_mock_state(void)
     s_dcsr_reject_abstract = false;
     s_all_csr_reject_abstract = false;
     s_tdata3_progbuf_cmderr = 3U;
+    s_tinfo_progbuf_cmderr = 3U;
+    s_tinfo_val = 0U;
+    s_tselect_max = 8U;
+    s_tdata1_keep_type2 = false;
     for (uint32_t i = 0U; i < 1024U; ++i) {
         s_sba_mem[i] = 0x10000000U + i * 0x0101U;
     }
@@ -283,11 +291,11 @@ static void mock_dm_write_reg(uint32_t dm_reg, uint32_t val)
             } else if (insn == (((uint32_t)CSR_TSELECT << 20) | 0x00002473UL)) {
                 s_s0_val = s_tselect_val;
             } else if (insn == (((uint32_t)CSR_TSELECT << 20) | 0x00041073UL)) {
-                s_tselect_val = s_s0_val;
+                s_tselect_val = (s_s0_val < s_tselect_max) ? s_s0_val : (s_tselect_max - 1U);
             } else if (insn == (((uint32_t)CSR_TDATA1 << 20) | 0x00002473UL)) {
                 s_s0_val = s_tdata1_val;
             } else if (insn == (((uint32_t)CSR_TDATA1 << 20) | 0x00041073UL)) {
-                s_tdata1_val = s_s0_val;
+                s_tdata1_val = (s_tdata1_keep_type2 && (s_s0_val == 0U)) ? 0x20000000U : s_s0_val;
             } else if (insn == (((uint32_t)CSR_TDATA2 << 20) | 0x00002473UL)) {
                 s_s0_val = s_tdata2_val;
             } else if (insn == (((uint32_t)CSR_TDATA2 << 20) | 0x00041073UL)) {
@@ -296,6 +304,12 @@ static void mock_dm_write_reg(uint32_t dm_reg, uint32_t val)
                        insn == (((uint32_t)CSR_TDATA3 << 20) | 0x00041073UL)) {
                 /* Optional CSR tdata3 (0x7A3) absent on AG32. */
                 s_abstract_cmderr = s_tdata3_progbuf_cmderr;
+            } else if (insn == (((uint32_t)CSR_TINFO << 20) | 0x00002473UL)) {
+                if (s_tinfo_progbuf_cmderr != 0U) {
+                    s_abstract_cmderr = s_tinfo_progbuf_cmderr;
+                } else {
+                    s_s0_val = s_tinfo_val;
+                }
             } else {
                 s_abstract_cmderr = 3U; /* exception */
             }
@@ -998,6 +1012,102 @@ static void test_get_trigger_optional_tdata3(void)
     printf("  [PASS] test_get_trigger_optional_tdata3\n");
 }
 
+static void test_trigger_progbuf_ag32_probe_and_flash_bp(void)
+{
+    uint16_t count = 0U;
+    uint16_t mask = 0U;
+    riscv_trigger_info_t trig;
+
+    /* AG32 profile: all CSR abstract accesses return cmderr=2; progbuf
+     * tinfo (0x7A4) and tdata3 (0x7A3) raise illegal instruction (cmderr=3). */
+    reset_mock_state();
+    s_all_csr_reject_abstract = true;
+    s_tinfo_progbuf_cmderr = 3U;
+    s_tdata3_progbuf_cmderr = 3U;
+    s_tselect_max = 4U;
+    s_tdata1_val = 0x20000000U; /* type=2 (mcontrol), disabled */
+    s_tdata2_val = 0U;
+    s_tdata1_keep_type2 = true;
+    debug_transport_init();
+    assert(debug_transport_configure(DEBUG_TRANSPORT_ARM_MEMAP_DMI, 20000000U) == PROBER_STATUS_OK);
+    assert(riscv_debug_get_info(NULL) == PROBER_STATUS_OK);
+
+    /* 1) Enumerate triggers falls back from missing tinfo to tdata1.type=2. */
+    assert(riscv_debug_enumerate_triggers(4U, &count, &mask) == PROBER_STATUS_OK);
+    assert(count == 4U);
+    assert(mask == (1U << TRIGGER_TYPE_MCONTROL));
+    assert(s_abstract_cmderr == 0U);
+    assert(s_s0_val == 0xCAFEBABEU);
+
+    /* 2) Get trigger reads tdata1/tdata2 via progbuf and treats missing tdata3 as 0. */
+    assert(riscv_debug_get_trigger(0U, 4U, &trig) == PROBER_STATUS_OK);
+    assert(trig.type == TRIGGER_TYPE_MCONTROL);
+    assert(trig.tdata1 == 0x20000000U);
+    assert(trig.tdata2 == 0U);
+    assert(trig.tdata3 == 0U);
+    assert(s_abstract_cmderr == 0U);
+    assert(s_s0_val == 0xCAFEBABEU);
+
+    /* 3) Configure Flash execute HW breakpoint at 0x80000000 (M-mode, action=debug). */
+    memset(&trig, 0, sizeof(trig));
+    assert(riscv_debug_configure_trigger(0U, 4U, RISCV_TRIGGER_KIND_EXECUTE,
+                                         RISCV_TRIGGER_MODE_M, 0U, 0x80000000U,
+                                         &trig) == PROBER_STATUS_OK);
+    assert(trig.type == TRIGGER_TYPE_MCONTROL);
+    assert(trig.kind == RISCV_TRIGGER_KIND_EXECUTE);
+    assert(trig.mode_mask == RISCV_TRIGGER_MODE_M);
+    assert(trig.tdata2 == 0x80000000U);
+    assert(trig.tdata3 == 0U);
+    assert((trig.tdata1 & (1ULL << 27)) != 0U); /* dmode=1 */
+    assert(((trig.tdata1 >> 12) & 0xFU) == TRIGGER_ACTION_DEBUG);
+    assert(s_abstract_cmderr == 0U);
+    assert(s_s0_val == 0xCAFEBABEU);
+
+    /* 4) Clear trigger succeeds via progbuf even with tdata3 absent. */
+    assert(riscv_debug_clear_trigger(0U, 4U) == PROBER_STATUS_OK);
+    assert(s_tdata1_val == 0x20000000U);
+    assert(s_tdata2_val == 0U);
+    assert(s_abstract_cmderr == 0U);
+    assert(s_s0_val == 0xCAFEBABEU);
+
+    /* 5) WARL read-as-zero tinfo also falls back cleanly to tdata1. */
+    s_tinfo_progbuf_cmderr = 0U;
+    s_tinfo_val = 0U;
+    count = 0U;
+    mask = 0U;
+    assert(riscv_debug_enumerate_triggers(4U, &count, &mask) == PROBER_STATUS_OK);
+    assert(count == 4U && mask == (1U << TRIGGER_TYPE_MCONTROL));
+
+    /* 6) cmderr=2 on progbuf tinfo also falls back cleanly. */
+    s_tinfo_progbuf_cmderr = 2U;
+    count = 0U;
+    mask = 0U;
+    assert(riscv_debug_enumerate_triggers(4U, &count, &mask) == PROBER_STATUS_OK);
+    assert(count == 4U && mask == (1U << TRIGGER_TYPE_MCONTROL));
+
+    debug_transport_release();
+    printf("  [PASS] test_trigger_progbuf_ag32_probe_and_flash_bp\n");
+}
+
+static void test_trigger_tinfo_fatal_error_propagates(void)
+{
+    uint16_t count = 0U;
+    uint16_t mask = 0U;
+
+    reset_mock_state();
+    s_all_csr_reject_abstract = true;
+    s_tinfo_progbuf_cmderr = 5U; /* non-optional command error (e.g. bus/other fault) */
+    s_tselect_max = 4U;
+    s_tdata1_val = 0x20000000U;
+    debug_transport_init();
+    assert(debug_transport_configure(DEBUG_TRANSPORT_ARM_MEMAP_DMI, 20000000U) == PROBER_STATUS_OK);
+    assert(riscv_debug_get_info(NULL) == PROBER_STATUS_OK);
+
+    assert(riscv_debug_enumerate_triggers(4U, &count, &mask) == PROBER_STATUS_IO_FAULT);
+    debug_transport_release();
+    printf("  [PASS] test_trigger_tinfo_fatal_error_propagates\n");
+}
+
 int main(void)
 {
     printf("Running ARM_MEMAP_DMI offline unit tests...\n");
@@ -1009,6 +1119,8 @@ int main(void)
     test_dcsr_progbuf_fallback();
     test_fence_i_misa_progbuf_fallback();
     test_get_trigger_optional_tdata3();
-    printf("ALL ARM_MEMAP_DMI tests PASSED (8/8 suites).\n");
+    test_trigger_progbuf_ag32_probe_and_flash_bp();
+    test_trigger_tinfo_fatal_error_propagates();
+    printf("ALL ARM_MEMAP_DMI tests PASSED (10/10 suites).\n");
     return 0;
 }
