@@ -21,6 +21,7 @@
 #include "probex_watchdog.h"
 #include "wch_rvswd.h"
 #include "wch_sdi.h"
+#include "arm_memap_dmi.h"
 
 #if defined(PROBEX_CJTAG_FRAME_SCAN)
 #define DMI_FIXED_READ(reg) (((uint64_t)(reg) << 34U) | RISCV_DMI_OP_READ)

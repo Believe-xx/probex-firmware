@@ -259,6 +259,12 @@ static void store_transport_features(uint8_t *entry, uint8_t kind)
         words[3] = kind == DEBUG_TRANSPORT_ARM_SWD ? info->swd_clock_bitmap_word3 : info->arm_jtag_clock_bitmap_word3;
     } else if (kind == DEBUG_TRANSPORT_WCH_SDI || kind == DEBUG_TRANSPORT_WCH_RVSWD) {
         features = 1U;
+    } else if (kind == DEBUG_TRANSPORT_ARM_MEMAP_DMI) {
+        features = 1U | (info->target_reset_supported ? (1U << 3U) : 0U);
+        words[0] = info->swd_clock_bitmap_word0;
+        words[1] = info->swd_clock_bitmap_word1;
+        words[2] = info->swd_clock_bitmap_word2;
+        words[3] = info->swd_clock_bitmap_word3;
     }
     entry[2] = features;
     entry[3] = 0U;
@@ -412,7 +418,7 @@ static probex_status_t handle_native_debug_caps(const probex_session_t *session,
         probex_store_le32(reply->body + 4U, tunnel_arm_native_actions());
 #endif
 #ifdef PROBEX_ENABLE_RV32_NATIVE_DEBUG
-    for (uint8_t kind = DEBUG_TRANSPORT_JTAG_GPIO; kind <= DEBUG_TRANSPORT_WCH_RVSWD; ++kind) {
+    for (uint8_t kind = DEBUG_TRANSPORT_JTAG_GPIO; kind <= DEBUG_TRANSPORT_ARM_MEMAP_DMI; ++kind) {
         const debug_transport_type_t type = (debug_transport_type_t)kind;
         if (trv_dm_supported(type) && debug_transport_type_available(type))
             reply->body[2] |= 1U << (kind - 1U);
@@ -432,7 +438,7 @@ static probex_status_t handle_native_debug_caps(const probex_session_t *session,
 static probex_status_t handle_enum_debug_transports(const probex_session_t *session, tunnel_reply_t *reply)
 {
     const probex_board_info_t *info = probex_board_info();
-    const uint8_t count = DEBUG_TRANSPORT_WCH_RVSWD;
+    const uint8_t count = DEBUG_TRANSPORT_ARM_MEMAP_DMI;
     const uint16_t length = 4U + 24U * count;
     if (tunnel_response_limit(session) < length) {
         return reply_status(reply, CONTROL_OP_ENUM_DEBUG_TRANSPORTS, PROBER_STATUS_OVERFLOW);
@@ -459,6 +465,9 @@ static probex_status_t handle_enum_debug_transports(const probex_session_t *sess
             break;
         case DEBUG_TRANSPORT_WCH_RVSWD:
             maximum = WCH_RVSWD_MAX_CLOCK_HZ;
+            break;
+        case DEBUG_TRANSPORT_ARM_MEMAP_DMI:
+            maximum = info->swd_max_clock_hz;
             break;
         default:
             break;

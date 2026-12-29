@@ -22,6 +22,7 @@
 #include "riscv_dtm.h"
 #include "wch_sdi.h"
 #include "wch_rvswd.h"
+#include "arm_memap_dmi.h"
 #ifdef PROBEX_ENABLE_SPI0_DMA
 #include "spi0_dma.h"
 #endif
@@ -81,6 +82,8 @@ bool debug_transport_type_available(debug_transport_type_t type)
     case DEBUG_TRANSPORT_WCH_SDI:
     case DEBUG_TRANSPORT_WCH_RVSWD:
         return PROBEX_ENABLE_WCH && probex_board_info()->wch_transports_supported;
+    case DEBUG_TRANSPORT_ARM_MEMAP_DMI:
+        return PROBEX_ENABLE_ARM && PROBEX_ENABLE_RISCV && probex_board_info()->swd_max_clock_hz != 0U;
     case DEBUG_TRANSPORT_NONE:
     default:
         return false;
@@ -178,6 +181,13 @@ static probex_status_t configure_transport(debug_transport_type_t type, uint32_t
         s_transport.clock_hz = clock_hz;
         break;
     }
+    case DEBUG_TRANSPORT_ARM_MEMAP_DMI: {
+        const probex_status_t status = arm_memap_dmi_acquire(clock_hz);
+        if (status != PROBER_STATUS_OK)
+            return status;
+        s_transport.clock_hz = clock_hz;
+        break;
+    }
     default:
         return PROBER_STATUS_UNAVAILABLE;
     }
@@ -242,6 +252,9 @@ void debug_transport_release(void)
         case DEBUG_TRANSPORT_WCH_RVSWD:
             probex_wch_rvswd_stop();
             break;
+        case DEBUG_TRANSPORT_ARM_MEMAP_DMI:
+            arm_memap_dmi_release();
+            break;
         case DEBUG_TRANSPORT_JTAG_GPIO:
         default:
             jtag_gpio_release();
@@ -271,6 +284,7 @@ void debug_transport_emergency_disable(void)
 #endif
     wch_sdi_release(); /* Also covers USB reset during acquisition. */
     probex_wch_rvswd_stop();
+    arm_memap_dmi_release();
     jtag_gpio_emergency_disable();
     cjtag_gpio_emergency_disable();
     jtag_tap_invalidate();
@@ -306,6 +320,12 @@ void debug_transport_get_supported_frequency_bitmap(debug_transport_type_t type,
     } else if (type == DEBUG_TRANSPORT_WCH_RVSWD) {
         words[0] = WCH_RVSWD_CLOCK_BITMAP;
         words[3] = WCH_DEBUG_SUB_MHZ_BITMAP_WORD3;
+    } else if (type == DEBUG_TRANSPORT_ARM_MEMAP_DMI) {
+        const probex_board_info_t *info = probex_board_info();
+        words[0] = info->swd_clock_bitmap_word0;
+        words[1] = info->swd_clock_bitmap_word1;
+        words[2] = info->swd_clock_bitmap_word2;
+        words[3] = info->swd_clock_bitmap_word3;
     }
 }
 

@@ -19,6 +19,25 @@ static probex_status_t segmented_reset_assert(riscv_ndm_reset_t *reset, bool har
     if (reset == NULL || reset->attempted != 0U) {
         return PROBER_STATUS_INVALID_STATE;
     }
+    /* On ARM_MEMAP_DMI with halt_after_reset, use the physical nRESET +
+     * setresethaltreq (DMCONTROL 0x1 -> 0x9) connect-under-reset sequence. */
+    if (halt_after_reset && debug_transport_get_status().type == DEBUG_TRANSPORT_ARM_MEMAP_DMI) {
+        const debug_transport_status_t transport = debug_transport_get_status();
+        memset(reset, 0, sizeof(*reset));
+        reset->dmcontrol_base = DMCONTROL_DMACTIVE;
+        reset->transport_generation = transport.generation;
+        reset->halt_after_reset = 1U;
+        reset->method = 5U; /* ARM MEM-AP under-reset setresethaltreq */
+        if (!ndm_transport_current(reset)) {
+            return PROBER_STATUS_SAFETY_INTERLOCK;
+        }
+        reset->attempted = 1U;
+        status = arm_memap_dmi_under_reset_prepare();
+        if (status != PROBER_STATUS_OK) {
+            reset->attempted = 0U;
+        }
+        return status;
+    }
     status = rd_refresh_dm_info();
     if (status != PROBER_STATUS_OK) {
         return status;
@@ -338,6 +357,13 @@ probex_status_t riscv_debug_ndm_deassert(riscv_ndm_reset_t *reset)
     if (!ndm_transport_current(reset)) {
         return PROBER_STATUS_SAFETY_INTERLOCK;
     }
+    if (reset->method == 5U) {
+        status = arm_memap_dmi_under_reset_deassert();
+        if (status == PROBER_STATUS_OK) {
+            reset->deasserted = 1U;
+        }
+        return status;
+    }
     status = rd_dmi_write(DMI_DM_DMCONTROL, reset->dmcontrol_base | (reset->halt_after_reset != 0U ? DMCONTROL_HALTREQ : 0U));
     if (status == PROBER_STATUS_OK) {
         reset->deasserted = 1U;
@@ -355,6 +381,20 @@ probex_status_t riscv_debug_ndm_observe(riscv_ndm_reset_t *reset, riscv_hart_sta
     }
     if (!ndm_transport_current(reset)) {
         return PROBER_STATUS_SAFETY_INTERLOCK;
+    }
+    if (reset->method == 5U) {
+        status = arm_memap_dmi_under_reset_observe(&dmstatus);
+        if (status != PROBER_STATUS_OK) {
+            return status;
+        }
+        rd_fill_hart_status(dmstatus, hart);
+        if (hart != NULL) {
+            hart->hart_index = reset->hart_index;
+        }
+        reset->attempted = 0U;
+        rd_invalidate_context();
+        g_rd_context_restore_failed = false;
+        return PROBER_STATUS_OK;
     }
     status = rd_dmi_read(DMI_DM_DMSTATUS, &dmstatus);
     if (status != PROBER_STATUS_OK) {
@@ -413,6 +453,14 @@ probex_status_t riscv_debug_ndm_cleanup(riscv_ndm_reset_t *reset)
     if (!ndm_transport_current(reset)) {
         return PROBER_STATUS_SAFETY_INTERLOCK;
     }
+    if (reset->method == 5U) {
+        status = arm_memap_dmi_under_reset_cleanup();
+        if (status == PROBER_STATUS_OK) {
+            reset->attempted = 0U;
+            rd_invalidate_context();
+        }
+        return status;
+    }
     /* An acknowledged release without HALTREQ needs no extra settle-time write.
      * Clear any requested HALTREQ, including cancellation. */
     if (reset->halt_after_reset != 0U) {
@@ -446,6 +494,17 @@ probex_status_t riscv_debug_reset_hart(bool halt_after_reset, riscv_hart_status_
     bool reset_attempted = false;
     probex_status_t cleanup_status = PROBER_STATUS_OK;
     probex_status_t cleanup_step;
+    if (halt_after_reset && debug_transport_get_status().type == DEBUG_TRANSPORT_ARM_MEMAP_DMI) {
+        probex_status_t ur_status = arm_memap_dmi_connect_under_reset(10000U, &dmstatus);
+        rd_invalidate_context();
+        if (ur_status == PROBER_STATUS_OK) {
+            g_rd_context_restore_failed = false;
+            g_rd_debug.info.dmstatus = dmstatus;
+            g_rd_debug.info.capabilities |= RISCV_DEBUG_CAP_HART_RESET;
+        }
+        rd_fill_hart_status(dmstatus, hart_status);
+        return ur_status;
+    }
     probex_status_t status = rd_refresh_dm_info();
 
     if (status != PROBER_STATUS_OK) {

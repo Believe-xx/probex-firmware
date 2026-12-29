@@ -88,6 +88,7 @@ CORE_SRCS=(
     src/target/debug_transport.c
     src/target/arm_dap.c
     src/target/arm_jtag.c
+    src/target/arm_memap_dmi.c
     src/target/wch_sdi.c
     src/target/wch_rvswd.c
     src/target/reset_transaction.c
@@ -357,7 +358,7 @@ for profile in PROBEX_HSLINK_WCH PROBEX_LITE_FGPIO_PACED; do
     timeout 10s "${WORK}/arm_paced_test"
 done
 gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
-    "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" tests/reset_transaction_test.c \
+    -DPROBEX_ENABLE_ARM=0 "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" tests/reset_transaction_test.c \
     src/target/reset_transaction.c src/target/riscv/riscv_debug_reset.c -o "${WORK}/reset_transaction_test"
 "${WORK}/reset_transaction_test"
 # Run the board state machine with host registers and no device I/O fences.
@@ -578,7 +579,7 @@ gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-
     src/jtag/jtag_tap.c -o "${WORK}/arm_jtag_batch_state_test"
 "${WORK}/arm_jtag_batch_state_test"
 gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
-    "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" tests/riscv_dtm_chain_test.c \
+    -DPROBEX_ENABLE_ARM=0 "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" tests/riscv_dtm_chain_test.c \
     src/target/riscv/riscv_dtm.c src/core/probex_memory.c -o "${WORK}/riscv_dtm_chain_test"
 "${WORK}/riscv_dtm_chain_test"
 python3 -B tests/riscv_jtag_chain_test.py
@@ -598,7 +599,7 @@ gcc -std=c11 -Wall -Wextra -Werror "${CORE_INCS[@]}" -I "${FW_DIR}/ports/templat
     tests/riscv_wch_sram_test.c -o "${WORK}/riscv_wch_sram_test"
 "${WORK}/riscv_wch_sram_test"
 gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
-    "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" -DPROBEX_ENABLE_WCH=1 -DPROBEX_WCH_RVSWD_BURST=1 \
+    -DPROBEX_ENABLE_ARM=0 "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" -DPROBEX_ENABLE_WCH=1 -DPROBEX_WCH_RVSWD_BURST=1 \
     tests/riscv_rvswd_burst_test.c src/target/riscv/riscv_dtm_batch.c -o "${WORK}/riscv_rvswd_burst_test"
 "${WORK}/riscv_rvswd_burst_test"
 gcc -std=c11 -Wall -Wextra -Werror tests/pico2_rvswd_pack_test.c -o "${WORK}/pico2_rvswd_pack_test"
@@ -610,4 +611,16 @@ gcc -std=c11 -Wall -Wextra -Werror -DPROBEX_AG32_HOST_TEST=1 \
 gcc -std=c11 -Wall -Wextra -Werror "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" \
     -I "${FW_DIR}/boards/common" tests/spi_instance_test.c src/protocol/tunnel_spi.c -o "${WORK}/spi_instance_test"
 "${WORK}/spi_instance_test"
+if [[ -d "${CHERRYUSB_DIR}" ]]; then
+    gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
+        -DPROBEX_ENABLE_ARM=1 -DPROBEX_ENABLE_RISCV=1 -DPROBEX_ENABLE_WCH=1 -DPROBEX_USE_SCAN_OVERLAY=0 \
+        -DPROBEX_USB_PORT_CONFIG_HEADER=\"probex_usb_port_config.h\" \
+        "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" -I "${WORK}" "${USB_INCS[@]}" \
+        tests/arm_memap_dmi_test.c src/target/arm_memap_dmi.c src/target/debug_transport.c \
+        src/protocol/tunnel_control.c src/target/riscv/riscv_dtm.c src/target/riscv/riscv_dtm_batch.c \
+        src/target/riscv/riscv_debug.c src/target/riscv/riscv_debug_sba.c \
+        src/target/riscv/riscv_debug_reset.c src/core/probex_memory.c src/jtag/jtag_tap.c \
+        -o "${WORK}/arm_memap_dmi_test"
+    "${WORK}/arm_memap_dmi_test"
+fi
 echo "Portability checks PASSED."

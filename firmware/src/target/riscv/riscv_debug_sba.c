@@ -136,6 +136,13 @@ static inline bool sba_frame_link(debug_transport_status_t transport)
 PROBER_DEBUG_COLD_RAMFUNC
 static probex_status_t sba_configure_readback(uint32_t config, uint32_t *sbcs)
 {
+    if (debug_transport_is_direct_dmi(debug_transport_get_status().type)) {
+        probex_status_t status = rd_dmi_write(DMI_DM_SBCS, config);
+        if (status == PROBER_STATUS_OK) {
+            status = rd_dmi_read(DMI_DM_SBCS, sbcs);
+        }
+        return status;
+    }
 #ifdef PROBEX_JTAG_SBA_WRITE_CONTINUATION
     const probex_status_t fast = riscv_dtm_sba_control(DMI_DM_SBCS, true, config, sbcs);
     if (fast != PROBER_STATUS_UNAVAILABLE) {
@@ -857,6 +864,73 @@ static inline probex_status_t sba_read_memory_bounded(uint64_t address, uint8_t 
 }
 
 
+static probex_status_t sba_read_memory_arm_memap_burst(uint64_t address, uint8_t *data, size_t length)
+{
+    const uint32_t words = (uint32_t)(length / 4U);
+    uint32_t sbcs = 0U;
+    uint32_t done = 0U;
+    uint64_t last_word = 0U;
+    probex_status_t status = rd_configure_sba(4U, true, true, true);
+    if (status == PROBER_STATUS_OK) {
+        status = rd_write_sba_address(address);
+    }
+    if (status == PROBER_STATUS_OK) {
+        /* Read (words - 1) words from fixed SBDATA0 (TAR 0xF0) via SWD burst.
+         * That triggers all `words` bus reads without over-reading past end. */
+        status = arm_memap_dmi_burst(DMI_DM_SBDATA0, words - 1U, NULL, data, &done);
+    }
+    if (status != PROBER_STATUS_OK) {
+        arm_memap_dmi_invalidate_cache();
+        (void)rd_disable_sba_streaming(4U);
+        return status;
+    }
+    /* Turn off SBREADONDATA/SBAUTOINCREMENT before reading the final word. */
+    probex_status_t cleanup = rd_disable_sba_streaming(4U);
+    if (cleanup != PROBER_STATUS_OK) {
+        return cleanup;
+    }
+    status = rd_wait_sba_ready(&sbcs);
+    if (status == PROBER_STATUS_OK) {
+        status = rd_map_sba_error(sbcs);
+    }
+    if (status == PROBER_STATUS_OK) {
+        status = read_sba_data(4U, &last_word);
+    }
+    if (status == PROBER_STATUS_OK) {
+        rd_store_le_value(data + (size_t)(words - 1U) * 4U, 4U, last_word);
+        rd_set_last_memory_path(false, RISCV_DEBUG_MEMORY_PATH_SBA_STREAM);
+    }
+    return status;
+}
+
+static probex_status_t sba_write_memory_arm_memap_burst(uint64_t address, const uint8_t *data, size_t length)
+{
+    const uint32_t generation = g_rd_debug.info.transport_generation;
+    const uint32_t words = (uint32_t)(length / 4U);
+    uint32_t sbcs = 0U;
+    uint32_t done = 0U;
+    probex_status_t status = rd_configure_sba(4U, false, true, false);
+    if (status == PROBER_STATUS_OK) {
+        status = rd_write_sba_address(address);
+    }
+    if (status == PROBER_STATUS_OK) {
+        status = arm_memap_dmi_burst(DMI_DM_SBDATA0, words, data, NULL, &done);
+    }
+    if (status == PROBER_STATUS_OK) {
+        status = rd_wait_sba_ready(&sbcs);
+    }
+    if (status == PROBER_STATUS_OK) {
+        status = rd_map_sba_error(sbcs);
+    }
+    if (status == PROBER_STATUS_OK) {
+        rd_set_last_memory_path(true, RISCV_DEBUG_MEMORY_PATH_SBA_STREAM);
+        return rd_disable_ready_sba(4U, generation);
+    }
+    arm_memap_dmi_invalidate_cache();
+    (void)rd_disable_sba_streaming(4U);
+    return status;
+}
+
 PROBER_DEBUG_RAMFUNC
 probex_status_t rd_sba_read_memory(uint64_t address, uint8_t access_size, uint8_t *data, size_t length)
 {
@@ -867,7 +941,14 @@ probex_status_t rd_sba_read_memory(uint64_t address, uint8_t access_size, uint8_
         !rd_memory_range_fits_sba(address, length)) {
         return PROBER_STATUS_UNAVAILABLE;
     }
-    if (debug_transport_is_direct_dmi(debug_transport_get_status().type))
+    const debug_transport_type_t transport_type = debug_transport_get_status().type;
+    if (transport_type == DEBUG_TRANSPORT_ARM_MEMAP_DMI && access_size == 4U && length >= 8U) {
+        status = sba_read_memory_arm_memap_burst(address, data, length);
+        if (status != PROBER_STATUS_UNAVAILABLE) {
+            return status;
+        }
+    }
+    if (debug_transport_is_direct_dmi(transport_type))
         return sba_read_memory_basic(address, access_size, data, length);
 
     if (length > access_size) {
@@ -893,7 +974,14 @@ probex_status_t rd_sba_write_memory(uint64_t address, uint8_t access_size, const
         !rd_memory_range_fits_sba(address, length)) {
         return PROBER_STATUS_UNAVAILABLE;
     }
-    if (debug_transport_is_direct_dmi(debug_transport_get_status().type))
+    const debug_transport_type_t transport_type = debug_transport_get_status().type;
+    if (transport_type == DEBUG_TRANSPORT_ARM_MEMAP_DMI && access_size == 4U && length >= 8U) {
+        status = sba_write_memory_arm_memap_burst(address, data, length);
+        if (status != PROBER_STATUS_UNAVAILABLE) {
+            return status;
+        }
+    }
+    if (debug_transport_is_direct_dmi(transport_type))
         return sba_write_memory_basic(address, access_size, data, length, false, NULL);
 
     if (length > access_size) {

@@ -15,6 +15,7 @@
 #include "riscv_sba.h"
 #include "wch_sdi.h"
 #include "wch_rvswd.h"
+#include "arm_memap_dmi.h"
 #include "jtag_tap.h"
 
 #include <string.h>
@@ -54,6 +55,8 @@ static inline uint64_t rd_run_control_now(void)
 #define DMCONTROL_HARTSELLO_MASK (0x3FFUL << 16)
 #define DMCONTROL_HARTSELHI_MASK (0x3FFUL << 6)
 #define DMCONTROL_HARTSEL_MASK   (DMCONTROL_HARTSELLO_MASK | DMCONTROL_HARTSELHI_MASK)
+#define DMCONTROL_SETRESETHALTREQ (1UL << 3)
+#define DMCONTROL_CLRRESETHALTREQ (1UL << 2)
 #define DMCONTROL_NDMRESET       (1UL << 1)
 #define DMCONTROL_DMACTIVE       (1UL << 0)
 
@@ -66,6 +69,7 @@ static inline uint64_t rd_run_control_now(void)
 #define DMSTATUS_ANYNONEXISTENT     (1UL << 14)
 #define DMSTATUS_ANYUNAVAIL         (1UL << 12)
 #define DMSTATUS_ANYRUNNING         (1UL << 10)
+#define DMSTATUS_ALLHALTED          (1UL << 9)
 #define DMSTATUS_ANYHALTED          (1UL << 8)
 #define DMSTATUS_AUTHENTICATED      (1UL << 7)
 #define DMSTATUS_AUTHBUSY           (1UL << 6)

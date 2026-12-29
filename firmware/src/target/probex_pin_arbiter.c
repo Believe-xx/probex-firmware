@@ -33,6 +33,7 @@ unsigned probex_pin_current_owner(void)
     case DEBUG_TRANSPORT_CJTAG_GPIO: return PROBEX_PIN_CJTAG;
     case DEBUG_TRANSPORT_WCH_SDI:
     case DEBUG_TRANSPORT_WCH_RVSWD: return PROBEX_PIN_WCH;
+    case DEBUG_TRANSPORT_ARM_MEMAP_DMI:
     default: return PROBEX_PIN_SWD;
     }
 }
