@@ -1280,7 +1280,7 @@ static probex_status_t open_swd_ap(uint32_t hz, uint8_t ap, bool write, bool inc
     s_swd.ap = ap;
     s_swd.hz = hz;
     s_swd.write = write;
-#if defined(PROBEX_HSLINK_WCH) && defined(PROBEX_ENABLE_ARM_STRICT_DUMP)
+#if defined(PROBEX_SWD_SAMPLE_REQUIRES_ORUNDETECT_OFF) && defined(PROBEX_ENABLE_ARM_STRICT_DUMP)
     /* A prepared APv1 sampling window assumes no data phase on WAIT.
      * Check before the first AP access. Never change the host's setting.
      * APv2 performs its own check in arm_dap_sample_apv2_begin(). */

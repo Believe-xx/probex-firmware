@@ -1921,7 +1921,7 @@ static unsigned wait_prefix(mem_step_t *wire, const mem_step_t *steps, unsigned 
 static void check_borrowed_csw(void)
 {
     /* A non-default original mode must survive a banked sample. */
-#if defined(PROBEX_HSLINK_WCH) && defined(PROBEX_ENABLE_ARM_STRICT_DUMP)
+#if defined(PROBEX_SWD_SAMPLE_REQUIRES_ORUNDETECT_OFF) && defined(PROBEX_ENABLE_ARM_STRICT_DUMP)
     /* With ORUNDETECT set we must select DP bank zero, check CTRL/STAT
      * and release the link without issuing a single AP transfer. */
     const mem_step_t overrun[] = {{8U, 0x02000000U}, {6U, 1U}};
@@ -1931,7 +1931,7 @@ static void check_borrowed_csw(void)
     assert(!s_bus_open && s_mem_step == 2U && s_idle_tails == 1U);
 #endif
     const mem_step_t banked[] = {
-#if defined(PROBEX_HSLINK_WCH) && defined(PROBEX_ENABLE_ARM_STRICT_DUMP)
+#if defined(PROBEX_SWD_SAMPLE_REQUIRES_ORUNDETECT_OFF) && defined(PROBEX_ENABLE_ARM_STRICT_DUMP)
         {8U, 0x02000000U}, {6U, 0U},
 #endif
         {8U, 0x02000000U}, {3U, 0U}, {14U, 0xc2000041U}, {1U, 0xc2000042U},
