@@ -1280,6 +1280,24 @@ static probex_status_t open_swd_ap(uint32_t hz, uint8_t ap, bool write, bool inc
     s_swd.ap = ap;
     s_swd.hz = hz;
     s_swd.write = write;
+#if defined(PROBEX_HSLINK_WCH) && defined(PROBEX_ENABLE_ARM_STRICT_DUMP)
+    /* A prepared APv1 sampling window assumes no data phase on WAIT.
+     * Check before the first AP access. Never change the host's setting.
+     * APv2 performs its own check in arm_dap_sample_apv2_begin(). */
+    if (!increment) {
+        uint32_t ctrl;
+        /* The preceding client may have left DPBANKSEL nonzero.
+         * Select bank zero before interpreting DP offset 0x4 as CTRL/STAT. */
+        if (!dap_write(DP_SELECT_W, (uint32_t)ap << 24U) || !dap_word(DP_CTRL_STAT_R, &ctrl)) {
+            arm_dap_close_batch();
+            return swd_fault();
+        }
+        if (ctrl & SWD_CTRL_ORUNDETECT) {
+            end_swd(SWD_RELEASE);
+            return PROBER_STATUS_UNAVAILABLE;
+        }
+    }
+#endif
     const probex_status_t preparation = arm_dap_prepare_legacy_tar_high(false, ap);
     if (preparation != PROBER_STATUS_OK) {
         arm_dap_close_batch();

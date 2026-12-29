@@ -861,7 +861,8 @@ hslink_jtag_masks_30:
 
 /* One posted AP read at 360 MHz / 18. akaLink samples in the high phase
  * like its ordinary receiver. HSLink samples after the following fall.
- * a0: aligned result, a1: START-relative transition mask. Failure leaves RX. */
+ * a0: aligned result, a1: START-relative transition mask. Return the
+ * three ACK bits or 8 for bad parity. Failure leaves RX. */
     rate_image arm_swd, 9
     .balign 32
     .global hslink_swd_timed_read_20
@@ -965,7 +966,8 @@ hslink_swd_timed_read_20:
     lw t3, HSLINK_GPIOA_DI(a3)
     li a7, 0
     bexti t3, t3, HSLINK_TMS_PIN
-    or t1, t1, t3
+    /* Keep ACK - 1, including bit 2, in the same issue slot. */
+    sh2add t1, t3, t1
     bnez t1, .Ltimed_read_fail_20
     nop
     sw a4, HSLINK_TCK_SET(a3)
@@ -1017,8 +1019,10 @@ hslink_swd_timed_read_20:
     nop
     .endr
     sw a4, HSLINK_TCK_CLEAR(a3)
+    li a0, 8  /* HSLINK_SWD_BAD_PARITY, same result as the 30 MHz reader. */
+    ret
 .Ltimed_read_fail_20:
-    li a0, 0
+    addi a0, t1, 1
     ret
     .size hslink_swd_timed_read_20, . - hslink_swd_timed_read_20
 

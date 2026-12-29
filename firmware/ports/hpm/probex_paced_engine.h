@@ -14,6 +14,10 @@ enum {
     PROBEX_PACED_SLOT_COPYING,
     PROBEX_PACED_SLOT_MAX = 14U,
     PROBEX_PACED_SHORT_PERIOD_US = 32U,
+    PROBEX_PACED_SWD_IDLE_MIN = 8U,
+    PROBEX_PACED_SWD_READ_CLOCKS = 8U + 4U + 34U,
+    PROBEX_PACED_SWD_COMPACT_OVERHEAD = 240U,
+    PROBEX_PACED_SWD_TAIL_OVERHEAD = 64U,
 };
 
 typedef struct {
@@ -25,6 +29,10 @@ typedef struct {
 
 /** Whole microseconds per word in a prepared Arm window, or zero if unsupported. */
 unsigned probex_paced_window_tick(uint32_t clock_hz, unsigned period_us, unsigned words);
+
+/** Additional idle clocks after the compact kernel's one idle. Returns zero
+ * if the reserved time cannot accommodate a complete stop sequence. */
+unsigned probex_paced_swd_tail(uint32_t clock_hz, unsigned tick_us, uint32_t cpu_hz);
 
 /** A finite APv1 single-word burst can use one complete packet per tick
  * when both the CPU and the sample ring can sustain the requested cadence.

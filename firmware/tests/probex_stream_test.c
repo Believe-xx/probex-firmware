@@ -80,19 +80,39 @@ int main(void)
     /* Single-word APv1 uses a complete packet only when both the slot
      * and the negotiated frame fit. Test the 65% boundary independently
      * of any board clock table, including the last short-period tick. */
+    /* Compact scans supply one low idle themselves. The complete tail
+     * includes stop clocks and must not consume the IRQ/USB reserve. */
+    assert(probex_paced_swd_tail(20000000U, 6U, 360000000U) == 7U);
+    assert(probex_paced_swd_tail(30000000U, 5U, 360000000U) == 15U);
+    assert(probex_paced_swd_tail(20000000U, 5U, 360000000U) == 0U);
+    assert(probex_paced_swd_tail(30000000U, 0U, 360000000U) == 0U);
+    assert(probex_paced_swd_tail(0U, 10U, 360000000U) == 0U);
+    for (unsigned mhz = 1U; mhz <= 30U; ++mhz) {
+        for (unsigned tick = 1U; tick <= 32U; ++tick) {
+            const unsigned tail = probex_paced_swd_tail(mhz * 1000000U, tick, 360000000U);
+            const unsigned cycles = (360U + mhz - 1U) / mhz;
+            const unsigned budget = tick * 360U * 65U / 100U;
+            if (!tail)
+                assert(54U * cycles + 304U > budget);
+            else {
+                assert(tail == 7U || tail == 15U);
+                assert((47U + tail) * cycles + 304U <= budget);
+            }
+        }
+    }
     for (unsigned period = 5U; period <= 32U; ++period) {
         const unsigned budget = 360U * period * 65U / 100U;
         assert(probex_paced_swd_packet_fits(period, 10000U, 341U, 340U, 360000000U, budget));
         assert(!probex_paced_swd_packet_fits(period, 10000U, 341U, 340U, 360000000U, budget + 1U));
     }
-    assert(probex_paced_swd_packet_fits(10U, 10000U, 340U, 340U, 360000000U, 1546U));
-    assert(probex_paced_swd_packet_fits(8U, 12500U, 341U, 340U, 360000000U, 1264U));
+    assert(probex_paced_swd_packet_fits(10U, 10000U, 340U, 340U, 360000000U, 1672U));
+    assert(probex_paced_swd_packet_fits(8U, 12500U, 341U, 340U, 360000000U, 1348U));
     assert(!probex_paced_swd_packet_fits(10U, 10000U, 341U, 340U, 360000000U, 0U));
-    assert(!probex_paced_swd_packet_fits(10U, 0U, 341U, 340U, 360000000U, 1546U));
-    assert(!probex_paced_swd_packet_fits(33U, 10000U, 341U, 340U, 360000000U, 1546U));
-    assert(!probex_paced_swd_packet_fits(10U, 10000U, 339U, 340U, 360000000U, 1546U));
-    assert(probex_paced_swd_packet_fits(10U, 224U, 16U, 340U, 360000000U, 1546U));
-    assert(!probex_paced_swd_packet_fits(10U, 225U, 16U, 340U, 360000000U, 1546U));
+    assert(!probex_paced_swd_packet_fits(10U, 0U, 341U, 340U, 360000000U, 1672U));
+    assert(!probex_paced_swd_packet_fits(33U, 10000U, 341U, 340U, 360000000U, 1672U));
+    assert(!probex_paced_swd_packet_fits(10U, 10000U, 339U, 340U, 360000000U, 1672U));
+    assert(probex_paced_swd_packet_fits(10U, 224U, 16U, 340U, 360000000U, 1672U));
+    assert(!probex_paced_swd_packet_fits(10U, 225U, 16U, 340U, 360000000U, 1672U));
 
     /* 25 k groups/s for four words. The maximum is still wire-clock dependent. */
     for (unsigned words = 1U; words <= 4U; ++words) {

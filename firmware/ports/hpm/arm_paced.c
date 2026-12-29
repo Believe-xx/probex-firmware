@@ -125,6 +125,12 @@ static struct {
     uint32_t handled;
     uint32_t late_cycles;
     uint8_t timeout_reason;
+#ifdef PROBEX_HSLINK_WCH
+    /* Store wire-sized fields together before the 64-bit timestamp. */
+    uint8_t timer_idle_tail;
+    uint8_t timer_swd_result;
+    uint8_t timer_cleanup;
+#endif
     volatile uint64_t first_event;
     volatile uint32_t events;
     probex_status_t status;
@@ -392,20 +398,22 @@ static PROBER_DEBUG_RAMFUNC void capture_timer_word(void)
 
     uint32_t value;
     const unsigned lane = s_capture.timer_first_lane + offset;
-    bool read;
-    if (s_capture.jtag)
-        read = arm_jtag_timer_read(lane, &value);
-    else if (s_capture.timer_post)
-        read = probex_hpm_swd_timed_post(&value);
-#ifdef PROBEX_ENABLE_ARM_PACED_RTT
-    else if (words == 1U && !s_capture.apv2 && s_capture.period >= rtt_min_period_us * cycles_per_us)
-        read = probex_hpm_swd_timed_transfer(0x0fU, &value);
-#endif
-    else
-        read = probex_hpm_swd_timed_word(lane, &value);
-    if (!read) {
-        status = PROBER_STATUS_IO_FAULT;
-        goto stop;
+    if (s_capture.jtag) {
+        if (!arm_jtag_timer_read(lane, &value)) {
+            status = PROBER_STATUS_IO_FAULT;
+            goto stop;
+        }
+    } else {
+        const probex_timed_swd_result_t result = s_capture.timer_post ?
+            probex_hpm_swd_timed_post(&value) :
+            probex_hpm_swd_timed_word(lane, &value, s_capture.timer_idle_tail);
+        if (result != PROBEX_TIMED_SWD_OK) {
+            /* No AP read was accepted on WAIT. Keep the pending pointer,
+             * lane, timestamp and issued count intact for the foreground. */
+            s_capture.timer_swd_result = result;
+            status = result == PROBEX_TIMED_SWD_WAIT ? PROBER_STATUS_BUSY : PROBER_STATUS_IO_FAULT;
+            goto stop;
+        }
     }
     arm_timer_sample_slot_t *const record = timer_sample_slot(s_capture.write_slot);
     record->late[s_capture.write_index] = (uint8_t)late;
@@ -500,6 +508,28 @@ static void finish_capture(probex_status_t status)
         probex_hpm_cdc_dma_set_polled(false);
 #endif
     probex_hpm_set_sampling_irq_active(false);
+#ifdef PROBEX_HSLINK_WCH
+    /* STOP may race the timer's final IRQ. Preserve the first wire error
+     * before allowing any RDBUFF read or SELECT write. */
+    const bool swd_error = s_capture.timer_word && !s_capture.jtag &&
+        s_capture.timer_swd_result != PROBEX_TIMED_SWD_OK;
+    bool drain_wait = false;
+    if (swd_error) {
+        const probex_timed_swd_result_t result = s_capture.timer_swd_result;
+        status = result == PROBEX_TIMED_SWD_WAIT ? PROBER_STATUS_BUSY : PROBER_STATUS_IO_FAULT;
+        if (!link_reset_pending() && probex_board_voltage_matched_for_debug()) {
+            const unsigned lane = s_capture.timer_first_lane + s_capture.timer_word_offset;
+            const bool finished = s_capture.timer_post || probex_hpm_swd_finish_timed_read(lane, result);
+            if (!finished)
+                s_capture.timer_cleanup = PROBER_STATUS_IO_FAULT;
+            drain_wait = finished && result == PROBEX_TIMED_SWD_WAIT;
+        } else {
+            s_capture.timer_cleanup = PROBER_STATUS_SAFETY_INTERLOCK;
+        }
+    }
+#else
+    const bool drain_wait = false;
+#endif
     const bool stopping = status == PROBER_STATUS_CANCELLED && !link_reset_pending();
     if (s_capture.fixed) {
 #ifdef PROBEX_HSLINK_WCH
@@ -511,15 +541,25 @@ static void finish_capture(probex_status_t status)
 #endif
         /* Timer deadlines and host STOP can leave one valid posted read
          * on either link. Drain before touching SELECT. Never issue cleanup
-         * traffic on a reset or a failed timed exchange. */
+         * traffic on reset or unknown wire ownership. A completed WAIT
+         * leaves the preceding accepted read available in RDBUFF. */
         if (!link_reset_pending() && probex_board_voltage_matched_for_debug() &&
             (status == PROBER_STATUS_OK || stopping || status == PROBER_STATUS_TIMEOUT ||
-             status == PROBER_STATUS_OVERFLOW)) {
+             status == PROBER_STATUS_OVERFLOW || drain_wait)) {
             probex_status_t cleanup = PROBER_STATUS_OK;
             if (s_capture.pending != NULL)
                 cleanup = arm_dap_sample_flush(s_capture.pending);
             if (cleanup == PROBER_STATUS_OK)
                 cleanup = end_posted_capture();
+#ifdef PROBEX_HSLINK_WCH
+            if (drain_wait) {
+                s_capture.timer_cleanup = cleanup;
+                /* issued counts complete groups, even if the interrupt
+                 * stopped part way through the next banked group. */
+                if (cleanup == PROBER_STATUS_OK)
+                    s_capture.ready = s_capture.issued;
+            } else
+#endif
             if (cleanup != PROBER_STATUS_OK)
                 status = cleanup;
         } else if (status == PROBER_STATUS_OK || stopping) {
@@ -775,6 +815,17 @@ static inline ATTR_ALWAYS_INLINE void pack_timer_frame(uint8_t *buffer, unsigned
 }
 #endif
 
+/* A WAIT is terminal, but confirmed data must precede its error frame. */
+static inline bool capture_error_due(void)
+{
+#ifdef PROBEX_HSLINK_WCH
+    if (s_capture.status == PROBER_STATUS_BUSY && s_capture.timer_word &&
+        s_capture.timer_swd_result == PROBEX_TIMED_SWD_WAIT && s_capture.ready != s_capture.sent)
+        return false;
+#endif
+    return s_capture.status != PROBER_STATUS_OK;
+}
+
 PROBER_DEBUG_RAMFUNC
 bool arm_paced_ready(void)
 {
@@ -798,7 +849,7 @@ bool arm_paced_ready(void)
         return false;
     }
 #ifdef PROBEX_HSLINK_WCH
-    return !s_capture.timer_word || s_capture.status != PROBER_STATUS_OK ||
+    return !s_capture.timer_word || capture_error_due() ||
         !probex_vendor_tx_frame_owned(capture_tx_frame());
 #else
     return true;
@@ -809,12 +860,26 @@ PROBER_DEBUG_RAMFUNC
 probex_status_t arm_paced_take(probex_vendor_tx_slot_t *slot, tunnel_reply_t *reply)
 {
     reply->opcode = ARM_OP_STRICT_DUMP;
-    if (s_capture.status != PROBER_STATUS_OK) {
+    if (capture_error_due()) {
         const probex_status_t status = s_capture.status;
         s_capture.active = false;
         probex_stream_unregister(&s_stream_ops, NULL);
         reply->status = (uint8_t)status;
         reply->body_length = 0U;
+#ifdef PROBEX_HSLINK_WCH
+        /* Versioned terminal detail, distinct from a pre-start BUSY.
+         * The wire status remains first even if RDBUFF cleanup failed. */
+        if (s_capture.timer_word && !s_capture.jtag && s_capture.timer_swd_result != PROBEX_TIMED_SWD_OK) {
+            reply->body[0] = 0x53U;
+            reply->body[1] = 2U;
+            reply->body[2] = (uint8_t)(3U | ((s_capture.timer_first_lane + s_capture.timer_word_offset) << 2U));
+            reply->body[3] = (uint8_t)s_capture.timer_swd_result;
+            probex_store_le16(reply->body + 4U, (uint16_t)s_capture.issued);
+            reply->body[6] = (uint8_t)s_capture.timer_cleanup;
+            reply->body[7] = s_capture.timer_word_offset;
+            reply->body_length = 8U;
+        }
+#endif
         if (status == PROBER_STATUS_TIMEOUT) {
             probex_store_le16(reply->body, (uint16_t)s_capture.issued);
             probex_store_le16(reply->body + 2U, s_capture.timeout_reason);
@@ -953,9 +1018,11 @@ static probex_status_t prepare_capture(const probex_session_t *session, const tu
     const unsigned timer_words = bytes / 4U;
     const uint32_t address = probex_load_le32(p + request_header);
     const bool banked = length == request_header + region_bytes && (address & 15U) + bytes <= 16U;
-    /* 47 SWD clocks plus a conservative CPU bound for IRQ entry, turnarounds
-     * and committing the posted result. The phase wait is deadline alignment. */
-    uint32_t word_cycles = ((UINT64_C(47) * PROBER_BOARD_CPU_CLOCK_HZ + hz - 1U) / hz) + 240U;
+    /* Minimum compact read including its stop sequence. Compute the
+     * variable TX tail only after the actual word cadence is known. */
+    const uint64_t clocks = PROBEX_PACED_SWD_READ_CLOCKS + PROBEX_PACED_SWD_IDLE_MIN;
+    uint32_t word_cycles = (clocks * PROBER_BOARD_CPU_CLOCK_HZ + hz - 1U) / hz +
+        PROBEX_PACED_SWD_COMPACT_OVERHEAD + PROBEX_PACED_SWD_TAIL_OVERHEAD;
 #ifdef PROBEX_ENABLE_ARM_PACED_RTT
     if (!apv2 && fixed && hz == 30000000U && period_us >= rtt_min_period_us) {
         /* The independent 54-clock packet also has software phase boundaries. */
@@ -978,12 +1045,21 @@ static probex_status_t prepare_capture(const probex_session_t *session, const tu
     /* A fixed-address APv1 burst uses DRW, without changing the bank or
      * the SWD packet between foreground and timer reads. The last posted
      * value is still collected in the foreground via RDBUFF. */
-    const bool timer_post = fixed && !jtag && !apv2 &&
+    bool timer_post = fixed && !jtag && !apv2 &&
         probex_paced_swd_packet_fits(period_us, total, frame, min_frame,
                                      PROBER_BOARD_CPU_CLOCK_HZ, probex_hpm_swd_post_cycles(hz));
     if (timer_post)
         timer_tick = period_us;
     const bool timer_word = timer_tick != 0U;
+#ifdef PROBEX_ENABLE_ARM_PACED_RTT
+    /* The paced RTT profile already uses the standard eight-idle packet. */
+    if (timer_word && fixed && !apv2 && !jtag && period_us >= rtt_min_period_us)
+        timer_post = true;
+#endif
+    const unsigned idle_tail = timer_word && !jtag && !timer_post ?
+        probex_paced_swd_tail(hz, timer_tick, PROBER_BOARD_CPU_CLOCK_HZ) : 0U;
+    if (timer_word && !jtag && !timer_post && !idle_tail)
+        return PROBER_STATUS_UNAVAILABLE;
     if (apv2 && (jtag || ap || !timer_word || (base & 0xfffU) || (base >> 52U)))
         return PROBER_STATUS_INVALID_ARGUMENT;
 #endif
@@ -1052,6 +1128,13 @@ static probex_status_t prepare_capture(const probex_session_t *session, const tu
         uint8_t unused[4];
         /* Complete the CSW/TAR writes without issuing an unrequested read. */
         status = arm_dap_sample_flush(unused);
+#ifdef PROBEX_HSLINK_WCH
+        /* The last CTRL/STAT packet has one idle. The timer may not
+         * start immediately, so complete the stop before yielding. */
+        if (status == PROBER_STATUS_OK && timer_word &&
+            !probex_swd_sequence(PROBEX_PACED_SWD_IDLE_MIN - 1U, true, 0U, NULL))
+            status = PROBER_STATUS_IO_FAULT;
+#endif
         if (status != PROBER_STATUS_OK) {
             arm_dap_close_batch();
             return status;
@@ -1077,6 +1160,9 @@ static probex_status_t prepare_capture(const probex_session_t *session, const tu
 #ifdef PROBEX_HSLINK_WCH
     s_capture.timer_word = timer_word;
     s_capture.timer_post = timer_post;
+    s_capture.timer_idle_tail = (uint8_t)idle_tail;
+    s_capture.timer_swd_result = PROBEX_TIMED_SWD_OK;
+    s_capture.timer_cleanup = PROBER_STATUS_OK;
     /* Both the 5 us profile and 20 MHz JTAG at 6 us need the shorter
      * alignment wait to leave room for APACC and interrupt return. */
     if (timer_word)
