@@ -63,9 +63,12 @@ static uint32_t s_swd_line_resets;
 static uint32_t s_dm_regs[128];
 static uint32_t s_dm_sbdata0_reads;
 static uint32_t s_dm_sbdata0_writes;
-static uint32_t s_sba_mem[256];
+static uint32_t s_sba_mem[1024];
 static uint32_t s_sba_addr;
 static uint32_t s_sba_sbcs;
+static uint32_t s_dm_sbcs_reads;
+static uint32_t s_inject_sba_error_after_reads;
+static uint32_t s_inject_sba_error_code;
 static uint32_t s_s0_val = 0xCAFEBABEU;
 static uint32_t s_dcsr_val = 0x40000003U;
 static uint32_t s_misa_val = 0x40101105U; /* RV32IMAC (MXL=1) */
@@ -133,6 +136,9 @@ static void reset_mock_state(void)
     s_swd_line_resets = 0U;
     s_dm_sbdata0_reads = 0U;
     s_dm_sbdata0_writes = 0U;
+    s_dm_sbcs_reads = 0U;
+    s_inject_sba_error_after_reads = 0U;
+    s_inject_sba_error_code = 0U;
     s_sba_addr = 0U;
     s_sba_sbcs = (1UL << 29) | (32UL << 5) | (1UL << 2); /* sbversion=1, sbasize=32, sbaccess32 */
     s_dm_regs[DMI_DM_SBCS] = s_sba_sbcs;
@@ -151,7 +157,7 @@ static void reset_mock_state(void)
     s_dcsr_reject_abstract = false;
     s_all_csr_reject_abstract = false;
     s_tdata3_progbuf_cmderr = 3U;
-    for (uint32_t i = 0U; i < 256U; ++i) {
+    for (uint32_t i = 0U; i < 1024U; ++i) {
         s_sba_mem[i] = 0x10000000U + i * 0x0101U;
     }
 }
@@ -172,17 +178,22 @@ static uint32_t mock_dm_read_reg(uint32_t dm_reg)
     if (dm_reg == DMI_DM_SBDATA0) {
         uint32_t val = s_dm_regs[DMI_DM_SBDATA0];
         ++s_dm_sbdata0_reads;
+        if (s_inject_sba_error_after_reads != 0U && s_dm_sbdata0_reads == s_inject_sba_error_after_reads) {
+            s_sba_sbcs = (s_sba_sbcs & ~SBCS_SBERROR_MASK) | ((s_inject_sba_error_code & 7U) << 12);
+            s_dm_regs[DMI_DM_SBCS] = s_sba_sbcs;
+        }
         if (s_sba_sbcs & SBCS_SBREADONDATA) {
             if (s_sba_sbcs & SBCS_SBAUTOINCREMENT) {
                 s_sba_addr += 4U;
             }
             uint32_t idx = (s_sba_addr - 0x20000000U) / 4U;
-            assert(idx < 256U && "SBA read overran buffer!");
+            assert(idx < 1024U && "SBA read overran buffer!");
             s_dm_regs[DMI_DM_SBDATA0] = s_sba_mem[idx];
         }
         return val;
     }
     if (dm_reg == DMI_DM_SBCS) {
+        ++s_dm_sbcs_reads;
         return s_sba_sbcs;
     }
     if (dm_reg == DMI_DM_ABSTRACTCS) {
@@ -211,7 +222,7 @@ static void mock_dm_write_reg(uint32_t dm_reg, uint32_t val)
         s_dm_regs[dm_reg] = val;
         if (s_sba_sbcs & SBCS_SBREADONADDR) {
             uint32_t idx = (s_sba_addr - 0x20000000U) / 4U;
-            assert(idx < 256U && "SBA SBADDRESS0 read out of bounds!");
+            assert(idx < 1024U && "SBA SBADDRESS0 read out of bounds!");
             s_dm_regs[DMI_DM_SBDATA0] = s_sba_mem[idx];
         }
         return;
@@ -220,7 +231,7 @@ static void mock_dm_write_reg(uint32_t dm_reg, uint32_t val)
         ++s_dm_sbdata0_writes;
         s_dm_regs[DMI_DM_SBDATA0] = val;
         uint32_t idx = (s_sba_addr - 0x20000000U) / 4U;
-        assert(idx < 256U && "SBA write out of bounds!");
+        assert(idx < 1024U && "SBA write out of bounds!");
         s_sba_mem[idx] = val;
         if (s_sba_sbcs & SBCS_SBAUTOINCREMENT) {
             s_sba_addr += 4U;
@@ -724,25 +735,25 @@ static void test_sbadata0_burst(void)
     assert(debug_transport_configure(DEBUG_TRANSPORT_ARM_MEMAP_DMI, 20000000U) == PROBER_STATUS_OK);
     assert(riscv_debug_get_info(NULL) == PROBER_STATUS_OK);
 
-    /* SBA write 128 words via high-speed burst (unaligned host buffer staged cleanly) */
+    /* Unaligned SBA write 128 words staged cleanly in a single 256-word chunk */
     s_swd_tar_writes = 0U;
     s_swd_burst_calls = 0U;
     s_dm_sbdata0_writes = 0U;
     assert(riscv_debug_write_memory_sba(0x20000000U, 4U, wr_unaligned, 128U * 4U) == PROBER_STATUS_OK);
     assert(s_dm_sbdata0_writes == 128U);
-    assert(s_swd_burst_calls >= 2U); /* 2 x 64-word chunks */
+    assert(s_swd_burst_calls == 1U);
     assert(s_ap_tar == 0xE0U || s_ap_tar == 0xF0U);
     for (uint32_t i = 0U; i < 128U; ++i) {
         assert(s_sba_mem[i] == (0xA5A50000U | i));
     }
 
-    /* SBA read 128 words via high-speed burst: exact 128 SBDATA0 reads, zero overrun */
+    /* Unaligned SBA read 128 words: 1 prime + 1 staged 127-word burst, zero overrun */
     memset(rd_buf, 0, sizeof(rd_buf));
     s_swd_burst_calls = 0U;
     s_dm_sbdata0_reads = 0U;
     assert(riscv_debug_read_memory_sba(0x20000000U, 4U, rd_unaligned, 128U * 4U) == PROBER_STATUS_OK);
     assert(s_dm_sbdata0_reads == 128U);
-    assert(s_swd_burst_calls >= 2U);
+    assert(s_swd_burst_calls == 2U); /* 1 prime + 1x 127-word chunk */
     assert(memcmp(wr_unaligned, rd_unaligned, 128U * 4U) == 0);
 
     /* WAIT during burst sends DP ABORT and invalidates TAR cache */
@@ -756,6 +767,98 @@ static void test_sbadata0_burst(void)
     assert(!st.tar_valid);
     debug_transport_release();
     printf("  [PASS] test_sbadata0_burst\n");
+}
+
+static void test_sbadata0_full_packet_burst(void)
+{
+    static _Alignas(4) uint8_t wr_aligned[1000U * 4U];
+    static _Alignas(4) uint8_t rd_aligned[1000U * 4U];
+    static uint8_t wr_unaligned_raw[600U * 4U + 1U];
+    static uint8_t rd_unaligned_raw[600U * 4U + 1U];
+    const uint32_t sizes[] = { 512U, 1000U };
+
+    reset_mock_state();
+    s_board.arm_mem_burst_all_rates = true;
+    debug_transport_init();
+    assert(debug_transport_configure(DEBUG_TRANSPORT_ARM_MEMAP_DMI, 20000000U) == PROBER_STATUS_OK);
+    assert(riscv_debug_get_info(NULL) == PROBER_STATUS_OK);
+
+    /* Aligned 512-word and 1000-word full-packet bursts (crosses old 64-word cap). */
+    for (unsigned s = 0U; s < sizeof(sizes) / sizeof(sizes[0]); ++s) {
+        const uint32_t words = sizes[s];
+        for (uint32_t i = 0U; i < words; ++i) {
+            probex_store_le32(wr_aligned + i * 4U, (0x5A000000U ^ (words << 12)) + i);
+        }
+
+        s_swd_tar_writes = 0U;
+        s_swd_burst_calls = 0U;
+        s_swd_burst_words = 0U;
+        s_dm_sbdata0_writes = 0U;
+        s_dm_sbcs_reads = 0U;
+        assert(riscv_debug_write_memory_sba(0x20000000U, 4U, wr_aligned, words * 4U) == PROBER_STATUS_OK);
+        assert(s_dm_sbdata0_writes == words);
+        assert(s_swd_burst_calls == 1U); /* single full-packet SWD burst */
+        assert(s_swd_burst_words == words);
+        /* First call quiesces sbaccess 0->2 (6 reads); steady state is 4 reads. */
+        assert(s_dm_sbcs_reads == (s == 0U ? 6U : 4U));
+        for (uint32_t i = 0U; i < words; ++i) {
+            assert(s_sba_mem[i] == ((0x5A000000U ^ (words << 12)) + i));
+        }
+
+        memset(rd_aligned, 0, words * 4U);
+        s_swd_burst_calls = 0U;
+        s_swd_burst_words = 0U;
+        s_dm_sbdata0_reads = 0U;
+        s_dm_sbcs_reads = 0U;
+        assert(riscv_debug_read_memory_sba(0x20000000U, 4U, rd_aligned, words * 4U) == PROBER_STATUS_OK);
+        assert(s_dm_sbdata0_reads == words);
+        assert(s_swd_burst_calls == 2U); /* 1 prime + 1 single (words - 2) full-packet burst */
+        assert(s_swd_burst_words == words - 1U); /* final word read via scalar SBDATA0 */
+        assert(s_dm_sbcs_reads == 4U); /* pre-ready + cfg-verify + post-ready + disable-verify (was 5) */
+        assert(memcmp(wr_aligned, rd_aligned, words * 4U) == 0);
+    }
+
+    /* Unaligned 600-word transfer stages in 256-word chunks: 256 + 256 + 88 = 3 write bursts. */
+    uint8_t *wr_u = wr_unaligned_raw + 1U;
+    uint8_t *rd_u = rd_unaligned_raw + 1U;
+    for (uint32_t i = 0U; i < 600U; ++i) {
+        probex_store_le32(wr_u + i * 4U, 0xC3C30000U | i);
+    }
+    s_swd_burst_calls = 0U;
+    s_dm_sbdata0_writes = 0U;
+    assert(riscv_debug_write_memory_sba(0x20000000U, 4U, wr_u, 600U * 4U) == PROBER_STATUS_OK);
+    assert(s_dm_sbdata0_writes == 600U);
+    assert(s_swd_burst_calls == 3U);
+
+    memset(rd_u, 0, 600U * 4U);
+    s_swd_burst_calls = 0U;
+    s_dm_sbdata0_reads = 0U;
+    assert(riscv_debug_read_memory_sba(0x20000000U, 4U, rd_u, 600U * 4U) == PROBER_STATUS_OK);
+    assert(s_dm_sbdata0_reads == 600U);
+    assert(s_swd_burst_calls == 4U); /* 1 prime + 256 + 256 + 87 */
+    assert(memcmp(wr_u, rd_u, 600U * 4U) == 0);
+
+    /* Non-all-rate boards remain safely capped at 64 words per SWD burst. */
+    s_board.arm_mem_burst_all_rates = false;
+    s_swd_burst_calls = 0U;
+    s_dm_sbdata0_writes = 0U;
+    assert(riscv_debug_write_memory_sba(0x20000000U, 4U, wr_aligned, 128U * 4U) == PROBER_STATUS_OK);
+    assert(s_dm_sbdata0_writes == 128U);
+    assert(s_swd_burst_calls == 2U); /* 2 x 64 words */
+    s_board.arm_mem_burst_all_rates = true;
+
+    /* SBA error during burst read is preserved (not masked by W1C disable). */
+    s_dm_sbdata0_reads = 0U;
+    s_inject_sba_error_after_reads = 2U;
+    s_inject_sba_error_code = 3U; /* sberror=3 -> PROBER_STATUS_INVALID_ARGUMENT */
+    assert(riscv_debug_read_memory_sba(0x20000000U, 4U, rd_aligned, 16U) == PROBER_STATUS_INVALID_ARGUMENT);
+    s_inject_sba_error_after_reads = 0U;
+    s_inject_sba_error_code = 0U;
+    assert((s_sba_sbcs & SBCS_SBERROR_MASK) == 0U); /* cleared by streaming disable */
+    assert(riscv_debug_read_memory_sba(0x20000000U, 4U, rd_aligned, 16U) == PROBER_STATUS_OK);
+
+    debug_transport_release();
+    printf("  [PASS] test_sbadata0_full_packet_burst\n");
 }
 
 static void test_under_reset_setresethaltreq(void)
@@ -901,10 +1004,11 @@ int main(void)
     test_enum_debug_transports();
     test_tar_cache_and_generic_dpidr();
     test_sbadata0_burst();
+    test_sbadata0_full_packet_burst();
     test_under_reset_setresethaltreq();
     test_dcsr_progbuf_fallback();
     test_fence_i_misa_progbuf_fallback();
     test_get_trigger_optional_tdata3();
-    printf("ALL ARM_MEMAP_DMI tests PASSED (7/7 suites).\n");
+    printf("ALL ARM_MEMAP_DMI tests PASSED (8/8 suites).\n");
     return 0;
 }

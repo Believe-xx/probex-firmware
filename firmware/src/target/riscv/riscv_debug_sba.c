@@ -884,12 +884,14 @@ static probex_status_t sba_read_memory_arm_memap_burst(uint64_t address, uint8_t
         (void)rd_disable_sba_streaming(4U);
         return status;
     }
-    /* Turn off SBREADONDATA/SBAUTOINCREMENT before reading the final word. */
-    probex_status_t cleanup = rd_disable_sba_streaming(4U);
+    /* Wait for the last streaming read and capture any SBA error BEFORE
+     * disabling streaming (which W1C-clears SBERROR/SBBUSYERROR), avoiding a
+     * redundant second SBCS read roundtrip. */
+    status = rd_wait_sba_ready(&sbcs);
+    probex_status_t cleanup = sba_disable_streaming_checked(4U, sbcs, status);
     if (cleanup != PROBER_STATUS_OK) {
         return cleanup;
     }
-    status = rd_wait_sba_ready(&sbcs);
     if (status == PROBER_STATUS_OK) {
         status = rd_map_sba_error(sbcs);
     }

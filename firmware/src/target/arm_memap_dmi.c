@@ -40,10 +40,13 @@
 #define AP_CSW_CFG_MASK       0x37UL /* Size[2:0] | AddrInc[5:4] */
 #define AP_CSW_DEVICE_EN      0x40UL
 
-#define SWD_WAIT_RETRY_LIMIT  64U
-#define SWD_PWRUP_POLL_LIMIT  200U
-#define SWD_BURST_CHUNK_WORDS 64U
-#define SWD_BURST_MIN_HZ      1000000U
+#define SWD_WAIT_RETRY_LIMIT          64U
+#define SWD_PWRUP_POLL_LIMIT          200U
+#define SWD_BURST_CHUNK_WORDS         64U
+#define SWD_BURST_STAGING_WORDS       256U
+/* AGPX_RSP_STAT_WORDS is 12-bit (0..4095), so cap single all-rate bursts at 4095 words. */
+#define SWD_BURST_ALL_RATES_MAX_WORDS 4095U
+#define SWD_BURST_MIN_HZ              1000000U
 #define UNDER_RESET_SETTLE_US 10000U
 #define UNDER_RESET_POLL_MAX  50U
 
@@ -420,6 +423,48 @@ static bool swd_burst_chunk(uint32_t words, const uint8_t *write_data, uint8_t *
     return ok;
 }
 
+/* Stage unaligned buffers in large chunks without inflating the aligned fast
+ * path stack frame. */
+__attribute__((noinline))
+static probex_status_t swd_burst_unaligned(uint32_t words, const uint8_t *write_data,
+                                           uint8_t *read_data, uint32_t *done_words)
+{
+    uint32_t staged[SWD_BURST_STAGING_WORDS];
+    uint32_t completed = 0U;
+    bool wait = false;
+
+    while (completed < words) {
+        probex_status_t status = dmi_safety_check();
+        if (status != PROBER_STATUS_OK) {
+            arm_memap_dmi_invalidate_cache();
+            return status;
+        }
+        uint32_t chunk = words - completed;
+        if (chunk > SWD_BURST_STAGING_WORDS) {
+            chunk = SWD_BURST_STAGING_WORDS;
+        }
+        if (write_data != NULL) {
+            probex_memcpy(staged, write_data + (size_t)completed * 4U, (size_t)chunk * 4U);
+            if (!swd_burst_chunk(chunk, (const uint8_t *)staged, NULL, &wait)) {
+                arm_memap_dmi_invalidate_cache();
+                return wait ? PROBER_STATUS_BUSY : PROBER_STATUS_IO_FAULT;
+            }
+        } else {
+            if (!swd_burst_chunk(chunk, NULL, (uint8_t *)staged, &wait)) {
+                arm_memap_dmi_invalidate_cache();
+                return wait ? PROBER_STATUS_BUSY : PROBER_STATUS_IO_FAULT;
+            }
+            probex_memcpy(read_data + (size_t)completed * 4U, staged, (size_t)chunk * 4U);
+        }
+        completed += chunk;
+        s_dmi.burst_words += chunk;
+        if (done_words != NULL) {
+            *done_words = completed;
+        }
+    }
+    return PROBER_STATUS_OK;
+}
+
 probex_status_t arm_memap_dmi_burst(uint32_t dm_reg, uint32_t words, const uint8_t *write_data,
                                     uint8_t *read_data, uint32_t *done_words)
 {
@@ -433,7 +478,8 @@ probex_status_t arm_memap_dmi_burst(uint32_t dm_reg, uint32_t words, const uint8
     if (status != PROBER_STATUS_OK) {
         return status;
     }
-    const bool use_hw_burst = probex_board_info()->arm_mem_burst_all_rates ||
+    const probex_board_info_t *board = probex_board_info();
+    const bool use_hw_burst = board->arm_mem_burst_all_rates ||
                               s_dmi.clock_hz >= SWD_BURST_MIN_HZ;
     if (!use_hw_burst) {
         for (uint32_t i = 0U; i < words; ++i) {
@@ -454,36 +500,38 @@ probex_status_t arm_memap_dmi_burst(uint32_t dm_reg, uint32_t words, const uint8
     }
 
     ++s_dmi.burst_calls;
-    const uint32_t chunk_cap = SWD_BURST_CHUNK_WORDS;
-    uint32_t staged[SWD_BURST_CHUNK_WORDS];
+    const uint32_t chunk_cap = board->arm_mem_burst_all_rates
+                                   ? SWD_BURST_ALL_RATES_MAX_WORDS
+                                   : SWD_BURST_CHUNK_WORDS;
     uint32_t completed = 0U;
     bool wait = false;
 
     if (write_data != NULL) {
-        const bool aligned = (((uintptr_t)write_data) & 3U) == 0U;
-        while (completed < words) {
-            status = dmi_safety_check();
+        if ((((uintptr_t)write_data) & 3U) != 0U) {
+            status = swd_burst_unaligned(words, write_data, NULL, done_words);
             if (status != PROBER_STATUS_OK) {
-                arm_memap_dmi_invalidate_cache();
                 return status;
             }
-            uint32_t chunk = words - completed;
-            if (chunk > chunk_cap) {
-                chunk = chunk_cap;
-            }
-            const uint8_t *src = write_data + (size_t)completed * 4U;
-            if (!aligned) {
-                probex_memcpy(staged, src, (size_t)chunk * 4U);
-                src = (const uint8_t *)staged;
-            }
-            if (!swd_burst_chunk(chunk, src, NULL, &wait)) {
-                arm_memap_dmi_invalidate_cache();
-                return wait ? PROBER_STATUS_BUSY : PROBER_STATUS_IO_FAULT;
-            }
-            completed += chunk;
-            s_dmi.burst_words += chunk;
-            if (done_words != NULL) {
-                *done_words = completed;
+        } else {
+            while (completed < words) {
+                status = dmi_safety_check();
+                if (status != PROBER_STATUS_OK) {
+                    arm_memap_dmi_invalidate_cache();
+                    return status;
+                }
+                uint32_t chunk = words - completed;
+                if (chunk > chunk_cap) {
+                    chunk = chunk_cap;
+                }
+                if (!swd_burst_chunk(chunk, write_data + (size_t)completed * 4U, NULL, &wait)) {
+                    arm_memap_dmi_invalidate_cache();
+                    return wait ? PROBER_STATUS_BUSY : PROBER_STATUS_IO_FAULT;
+                }
+                completed += chunk;
+                s_dmi.burst_words += chunk;
+                if (done_words != NULL) {
+                    *done_words = completed;
+                }
             }
         }
         uint32_t ignored = 0U;
@@ -497,6 +545,7 @@ probex_status_t arm_memap_dmi_burst(uint32_t dm_reg, uint32_t words, const uint8
     /* Burst read from fixed TAR:
      *   1) Prime posted read with 1 AP_DRW_R (discard stale RDBUFF).
      *   2) Burst (words - 1) AP_DRW_R calls (each yields previous word, launches next).
+     *      Aligned buffers on all-rate backends run as a single full-packet burst.
      *   3) Drain the final word with 1 DP_RDBUFF_R (no extra DM read launched).
      * Total DM reads issued = exactly `words`. */
     uint32_t prime = 0U;
@@ -504,29 +553,35 @@ probex_status_t arm_memap_dmi_burst(uint32_t dm_reg, uint32_t words, const uint8
         arm_memap_dmi_invalidate_cache();
         return wait ? PROBER_STATUS_BUSY : PROBER_STATUS_IO_FAULT;
     }
-    const bool aligned = (((uintptr_t)read_data) & 3U) == 0U;
-    while (completed + 1U < words) {
-        status = dmi_safety_check();
-        if (status != PROBER_STATUS_OK) {
-            arm_memap_dmi_invalidate_cache();
-            return status;
-        }
-        uint32_t chunk = (words - 1U) - completed;
-        if (chunk > chunk_cap) {
-            chunk = chunk_cap;
-        }
-        uint8_t *dst = read_data + (size_t)completed * 4U;
-        if (!swd_burst_chunk(chunk, NULL, aligned ? dst : (uint8_t *)staged, &wait)) {
-            arm_memap_dmi_invalidate_cache();
-            return wait ? PROBER_STATUS_BUSY : PROBER_STATUS_IO_FAULT;
-        }
-        if (!aligned) {
-            probex_memcpy(dst, staged, (size_t)chunk * 4U);
-        }
-        completed += chunk;
-        s_dmi.burst_words += chunk;
-        if (done_words != NULL) {
-            *done_words = completed;
+    if (words > 1U) {
+        const uint32_t burst_words = words - 1U;
+        if ((((uintptr_t)read_data) & 3U) != 0U) {
+            status = swd_burst_unaligned(burst_words, NULL, read_data, done_words);
+            if (status != PROBER_STATUS_OK) {
+                return status;
+            }
+            completed = burst_words;
+        } else {
+            while (completed < burst_words) {
+                status = dmi_safety_check();
+                if (status != PROBER_STATUS_OK) {
+                    arm_memap_dmi_invalidate_cache();
+                    return status;
+                }
+                uint32_t chunk = burst_words - completed;
+                if (chunk > chunk_cap) {
+                    chunk = chunk_cap;
+                }
+                if (!swd_burst_chunk(chunk, NULL, read_data + (size_t)completed * 4U, &wait)) {
+                    arm_memap_dmi_invalidate_cache();
+                    return wait ? PROBER_STATUS_BUSY : PROBER_STATUS_IO_FAULT;
+                }
+                completed += chunk;
+                s_dmi.burst_words += chunk;
+                if (done_words != NULL) {
+                    *done_words = completed;
+                }
+            }
         }
     }
     uint32_t last_word = 0U;

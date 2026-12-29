@@ -907,18 +907,30 @@ void probex_protocol_engine_poll(void (*sample_poll)(bool wait))
         }
 #endif
 #ifdef PROBEX_USB_ARM_HANDOFF
-        /* While IN owns the first slot, build at most one more ARM reply.
-         * Re-enter the normal parser, including fragmented OUT packets.
-         * Yield after the pair so CDC and the watchdog still get a turn. */
+        /* While IN owns the first slot, build at most one more reply for
+         * ARM or RISC-V memory requests. Re-enter the normal parser,
+         * including fragmented OUT packets. Yield after the pair so CDC
+         * and the watchdog still get a turn. */
         if (!arm_handoff && !paced && status == PROBER_STATUS_OK && !s_pending_tx_slot &&
-            request.tunnel_id == PROBER_TUNNEL_ARM && !probex_usb_protocol_reset_pending() &&
-            (arm_memory != TUNNEL_ARM_MEMORY_NONE || request_opcode == ARM_OP_CORE_REGISTER_BATCH ||
-             request_opcode == ARM_OP_EXECUTE_DAP_BATCH)) {
-            uint8_t *next = NULL;
-            if (probex_usb_vendor_rx_peek(&next) >= PROBER_FRAME_HEADER_SIZE &&
-                next[0] == PROBER_TUNNEL_ARM && next[1] == PROBER_FRAME_REQUEST && next[6] == request_opcode) {
-                arm_handoff = true;
-                continue;
+            !probex_usb_protocol_reset_pending()) {
+            const bool arm_pair = request.tunnel_id == PROBER_TUNNEL_ARM &&
+                (arm_memory != TUNNEL_ARM_MEMORY_NONE || request_opcode == ARM_OP_CORE_REGISTER_BATCH ||
+                 request_opcode == ARM_OP_EXECUTE_DAP_BATCH);
+#if PROBEX_ENABLE_RISCV
+            const bool riscv_pair = request.tunnel_id == PROBER_TUNNEL_RISCV_DEBUG &&
+                (request_opcode == RISCV_DEBUG_OP_READ_MEMORY || request_opcode == RISCV_DEBUG_OP_WRITE_MEMORY ||
+                 request_opcode == RISCV_DEBUG_OP_READ_MEMORY_SBA || request_opcode == RISCV_DEBUG_OP_WRITE_MEMORY_SBA);
+#else
+            const bool riscv_pair = false;
+#endif
+            if (arm_pair || riscv_pair) {
+                uint8_t *next = NULL;
+                if (probex_usb_vendor_rx_peek(&next) >= PROBER_FRAME_HEADER_SIZE &&
+                    next[0] == request.tunnel_id && next[1] == PROBER_FRAME_REQUEST &&
+                    next[6] == request_opcode) {
+                    arm_handoff = true;
+                    continue;
+                }
             }
         }
 #endif
