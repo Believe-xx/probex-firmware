@@ -10,6 +10,9 @@
         *(.text.cjtag_drive_slot .text.cjtag_sample_slot .text.cjtag_backend_clock)
         *(.text.wch_rvswd_exchange .text.wch_sdi_exchange .text.wch_rvswd_data1_triple)
         *(.text.probex_wch_rvswd_can_batch .text.probex_wch_sdi_data0_batch .text.probex_wch_sdi_frame)
+        /* VTref sensing stays active while GPTMR owns the SWD port.
+         * Keep the complete normal poll path out of XIP refill stalls. */
+        *(.text.probex_board_poll .text.akalink_io_poll .text.akalink_sample_vref* .text.adc16_get_oneshot_result)
         /* Common primitives reached from timer, USB and DM fast paths. */
         *(.text.memcpy .text.memset .text.memcmp .text.probex_load_le* .text.probex_store_le*)
         *(.text.probex_pal_cycles_* .text.probex_watchdog_progress .text.probex_pal_watchdog_kick)

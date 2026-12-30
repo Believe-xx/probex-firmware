@@ -403,24 +403,36 @@ probex_status_t tunnel_arm_rtt_handle(const probex_session_t *session, const tun
     const unsigned route_flag = flags & (ARM_RTT_SWD_APV2 | ARM_RTT_JTAG_APV2);
     const bool apv2 = route_flag != 0U;
     const unsigned header_size = ARM_RTT_REQUEST_SIZE + (apv2 ? 8U : 0U);
-    if ((flags & 0x10U) || !limit || limit > ARM_DAP_MEMORY_MAX_WORDS * 4U ||
+    const bool monitor = (flags & 0x10U) != 0U;
+    const bool service = monitor && apv2 && !down && request->body_length > header_size;
+    const unsigned spans = service ? p[header_size] : 0U;
+    if ((!limit && !service) || limit > ARM_DAP_MEMORY_MAX_WORDS * 4U ||
         (control & 3U) || control > UINT32_MAX - (ARM_RTT_HEADER_SIZE + 2U * ARM_RTT_MAX_CHANNELS * ARM_RTT_DESCRIPTOR_SIZE - 1U))
         return reply_status(reply, opcode, PROBER_STATUS_INVALID_ARGUMENT);
-    if (request->body_length != header_size + (down ? limit : 0U))
+    if (request->body_length != header_size + (down ? limit : 0U) + (service ? 1U + 6U * spans : 0U))
         return reply_status(reply, opcode, PROBER_STATUS_LENGTH_MISMATCH);
     const uint64_t base = apv2 ? probex_load_le64(p + ARM_RTT_REQUEST_SIZE) : 0U;
     const unsigned expected = arm_jtag_selected() ? ARM_RTT_JTAG_APV2 : ARM_RTT_SWD_APV2;
     if (apv2 && (ap || route_flag != expected || (base & 0xfffU) || (base >> 52U)))
         return reply_status(reply, opcode, PROBER_STATUS_INVALID_ARGUMENT);
-    if (ARM_RTT_REPLY_SIZE + (down ? 0U : limit) > tunnel_response_limit(session))
+    unsigned memory = 0U;
+    for (unsigned i = 0U; i < spans; ++i) {
+        const uint8_t *span = p + header_size + 1U + i * 6U;
+        const uint32_t address = probex_load_le32(span);
+        const unsigned bytes = probex_load_le16(span + 4U);
+        if (!bytes || ((address | bytes) & 3U) || address > UINT32_MAX - (bytes - 1U))
+            return reply_status(reply, opcode, PROBER_STATUS_INVALID_ARGUMENT);
+        memory += bytes;
+    }
+    if (ARM_RTT_REPLY_SIZE + memory + (down ? 0U : limit) > tunnel_response_limit(session))
         return reply_status(reply, opcode, PROBER_STATUS_OVERFLOW);
 #if defined(PROBEX_ENABLE_ARM_PACED_RTT) && PROBEX_ENABLE_ARM
     const bool paced = arm_paced_active();
     if (paced) {
-        if (apv2 || down || !arm_paced_rtt_available(hz, ap))
+        if (down || (!monitor && arm_paced_fast()) || !arm_paced_rtt_available(hz, ap, apv2, base, service))
             return reply_status(reply, opcode, PROBER_STATUS_BUSY);
         /* Keep vendor OUT dispatch bounded while sample IN slots accumulate. */
-        limit = MIN(limit, 64U);
+        if (!service) limit = MIN(limit, 64U);
     }
 #else
     const bool paced = false;
@@ -429,17 +441,49 @@ probex_status_t tunnel_arm_rtt_handle(const probex_session_t *session, const tun
     if (status != PROBER_STATUS_OK)
         return reply_status(reply, opcode, status);
 
+    uint8_t halted = 0U;
+    if (monitor && (!paced || !apv2))
+        return reply_status(reply, opcode, PROBER_STATUS_INVALID_ARGUMENT);
     bool drained;
     arm_dap_apv2_window_t window;
-    const arm_rtt_route_t path = {.hz = hz, .ap = ap, .window = apv2 ? &window : NULL};
+    const arm_rtt_route_t path = {.hz = hz, .ap = ap, .window = apv2 && !paced ? &window : NULL};
     const arm_rtt_route_t *route = &path;
-    if (apv2) {
+    /* A paced reader borrows the selected MEM-AP and restores TAR in the ISR. */
+    if (apv2 && !paced) {
         status = arm_dap_rtt_apv2_begin(&window, hz, base);
         if (status != PROBER_STATUS_OK)
             return reply_status(reply, opcode, status);
     }
     uint8_t header[ARM_RTT_HEADER_SIZE], desc[ARM_RTT_DESCRIPTOR_SIZE];
     uint32_t descriptor_address;
+#if defined(PROBEX_ENABLE_ARM_PACED_RTT) && PROBEX_ENABLE_ARM
+    if (monitor) {
+        status = arm_paced_borrow(service);
+        if (status != PROBER_STATUS_OK)
+            return reply_status(reply, opcode, status);
+        uint8_t dhcsr[4];
+        status = arm_paced_rtt_memory(0xe000edf0U, 1U, NULL, dhcsr);
+        if (status != PROBER_STATUS_OK)
+            goto done;
+        halted = (probex_load_le32(dhcsr) >> 17U) & 1U;
+        uint8_t *out = reply->body + ARM_RTT_REPLY_SIZE + limit;
+        for (unsigned i = 0U; i < spans; ++i) {
+            const uint8_t *span = p + header_size + 1U + i * 6U;
+            const unsigned bytes = probex_load_le16(span + 4U);
+            status = arm_paced_rtt_memory(probex_load_le32(span), bytes / 4U, NULL, out);
+            if (status != PROBER_STATUS_OK)
+                goto done;
+            out += bytes;
+        }
+        if (!limit) {
+            reply_status(reply, opcode, PROBER_STATUS_OK);
+            memset(reply->body, 0, ARM_RTT_REPLY_SIZE);
+            probex_store_le16(reply->body + 2U, halted);
+            reply->body_length = ARM_RTT_REPLY_SIZE + memory;
+            goto done;
+        }
+    }
+#endif
     status = arm_rtt_descriptor(route, control, channel, down, header, desc, &descriptor_address);
     if (status != PROBER_STATUS_OK)
         goto done;
@@ -493,17 +537,25 @@ probex_status_t tunnel_arm_rtt_handle(const probex_session_t *session, const tun
     }
     reply_status(reply, opcode, PROBER_STATUS_OK);
     probex_store_le16(reply->body, (uint16_t)count);
-    probex_store_le16(reply->body + 2U, 0U);
+    probex_store_le16(reply->body + 2U, halted);
     probex_store_le32(reply->body + 4U, down ? read_offset : write_offset);
     probex_store_le32(reply->body + 8U, next);
-    reply->body_length = (uint16_t)(ARM_RTT_REPLY_SIZE + (down ? 0U : count));
+    if (memory)
+        memmove(reply->body + ARM_RTT_REPLY_SIZE + count, reply->body + ARM_RTT_REPLY_SIZE + limit, memory);
+    reply->body_length = (uint16_t)(ARM_RTT_REPLY_SIZE + memory + (down ? 0U : count));
 done:
     /* Validation errors follow completed reads. Preserve their status but
      * still terminate those reads. A failed byte edge, burst or safety check
      * leaves ownership uncertain and forbids another access. */
     drained = status == PROBER_STATUS_OK || status == PROBER_STATUS_INVALID_STATE ||
               status == PROBER_STATUS_UNAVAILABLE;
-    if (apv2) {
+#if defined(PROBEX_ENABLE_ARM_PACED_RTT) && PROBEX_ENABLE_ARM
+    /* A confirmed RTT cursor update still owes the host its payload.
+     * The stream reports any later TAR restore failure independently. */
+    if (monitor)
+        (void)arm_paced_return(drained);
+#endif
+    if (apv2 && !paced) {
         if (!drained) {
             window.failed = true;
             window.restore = false;

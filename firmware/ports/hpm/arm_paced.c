@@ -103,6 +103,8 @@ static struct {
     arm_dap_sample_window_t windows[max_windows];
     unsigned window_count;
     unsigned ap;
+    uint64_t route_base;
+    uint32_t wire_hz;
     unsigned total;
     unsigned stride;
     unsigned frame;
@@ -120,6 +122,7 @@ static struct {
     uint32_t opened_at;
     uint32_t handled;
     uint32_t late_cycles;
+    uint32_t late_pc;
     uint8_t timeout_reason;
     /* Store wire-sized fields together before the 64-bit timestamp. */
     uint8_t timer_idle_tail;
@@ -157,6 +160,78 @@ static struct {
     probex_status_t status;
     volatile bool pending;
 } s_paced_rtt;
+
+/* The timer retains ownership of the clock. Only a completed frame may
+ * yield the wire. Count every unused tick in the following frame. */
+enum { wire_stream, wire_requested, wire_held };
+static inline bool link_reset_pending(void);
+static volatile unsigned wire_state;
+static uint16_t skipped[timer_slots];
+static uint16_t pending_ticks;
+
+static probex_status_t wire_failure(void)
+{
+    hpm_paced_timer_stop(HPM_PACED_TIMER_0);
+    s_capture.timer_status = PROBER_STATUS_IO_FAULT;
+    s_capture.timer_done = true;
+    wire_state = wire_stream;
+    return PROBER_STATUS_IO_FAULT;
+}
+
+bool arm_paced_fast(void)
+{
+    return s_capture.period < rtt_min_period_us * cycles_per_us;
+}
+
+unsigned arm_paced_min_tick(uint32_t hz)
+{
+    for (unsigned tick = 1U; tick <= 31U; ++tick)
+        if (probex_hpm_swd_compact_tail(hz, tick, true))
+            return tick;
+    return 0U;
+}
+
+probex_status_t arm_paced_borrow(bool service)
+{
+    if (!service && !arm_paced_fast())
+        return PROBER_STATUS_OK;
+    wire_state = wire_requested;
+    while (wire_state != wire_held) {
+        if (s_capture.timer_done || link_reset_pending()) {
+            wire_state = wire_stream;
+            return PROBER_STATUS_CANCELLED;
+        }
+    }
+    __atomic_signal_fence(__ATOMIC_ACQUIRE);
+    uint32_t last;
+    if (!probex_hpm_swd_timed_transfer(0x0eU, &last))
+        return wire_failure();
+    if (s_capture.timer_words > 1U) {
+        uint32_t select = (uint32_t)s_capture.route_base | 0xd00U;
+        if (!probex_hpm_swd_timed_transfer(0x08U, &select))
+            return wire_failure();
+    }
+    *(uint32_t *)s_capture.pending = last;
+    s_capture.pending = NULL;
+    s_capture.ready = s_capture.issued;
+    return PROBER_STATUS_OK;
+}
+
+probex_status_t arm_paced_return(bool healthy)
+{
+    if (wire_state != wire_held)
+        return PROBER_STATUS_OK;
+    const bool banked = s_capture.timer_words > 1U;
+    uint32_t tar = s_capture.windows[0].address & (banked ? ~15U : UINT32_MAX);
+    uint32_t select = (uint32_t)s_capture.route_base | 0xd10U;
+    if (!healthy || link_reset_pending() ||
+        !probex_hpm_swd_timed_transfer(0x05U, &tar) ||
+        (banked && !probex_hpm_swd_timed_transfer(0x08U, &select)))
+        return wire_failure();
+    __atomic_signal_fence(__ATOMIC_RELEASE);
+    wire_state = wire_stream;
+    return PROBER_STATUS_OK;
+}
 #endif
 
 static inline bool link_reset_pending(void)
@@ -247,12 +322,15 @@ void arm_paced_timer_uart_audit(uint32_t stats[3], bool clear)
 #endif
 
 #ifdef PROBEX_ENABLE_ARM_PACED_RTT
-bool arm_paced_rtt_available(uint32_t hz, uint8_t ap)
+bool arm_paced_rtt_available(uint32_t hz, uint8_t ap, bool apv2, uint64_t base, bool service)
 {
-    return !s_capture.apv2 && !s_capture.jtag && s_capture.running && s_capture.timer_started &&
-        s_capture.timer_word && s_capture.timer_words == 1U &&
-        !s_capture.timer_done && hz == 30000000U && ap == s_capture.ap &&
-        s_capture.period >= rtt_min_period_us * cycles_per_us;
+    const bool same_port = apv2 == s_capture.apv2 &&
+        (apv2 ? !ap && base == s_capture.route_base : ap == s_capture.ap);
+    return same_port && !s_capture.jtag && s_capture.running && s_capture.timer_started &&
+        s_capture.timer_word && !s_capture.timer_done && hz == s_capture.wire_hz &&
+        (service ? apv2 && !s_capture.total :
+            s_capture.timer_words == 1U && hz == 30000000U &&
+            (s_capture.period >= rtt_min_period_us * cycles_per_us || (apv2 && !s_capture.total)));
 }
 
 probex_status_t arm_paced_rtt_memory(uint32_t address, unsigned words,
@@ -271,6 +349,21 @@ probex_status_t arm_paced_rtt_memory(uint32_t address, unsigned words,
         if (s_capture.timer_done)
             return s_capture.timer_status == PROBER_STATUS_OK ? PROBER_STATUS_CANCELLED : s_capture.timer_status;
 
+        if (wire_state == wire_held) {
+            uint32_t word = write ? probex_load_le32(write) : 0U;
+            if (!probex_hpm_swd_timed_transfer(0x05U, &address) ||
+                !probex_hpm_swd_timed_transfer(write ? 0x0dU : 0x0fU, &word) ||
+                !probex_hpm_swd_timed_transfer(0x0eU, &word))
+                return PROBER_STATUS_IO_FAULT;
+            if (write)
+                write += 4U;
+            else {
+                probex_store_le32(read, word);
+                read += 4U;
+            }
+            address += 4U;
+            continue;
+        }
         s_paced_rtt.address = address;
         s_paced_rtt.write = write != NULL;
         if (write)
@@ -367,6 +460,24 @@ static PROBER_DEBUG_RAMFUNC void capture_timer_word(void)
         status = PROBER_STATUS_OVERFLOW;
         goto stop;
     }
+#ifdef PROBEX_ENABLE_ARM_PACED_RTT
+    if (!s_capture.write_index && !offset) {
+        if (wire_state != wire_stream && s_capture.pending) {
+            __atomic_signal_fence(__ATOMIC_RELEASE);
+            wire_state = wire_held;
+        }
+        if (wire_state == wire_held) {
+            if (++pending_ticks == 0U) {
+                status = PROBER_STATUS_OVERFLOW;
+                goto stop;
+            }
+            s_capture.due += tick_cycles;
+            return;
+        }
+        skipped[s_capture.write_slot] = pending_ticks;
+        pending_ticks = 0U;
+    }
+#endif
     const uint32_t lead = s_capture.lead;
     if (s_capture.origin == 0U) {
 #ifdef PROBEX_SCHED_AUDIT
@@ -381,6 +492,9 @@ static PROBER_DEBUG_RAMFUNC void capture_timer_word(void)
     if (late > MIN(tick_cycles / 20U, UINT8_MAX)) {
         s_capture.timeout_reason = 3U;
         s_capture.late_cycles = late;
+#ifdef __riscv
+        __asm__ volatile("csrr %0, mepc" : "=r"(s_capture.late_pc));
+#endif
         status = PROBER_STATUS_TIMEOUT;
         goto stop;
     }
@@ -878,6 +992,10 @@ probex_status_t arm_paced_take(probex_vendor_tx_slot_t *slot, tunnel_reply_t *re
             probex_store_le16(reply->body + 2U, s_capture.timeout_reason);
             probex_store_le32(reply->body + 4U, s_capture.late_cycles);
             reply->body_length = 8U;
+            if (s_capture.late_pc) {
+                probex_store_le32(reply->body + 8U, s_capture.late_pc);
+                reply->body_length = 12U;
+            }
         }
         return status;
     }
@@ -901,7 +1019,12 @@ probex_status_t arm_paced_take(probex_vendor_tx_slot_t *slot, tunnel_reply_t *re
     probex_store_le16(body + 10U, 0U);
     probex_store_le64(body + 12U, s_capture.origin);
     if (s_capture.timer_word) {
-        const uint64_t due = s_capture.next_frame_due ? s_capture.next_frame_due : s_capture.origin;
+        uint64_t due = s_capture.next_frame_due ? s_capture.next_frame_due : s_capture.origin;
+#ifdef PROBEX_ENABLE_ARM_PACED_RTT
+        const unsigned gap = skipped[s_capture.read_slot];
+        probex_store_le16(body + 10U, gap);
+        due += (uint64_t)gap * s_capture.timer_tick_cycles;
+#endif
         s_capture.next_frame_due = due + count * s_capture.period;
         switch (s_capture.timer_words) {
         case 1U:
@@ -1071,6 +1194,8 @@ static probex_status_t prepare_capture(const probex_session_t *session, const tu
         return PROBER_STATUS_UNAVAILABLE;
 
     s_capture.ap = ap;
+    s_capture.route_base = base;
+    s_capture.wire_hz = hz;
     bool posted = fixed;
     probex_status_t status;
     s_capture.apv2 = apv2;
@@ -1115,6 +1240,7 @@ static probex_status_t prepare_capture(const probex_session_t *session, const tu
     s_capture.pending = NULL;
     s_capture.events = s_capture.handled = 0U;
     s_capture.late_cycles = 0U;
+    s_capture.late_pc = 0U;
     s_capture.timeout_reason = 0U;
     s_capture.period = tick_us * cycles_per_us;
     s_capture.lead = MIN(s_capture.period / 2U, 3U * cycles_per_us);
@@ -1145,6 +1271,8 @@ static probex_status_t prepare_capture(const probex_session_t *session, const tu
     s_capture.timer_done = false;
 #ifdef PROBEX_ENABLE_ARM_PACED_RTT
     s_paced_rtt.pending = false;
+    wire_state = wire_stream;
+    pending_ticks = 0U;
 #endif
     s_capture.timer_tick_cycles = tick_us * cycles_per_us;
     s_capture.max_timer_slot_cycles = 0U;
