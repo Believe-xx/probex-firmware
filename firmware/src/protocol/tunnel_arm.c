@@ -113,7 +113,7 @@ static probex_status_t handle_get_dfp_caps(const probex_session_t *session, cons
 {
     const uint8_t opcode = request->opcode;
     /* The empty query stays byte-for-byte v1 for existing hosts. */
-    const bool extended = request->body_length == 1U && request->body[0] == 2U;
+    const bool extended = (request->body_length == 1U || request->body_length == 5U) && request->body[0] == 2U;
     if (!extended && request->body_length != 0U)
         return reply_status(reply, opcode, PROBER_STATUS_LENGTH_MISMATCH);
     if (tunnel_response_limit(session) < 12U)
@@ -142,6 +142,11 @@ static probex_status_t handle_get_dfp_caps(const probex_session_t *session, cons
     const uint16_t block = (swd ? 0x23U : 0U) | (jtag ? 0x4cU : 0U) |
 #ifdef PROBEX_ENABLE_ARM_APV2_PACED
                            (swd ? 0x80U : 0U) |
+#ifdef PROBEX_ENABLE_ARM_PACED_RTT
+                           (swd ? 0x700U : 0U) | /* APv2 capture, frame handoff, service plans */
+                           (swd && request->body_length == 5U ?
+                                arm_paced_min_tick(probex_load_le32(request->body + 1U)) << 11U : 0U) |
+#endif
 #endif
                            ((swd || jtag) ? 0x10U : 0U);
     probex_store_le16(reply->body + 2U, extended ? block : 0U);

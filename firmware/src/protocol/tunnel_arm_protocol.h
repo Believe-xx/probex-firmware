@@ -40,7 +40,11 @@ static inline void tunnel_arm_native_registers_changed(uint64_t route) { (void)r
 #endif
 
 #if defined(PROBEX_ENABLE_ARM_PACED_RTT) && PROBEX_ENABLE_ARM
-bool arm_paced_rtt_available(uint32_t hz, uint8_t ap);
+bool arm_paced_fast(void);
+unsigned arm_paced_min_tick(uint32_t hz);
+probex_status_t arm_paced_borrow(bool service);
+probex_status_t arm_paced_return(bool healthy);
+bool arm_paced_rtt_available(uint32_t hz, uint8_t ap, bool apv2, uint64_t base, bool service);
 probex_status_t arm_paced_rtt_memory(uint32_t address, unsigned words,
                                       const uint8_t *write, uint8_t *read);
 #endif

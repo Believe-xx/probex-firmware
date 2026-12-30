@@ -8,6 +8,16 @@ Four-wire JTAG now supports TAP enumeration and explicit selection. Choose a tar
 
 HSLink Pro and akaLink Lite continue polling VTref during timer sampling. Timed SWD reads stop on WAIT and report the number of accepted groups and cleanup status. The AG32 archive includes images, the pin mapping tool and wiring guides.
 
+### APv2 连续采样 / Continuous APv2 sampling
+
+- 支持该能力的 SWD 探针可按所选时钟报告每次读字的最短周期。主机可据此选择单字或同一 16 字节窗口内的多字采样。
+- 探针在完整采样帧之间处理 RTT 上行、RAM 快照和停核状态读取，随后恢复采样地址和寄存器组。时间戳保留总线交接耗时。
+- 旧主机可继续使用原有能力查询和采样请求。
+
+- Supported SWD probes report the minimum time per word at the selected clock. Hosts can schedule one or more words within the same aligned 16-byte window.
+- The probe services RTT reads, RAM snapshots and halt checks between complete frames, then restores the sampling address and register bank. Timestamps include the time spent servicing other requests.
+- Existing capability queries and capture requests remain compatible with older hosts.
+
 ### Cortex-M 调试 / Cortex-M debug
 
 - 支持 APv2 的 SWD 探针可通过 DFP v2 声明块写能力。旧版空查询保持兼容。写入失败时，部分数据可能已生效，请勿自动重发。
