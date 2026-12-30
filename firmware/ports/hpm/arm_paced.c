@@ -212,6 +212,7 @@ static PROBER_DEBUG_RAMFUNC void release_rtt_request(void)
     wire_state = wire_stream;
 }
 
+#ifdef PROBEX_STREAM_REQUEST_GUARD
 static PROBER_DEBUG_RAMFUNC __attribute__((optimize("Os")))
 probex_stream_release_request_t guard_capture_request(const tunnel_frame_t *request)
 {
@@ -241,6 +242,7 @@ probex_stream_release_request_t guard_capture_request(const tunnel_frame_t *requ
     wire_held_for_reply = wait_for_wire();
     return wire_held_for_reply ? release_rtt_request : NULL;
 }
+#endif
 
 probex_status_t arm_paced_borrow(bool service)
 {
@@ -1388,7 +1390,7 @@ static const probex_stream_ops_t s_stream_ops = {
     .tunnel = PROBER_TUNNEL_ARM,
     .owns_debug_batch = true,
     .allows_request = capture_allows_request,
-#ifdef PROBEX_ENABLE_ARM_PACED_RTT
+#if defined(PROBEX_ENABLE_ARM_PACED_RTT) && defined(PROBEX_STREAM_REQUEST_GUARD)
     .guard_request = guard_capture_request,
 #endif
     .is_active = stream_active,

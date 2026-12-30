@@ -759,9 +759,11 @@ void probex_protocol_engine_poll(void (*sample_poll)(bool wait))
         const bool supports_streams = tunnel != NULL && (tunnel->flags & TUNNEL_RISCV_STREAMS) != 0U;
         const bool write_stream = supports_streams && request_opcode == RISCV_DEBUG_OP_WRITE_MEMORY_STREAM;
         const bool write_continuation = write_stream && request.flags == PROBER_FRAME_STREAM;
+#ifdef PROBEX_STREAM_REQUEST_GUARD
         const probex_stream_release_request_t release_request = paced &&
             request.flags == PROBER_FRAME_REQUEST && request.tag != 0U && s_session.hello_complete
             ? probex_stream_guard_request(&request) : NULL;
+#endif
         if (write_stream && request.flags == PROBER_FRAME_REQUEST && tunnel_riscv_debug_write_stream_active()) {
             status = make_status_reply(&request, reply, PROBER_STATUS_BUSY);
         } else if (write_continuation && request.tag == s_write_tag &&
@@ -900,8 +902,10 @@ void probex_protocol_engine_poll(void (*sample_poll)(bool wait))
         }
         s_session.reboot_after_response = PROBEX_BOOTLOADER_NONE;
         s_session.reset_after_response = false;
+#ifdef PROBEX_STREAM_REQUEST_GUARD
         if (release_request != NULL)
             release_request();
+#endif
 #if PROBEX_ENABLE_CJTAG && defined(PROBEX_CJTAG_FRAME_SCAN)
         if (request.tunnel_id == PROBER_TUNNEL_CJTAG && request_opcode == JTAG_OP_EXECUTE && rx_frame_borrowed &&
             !paced && status == PROBER_STATUS_OK && !s_pending_tx_slot && raw_handoffs < 3U &&

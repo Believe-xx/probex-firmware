@@ -53,12 +53,14 @@ bool probex_stream_allows_request(const struct tunnel_frame *request)
     return ops == NULL || ops->allows_request == NULL || !ops->is_active(s_ctx) || ops->allows_request(request);
 }
 
+#ifdef PROBEX_STREAM_REQUEST_GUARD
 PROBER_DEBUG_RAMFUNC
 probex_stream_release_request_t probex_stream_guard_request(const struct tunnel_frame *request)
 {
     const probex_stream_ops_t *const ops = s_ops;
     return ops != NULL && ops->guard_request != NULL ? ops->guard_request(request) : NULL;
 }
+#endif
 
 uint8_t probex_stream_tunnel(void)
 {

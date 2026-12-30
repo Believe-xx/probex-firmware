@@ -26,7 +26,9 @@ typedef struct {
     uint8_t tunnel;
     bool owns_debug_batch;
     bool (*allows_request)(const struct tunnel_frame *request);
+#ifdef PROBEX_STREAM_REQUEST_GUARD
     probex_stream_release_request_t (*guard_request)(const struct tunnel_frame *request);
+#endif
     bool (*is_active)(void *ctx);
     bool (*has_ready_frame)(void *ctx);
     probex_status_t (*take_ready_frame)(void *ctx, struct probex_vendor_tx_slot *slot,
@@ -66,9 +68,11 @@ bool probex_stream_owns_debug_batch(void);
  * @return True if the request may proceed to normal dispatch.
  */
 bool probex_stream_allows_request(const struct tunnel_frame *request);
+#ifdef PROBEX_STREAM_REQUEST_GUARD
 /** Borrow a stream's timing resource for a synchronous request. The returned
  * callback releases it once the reply is queued. A transport reset releases the stream. */
 probex_stream_release_request_t probex_stream_guard_request(const struct tunnel_frame *request);
+#endif
 uint8_t probex_stream_tunnel(void);
 probex_stream_profile_t probex_stream_profile(void);
 bool probex_stream_cdc_out_hold(void);
