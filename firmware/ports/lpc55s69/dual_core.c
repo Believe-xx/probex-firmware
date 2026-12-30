@@ -24,8 +24,17 @@ __attribute__((section(".ramfunc.pa6")))
 void pa6_extend_rx(uint8_t *data, unsigned bytes)
 {
     unsigned n = atomic_load_explicit(&pa6_ipc.rx_length, memory_order_relaxed);
-    if (!n && atomic_load(&pa6_ipc.command) == IDLE && !probex_usb_protocol_reset_pending() &&
-        probex_usb_only_packet(data, bytes)) {
+    if (atomic_load(&pa6_ipc.command) != IDLE || probex_usb_protocol_reset_pending()) return;
+    if (n) {
+        /* CPU1 may still be clocking the preceding request. Extend only
+         * the length of the same contiguous READY span. An older snapshot
+         * remains valid and CPU1 returns exactly the bytes it consumed. */
+        if (pa6_ipc.rx + n != data) return;
+        uint8_t *start;
+        size_t span = probex_usb_vendor_rx_peek(&start);
+        if (start == pa6_ipc.rx && span == n + bytes)
+            atomic_store_explicit(&pa6_ipc.rx_length, span, memory_order_release);
+    } else if (probex_usb_only_packet(data, bytes)) {
         pa6_ipc.rx = data;
         PATH_MARK(published);
         atomic_store_explicit(&pa6_ipc.rx_length, bytes, memory_order_release);
@@ -146,8 +155,8 @@ static void start_cpu1(void)
     }
 }
 
-/* CPU0 is the only caller of endpoint and queue operations. An RX span is
- * lent once, never republished or reclaimed while the engine may read it. */
+/* CPU0 is the only caller of endpoint and queue operations. An RX loan may
+ * grow, but its base cannot change while the engine may read it. */
 __attribute__((section(".ramfunc.pa6")))
 static void service_engine(void)
 {

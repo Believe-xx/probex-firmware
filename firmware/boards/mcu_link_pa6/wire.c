@@ -69,7 +69,7 @@ static bool delay_half(uint8_t *dst, unsigned extra)
 static bool select_period(unsigned cycles, bool rv)
 {
     /* Separate cache keys even when switching transports at the same Hz.
-     * Only the generic JTAG path uses the delayed TDO slot. */
+     * The RV overlay also contains the DMI frame kernel. */
     bool use_rv = rv && (cycles == 5 || cycles == 6 || cycles == 8 || cycles == 9 || cycles == 10);
     if (cycles == loaded && use_rv == (rv_frame != NULL)) return true;
     loaded = 0;
@@ -849,9 +849,9 @@ static inline unsigned spread8(unsigned v)
 static inline __attribute__((always_inline)) uint64_t jtag_dr35(uint64_t request)
 {
     pa6_gpio_fn *shift8 = kernel.jt;
-    /* RDBUFF and DRW reads have identical DR bits. The current IR
-     * selects which register is accessed. Preserve raw ACK for DPv1. */
-    if (loaded != 5 || request == 7U) {
+    /* The shortest kernel supports any three-bit request followed
+     * by zero data, including banked reads and CTRL/STAT. */
+    if (loaded != 5 || request < 8U) {
         uint64_t rx = kernel.jtag_drw(MPIN0, TDO_IN, request & 7U, request >> 3);
         return (uint32_t)rx | ((rx >> 32) << 3);
     }
@@ -882,12 +882,15 @@ FAST_CODE bool pa6_jtag_idcode(uint64_t *id)
     return active == ARM_JTAG && !cancelled();
 }
 
-/* Managed single TAP. All DP and AP operations, including TAR writes,
- * capture the previous ACK and data. Keep TDO before high-phase delay. */
-FAST_CODE bool pa6_jtag_scan35(unsigned op, uint32_t value, uint64_t *rx)
+/* Capture refers to the preceding transfer, independently of the
+ * outgoing request. Selector writes and the first posted read need only ACK. */
+FAST_CODE bool pa6_jtag_scan35(unsigned op, uint32_t value, bool capture, uint64_t *rx)
 {
     if (active != ARM_JTAG || cancelled()) return false;
-    *rx = jtag_dr35(((uint64_t)value << 3) | op);
+    if (!capture && loaded == 5)
+        *rx = pa6_jtag_status(MPIN0, TDO_IN, op, value);
+    else
+        *rx = jtag_dr35(((uint64_t)value << 3) | op);
     return active == ARM_JTAG && !cancelled();
 }
 
@@ -1495,11 +1498,48 @@ bool probex_arm_jtag_scan(uint64_t request, bool bypass, bool capture, uint64_t 
            scan_dr(35 + bypass, request, 0, capture ? STATUS_DATA : STATUS_ONLY, response);
 }
 
+/* WAIT may add RTI clocks to the next burst. Keep the same DR kernel
+ * and append only the requested number of idle clocks. */
+static FAST_CODE void jtag_idle_clocks(unsigned left)
+{
+    while (left && active == ARM_JTAG) {
+        unsigned n = left > 8U ? 8U : left;
+        kernel.jt(MPIN0, TDO_IN, 0, n);
+        left -= n;
+    }
+    GPIO->B[0][PA6_CLK] = 0;
+}
+
+/* Single TAP. Keep the request and posted result in
+ * registers. The first ACK belongs to TAR and the caller drains the tail. */
+static FAST_CODE unsigned jtag_words(unsigned words, const uint8_t *write, uint8_t *read,
+                                     unsigned idle, uint8_t *ack)
+{
+    const unsigned ok = arm_jtag_uses_protocol_v1() ? 4U : 2U;
+    __typeof__(kernel.jtag_drw) scan = write && loaded == 5 ? pa6_jtag_status : kernel.jtag_drw;
+    if (active != ARM_JTAG || cancelled()) return 0;
+    for (unsigned i = 0; i < words; ++i) {
+        uint32_t value = write ? probex_load_le32(write + 4*i) : 0;
+        uint64_t result = scan(MPIN0, TDO_IN, write ? 6U : 7U, value);
+        if (idle) jtag_idle_clocks(idle);
+        if (active != ARM_JTAG || cancelled()) {
+            *ack = 0;
+            return i;
+        }
+        *ack = (uint32_t)result;
+        if (*ack != ok) return i;
+        if (!write && read && i) probex_store_le32(read + 4*(i-1), result >> 32);
+    }
+    return words;
+}
+
 SCAN_RAM unsigned probex_wire_arm_jtag_mem_batch(bool bypass, unsigned words, const uint8_t *write,
                                                 uint8_t *read, unsigned idle, uint8_t *ack)
 {
     if (!ack) return 0;
     *ack = 0;
+    if (accelerated && !bypass && words)
+        return jtag_words(words, write, read, idle, ack);
     for (unsigned i = 0; i < words;) {
         uint64_t frames[DR_BATCH];
         unsigned n = words - i > DR_BATCH ? DR_BATCH : words - i;

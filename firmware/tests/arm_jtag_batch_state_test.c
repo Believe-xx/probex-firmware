@@ -404,11 +404,27 @@ int main(void)
     assert(arm_jtag_core_read(0U, &value, NULL) == PROBER_STATUS_OK && value == 0x12340000U);
     assert(arm_jtag_core_read(8U, &value, NULL) == PROBER_STATUS_OK && value == 0x12340002U);
     assert(s_selector_writes == 1U);
+#ifdef PROBEX_JTAG_CORE_PAIR
+    /* WAIT may discard either BD0 or BD2. Keep the posted DHCSR and
+     * never issue the selector twice, even on a follow-up poll. */
+    for (unsigned wait = 0; wait < 3; ++wait) {
+        uint32_t dhcsr = 0, reg = 0;
+        s_wait_op = wait == 2 ? 5U : wait;
+        s_ctrl |= 1U;
+        unsigned before = s_selector_writes;
+        assert(arm_jtag_core_pair(&selector, &dhcsr, &reg) == PROBER_STATUS_OK);
+        assert(!s_wait_op && s_selector_writes == before + 1U);
+        assert(dhcsr == 0x12340000U && reg == 0x12340002U);
+        assert(arm_jtag_core_pair(NULL, &dhcsr, &reg) == PROBER_STATUS_OK);
+        assert(s_selector_writes == before + 1U && !(s_ctrl & 2U));
+    }
+#endif
+    const unsigned prior_selectors = s_selector_writes;
     /* WAIT discards BD0. Clear STICKYORUN and retry only the read. */
     s_wait_op = 1U;
     s_ctrl |= 1U; /* ORUNDETECT */
     assert(arm_jtag_core_read(0U, &value, &selector) == PROBER_STATUS_OK && value == 0x12340000U);
-    assert(!s_wait_op && s_selector_writes == 2U && (s_ctrl & 3U) == 1U);
+    assert(!s_wait_op && s_selector_writes == prior_selectors + 1U && (s_ctrl & 3U) == 1U);
     assert((s_last_ctrl_write & 0xb3U) == 3U);
     assert(arm_jtag_core_read(8U, &value, NULL) == PROBER_STATUS_OK && value == 0x12340002U);
     assert(arm_jtag_core_end(2U) == PROBER_STATUS_OK && !s_banked);
@@ -429,7 +445,7 @@ int main(void)
     s_wait_op = 1U;
     s_ctrl |= 0x20U;
     assert(arm_jtag_core_read(0U, &value, &selector) == PROBER_STATUS_IO_FAULT);
-    assert(!s_configured && s_selector_writes == 3U && (s_ctrl & 0x22U) == 0x22U);
+    assert(!s_configured && s_selector_writes == prior_selectors + 2U && (s_ctrl & 0x22U) == 0x22U);
     assert(arm_jtag_attach(s_hz, 0U, false, &value) == PROBER_STATUS_OK);
     test_windows();
     test_memory_fault_recovery();

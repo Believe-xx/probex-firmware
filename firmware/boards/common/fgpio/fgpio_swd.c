@@ -356,7 +356,7 @@ static swd_clock_words_fn swd_clock_kernel(unsigned half, bool write)
 }
 
 
-/* At 30 MHz a2 supplies seven transitions after START. The fixed
+/* Fixed kernels take in a2 seven transitions after START. The fixed
  * kernel consumes one instruction here, as for the literal DRW header. */
 static inline unsigned swd_header_transitions(unsigned request)
 {
@@ -369,8 +369,9 @@ static bool swd_mem_ap_burst(uint8_t request, unsigned words, const uint8_t *wri
 {
     const bool write = write_data != NULL;
     const unsigned half = g_fgpio_debug_ticks;
-    const unsigned argument = half == 6U ? swd_header_transitions(request) : half;
     swd_clock_words_fn kernel = swd_clock_kernel(half, write);
+    const unsigned argument = kernel == swd_drw_read_0 || kernel == swd_drw_write_0 ?
+        half : swd_header_transitions(request);
     uintptr_t buffer = (uintptr_t)(write ? write_data : read_data);
     /* Include header, turnaround, parity and the idle clock in each word. */
     const unsigned limit = MAX(1U, fgpio_slice_clocks(PROBER_BOARD_CPU_CLOCK_HZ, g_fgpio_debug_ticks) / 48U);
@@ -455,3 +456,89 @@ bool probex_board_swd_prepare_clock(uint32_t hz)
     return probex_swd_rate_supported(hz) && clock_get_frequency(clock_cpu0) == PROBER_BOARD_CPU_CLOCK_HZ;
 }
 
+#if defined(PROBEX_ENABLE_ARM_STRICT_DUMP) && PROBEX_ENABLE_ARM
+#include "probex_paced_engine.h"
+
+/* Reuse the actual overlay periods, including divided clocks such as /14.
+ * Only fixed DRW kernels accept arbitrary AP register headers. */
+unsigned probex_hpm_swd_compact_tail(uint32_t hz, unsigned tick_us, bool apv2)
+{
+    switch (hz) {
+#define SWD_TAIL(mhz, half, odd) \
+    case (mhz) * 1000000U: \
+        return probex_paced_swd_tail(2U * (half) - (odd), sizeof(fgpio_swd_tx_mask_t), \
+                                     tick_us, PROBER_BOARD_CPU_CLOCK_HZ, apv2);
+    LITE_DEBUG_SHORT_PHASE_CLOCKS(SWD_TAIL)
+#undef SWD_TAIL
+    default: return 0U;
+    }
+}
+
+uint32_t probex_hpm_swd_post_cycles(uint32_t hz)
+{
+    const unsigned clocks = PROBEX_PACED_SWD_READ_CLOCKS + PROBEX_PACED_SWD_IDLE_MIN;
+    switch (hz) {
+#define SWD_COST(mhz, half, odd) case (mhz) * 1000000U: return clocks * (2U * (half) - (odd)) + 700U;
+    LITE_DEBUG_FAST_CLOCKS(SWD_COST)
+#undef SWD_COST
+    default: return 0U;
+    }
+}
+
+static inline bool timed_swd_active(void)
+{
+    return s_swd_period && g_fgpio_debug_owner == fgpio_debug_swd && !probex_usb_protocol_reset_pending();
+}
+
+PROBER_DEBUG_RAMFUNC
+probex_timed_swd_result_t probex_hpm_swd_timed_post(unsigned lane, uint32_t *word)
+{
+    if (!timed_swd_active())
+        return PROBEX_TIMED_SWD_UNAVAILABLE;
+    uint8_t ack;
+    if (!swd_wire_packet(s_swd_period, (uint8_t)(3U | (lane << 2U)), word, &ack, PROBEX_PACED_SWD_IDLE_MIN, false))
+        return ack == SWD_ACK_OK && timed_swd_active() ? PROBEX_TIMED_SWD_PARITY : PROBEX_TIMED_SWD_UNAVAILABLE;
+    return (probex_timed_swd_result_t)ack;
+}
+
+PROBER_DEBUG_RAMFUNC
+probex_timed_swd_result_t probex_hpm_swd_timed_word(unsigned lane, uint32_t *word, unsigned tail)
+{
+    if (!timed_swd_active())
+        return PROBEX_TIMED_SWD_UNAVAILABLE;
+    unsigned remaining = 1U;
+    const unsigned transitions = swd_header_transitions(3U | (lane << 2U));
+    const unsigned ack = swd_clock_kernel(g_fgpio_debug_ticks, false)(&remaining, (uintptr_t)word, transitions);
+    if (ack == SWD_ACK_OK) {
+        /* DRW leaves SWDIO driven low after one idle. Finish the stop
+         * with a zero transition mask, without packing another packet. */
+        static const fgpio_swd_tx_mask_t idle = {0};
+        if (g_fgpio_debug_ticks == 6U)
+            fgpio_swd_tx_6(idle.bytes, tail, FGPIO_DEBUG_CLOCK);
+        else if (!fgpio_clocked_run(tail, idle.bytes, NULL))
+            return PROBEX_TIMED_SWD_UNAVAILABLE;
+    }
+    return (probex_timed_swd_result_t)ack;
+}
+
+bool probex_hpm_swd_finish_timed_read(unsigned lane, probex_timed_swd_result_t result)
+{
+    if (!timed_swd_active() || result == PROBEX_TIMED_SWD_UNAVAILABLE || result == PROBEX_TIMED_SWD_OK)
+        return false;
+    if (result == PROBEX_TIMED_SWD_PARITY)
+        return swd_wire_phase(s_swd_period, PROBEX_PACED_SWD_IDLE_MIN, true, 0U, NULL, NULL);
+    uint32_t discarded;
+    return swd_wire_finish(s_swd_period, (uint8_t)(3U | (lane << 2U)), &discarded,
+                           (uint8_t)result, PROBEX_PACED_SWD_IDLE_MIN);
+}
+
+#ifdef PROBEX_ENABLE_ARM_PACED_RTT
+PROBER_DEBUG_RAMFUNC
+bool probex_hpm_swd_timed_transfer(unsigned request, uint32_t *word)
+{
+    uint8_t ack;
+    return timed_swd_active() && swd_wire_packet(s_swd_period, (uint8_t)request, word, &ack,
+                                                 PROBEX_PACED_SWD_IDLE_MIN, false) && ack == SWD_ACK_OK;
+}
+#endif
+#endif

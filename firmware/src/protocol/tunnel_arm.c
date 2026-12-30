@@ -41,7 +41,8 @@
 
 #define ARM_DFP_BATCH_VERSION        1U
 #define ARM_DFP_BATCH_MAX_OPS       16U
-#define ARM_DFP_BATCH_MAX_US     20000U
+#define ARM_DFP_BATCH_MAX_US     1000000U
+#define ARM_SWJ_WAIT_MAX_US      20000U
 #define ARM_DFP_CAP_SWJ_OUT       0x01U
 #define ARM_DFP_CAP_SWD_IN        0x02U
 #define ARM_DFP_CAP_JTAG          0x04U
@@ -136,8 +137,12 @@ static probex_status_t handle_get_dfp_caps(const probex_session_t *session, cons
             (board->arm_core_banked_reads ? ARM_DFP_CAP_JTAG_CORE_WAIT : 0U) : 0U;
     /* GET_DFP_CAPS v2 only. Bits 0/1 and 2/3 are MEM read/write on
      * SWD and JTAG. Bit 4 is TAR_HIGH. Bits 5/6 are RTT on SWD/JTAG.
+     * Bit 7 advertises clock-budgeted APv2 SWD capture on a prepared window.
      * An attached JTAG-DP must also speak protocol v1 before APv2 access. */
     const uint16_t block = (swd ? 0x23U : 0U) | (jtag ? 0x4cU : 0U) |
+#ifdef PROBEX_ENABLE_ARM_APV2_PACED
+                           (swd ? 0x80U : 0U) |
+#endif
                            ((swd || jtag) ? 0x10U : 0U);
     probex_store_le16(reply->body + 2U, extended ? block : 0U);
     probex_store_le16(reply->body + 4U, swd);
@@ -497,7 +502,7 @@ static probex_status_t handle_arm_swj_pins(const probex_session_t *session, cons
         reply->body[1] = swd;
         reply->body[2] = jtag;
         reply->body[3] = jtag ? jtag | 8U : 0U;
-        probex_store_le32(reply->body + 4U, ARM_DFP_BATCH_MAX_US);
+        probex_store_le32(reply->body + 4U, ARM_SWJ_WAIT_MAX_US);
         reply->body_length = 8U;
         return PROBER_STATUS_OK;
     }
@@ -507,7 +512,7 @@ static probex_status_t handle_arm_swj_pins(const probex_session_t *session, cons
     const uint8_t transport = data[0];
     const bool jtag = transport == ARM_DFP_TRANSPORT_JTAG;
     const uint32_t wait = probex_load_le32(data + 4U);
-    if ((!jtag && transport != ARM_DFP_TRANSPORT_SWD) || data[3] || wait > ARM_DFP_BATCH_MAX_US)
+    if ((!jtag && transport != ARM_DFP_TRANSPORT_SWD) || data[3] || wait > ARM_SWJ_WAIT_MAX_US)
         return reply_status(reply, opcode, PROBER_STATUS_INVALID_ARGUMENT);
     if (limit < 1U)
         return reply_status(reply, opcode, PROBER_STATUS_OVERFLOW);
@@ -1136,6 +1141,11 @@ static probex_status_t arm_core_wait_register(const core_batch_t *batch, const u
         uint32_t dhcsr = 0U;
         uint32_t data = 0U;
         probex_status_t status;
+#ifdef PROBEX_JTAG_CORE_PAIR
+        if (reg_data && arm_jtag_selected())
+            status = arm_jtag_core_pair(selector, &dhcsr, &data);
+        else
+#endif
         if (reg_data)
             status = arm_dap_core_read(batch->window, selector, &dhcsr, &data);
         else if (banked)
@@ -1338,6 +1348,11 @@ static probex_status_t handle_arm_core_register_batch(const probex_session_t *se
 
     uint32_t saved_dcrdr = 0U;
     const bool paired = banked && !jtag;
+#ifdef PROBEX_JTAG_CORE_PAIR
+    const bool paired_read = paired || (banked && jtag_window && !extended);
+#else
+    const bool paired_read = paired;
+#endif
     if (paired)
         status = arm_dap_core_read(batch->window, NULL, NULL, &saved_dcrdr);
     else
@@ -1371,9 +1386,9 @@ static probex_status_t handle_arm_core_register_batch(const probex_session_t *se
                 }
                 if (status == PROBER_STATUS_OK) {
                     status = arm_core_wait_register(batch, banked ? &item[1] : NULL, NULL,
-                                                    paired ? &value : NULL);
+                                                    paired_read ? &value : NULL);
                 }
-                if (status == PROBER_STATUS_OK && !write && !paired) {
+                if (status == PROBER_STATUS_OK && !write && !paired_read) {
                     status = banked ? arm_core_window_read(8U, &value, NULL)
                                     : arm_core_word(batch, ARM_CORE_DCRDR, &value, false);
                 }

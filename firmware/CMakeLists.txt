@@ -151,6 +151,20 @@ elseif(PROBEX_BOARD STREQUAL "probex_ob")
         *usbd_core.c.obj(.text.usb_memcpy* .rodata.usbd_setup_request_handler*)
         *(.rodata.probex_usb_descriptor .rodata.s_config_descriptor_*)
     ]=])
+elseif(PROBEX_BOARD STREQUAL "hpm5301evklite" OR PROBEX_BOARD STREQUAL "hpm5300evk")
+    # Keep timer dispatch, the fixed SWD tables and USB frame submission
+    # resident. A foreground XIP miss can delay the next GPTMR interrupt.
+    set(PROBEX_HOT_SECTIONS [=[
+        *fgpio_swd.c.obj(.rodata.*)
+        *arm_paced.c.obj(.rodata.s_stream_ops .text.stream_active .text.stream_profile
+                         .text.stream_hold .text.stream_ready .text.stream_take)
+        *(.text.probex_stream_has_ready_frame .text.probex_stream_take_ready_frame .text.probex_stream_tunnel)
+        *(.text.usb_deadline_after_ms .text.usb_dcd_edpt_xfer .text.usbd_get_ep_mps .text.usb_device_edpt_xfer)
+        *(.text.finish_deferred_mode .text.usbd_event_ep_*_complete_handler)
+        *(.text.probex_pal_watchdog_kick .text.ewdg_refresh .text.probex_usb_take_reboot_request)
+        *(.text.probex_hpm_sampling_irq_active .text.probex_board_cdc_tx_ready .text.uart_unlock)
+        *(.text.cdc_uart_bridge_is_open .text.probex_spi_poll)
+    ]=])
 endif()
 
 set(probex_nds_layout OFF)
@@ -524,6 +538,7 @@ if(PROBEX_BOARD STREQUAL "hslink_pro" OR PROBEX_BOARD STREQUAL "akalink_lite")
         sdk_app_src(boards/common/spi0_dma.c src/protocol/tunnel_spi.c)
     endif()
     sdk_compile_definitions(-DPROBEX_HSLINK_WCH=1 -DPROBEX_COMPACT_ILM=1 -DPROBEX_USE_SCAN_OVERLAY=1)
+    target_compile_definitions(app PRIVATE PROBEX_LIMIT_DEBUG_ILM=1)
     # The compatibility IR scan needs a supported rate at or below
     # 25 MHz. Both compact boards have 20 MHz four-wire JTAG, then 30.
     target_compile_definitions(app PRIVATE PROBEX_WCH_RVSWD_BURST=1 PROBEX_JTAG_COMPAT_IR_MAX_HZ=20000000U)
@@ -539,17 +554,6 @@ if(PROBEX_BOARD STREQUAL "hslink_pro" OR PROBEX_BOARD STREQUAL "akalink_lite")
     sdk_app_src("${probex_usb_device}")
     set_property(SOURCE "${probex_usb_device}" APPEND PROPERTY COMPILE_OPTIONS
         -Os -include "${CMAKE_CURRENT_SOURCE_DIR}/ports/hpm/hpm_usb_device_ilm.h")
-    # Keep the paced timer ISR out of Flash-backed libgcc prologues.
-    set_property(SOURCE ports/hpm/arm_paced.c
-                 APPEND PROPERTY COMPILE_OPTIONS "-mno-save-restore")
-    target_compile_definitions(app PRIVATE
-        PROBEX_ENABLE_ARM_STRICT_DUMP=1
-        PROBEX_ARM_FAST_IR=1
-        PROBEX_SWD_SAMPLE_REQUIRES_ORUNDETECT_OFF=1
-        PROBEX_ENABLE_ARM_PACED_RTT=1
-        PROBEX_LIMIT_DEBUG_ILM=1
-    )
-    sdk_app_src(ports/hpm/arm_paced.c)
     target_compile_definitions(app PRIVATE
         "PROBER_USB_TYPE=PROBER_USB_TYPE_LITE"
         "PROBER_USB_MAX_POWER_MA=300U"
@@ -625,18 +629,15 @@ else()
     endif()
     target_compile_definitions(app PRIVATE
         "PROBEX_CDC_UART_PINS=\"board_pins_evk.h\""
-        PROBEX_ARM_FAST_IR=1
         PROBEX_SWD_WINDOW=1
         PROBEX_LITE_FGPIO_PACED=1
         "PROBER_PACED_RAMFUNC=PROBER_DEBUG_RAMFUNC"
         "PROBEX_PACED_BUFFER_COUNT=${PROBEX_PACED_BUFFER_COUNT}"
-        PROBEX_ENABLE_ARM_STRICT_DUMP=1
         PROBEX_ENABLE_SPI0_DMA=1
         PROBEX_ENABLE_GPIO_TUNNEL=1
     )
     sdk_app_src(
         "boards/${PROBEX_BOARD}/board_profile.c"
-        ports/hpm/arm_paced.c
         boards/common/evk_board.c
         boards/common/spi0_dma.c
         boards/common/swd_wire.c
@@ -662,6 +663,20 @@ else()
         boards/common/cjtag_gpio.c
         boards/common/cjtag_raw.c
     )
+endif()
+
+if(NOT PROBEX_BOARD STREQUAL "probex_ob")
+    # Keep the paced timer ISR out of Flash-backed libgcc prologues.
+    set_property(SOURCE ports/hpm/arm_paced.c
+                 APPEND PROPERTY COMPILE_OPTIONS "-mno-save-restore")
+    target_compile_definitions(app PRIVATE
+        PROBEX_ENABLE_ARM_STRICT_DUMP=1
+        PROBEX_ARM_FAST_IR=1
+        PROBEX_SWD_SAMPLE_REQUIRES_ORUNDETECT_OFF=1
+        PROBEX_ENABLE_ARM_PACED_RTT=1
+        PROBEX_ENABLE_ARM_APV2_PACED=1
+    )
+    sdk_app_src(ports/hpm/arm_paced.c)
 endif()
 
 set_source_files_properties(

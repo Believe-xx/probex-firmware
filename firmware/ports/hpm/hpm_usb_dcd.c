@@ -29,8 +29,7 @@ void probex_hpm_sdk_usb_irq(uint8_t busid);
 #define HPM_USB_SESSION_EVENTS (intr_reset | HPM_USB_LINK_LOST)
 #define HPM_USB_EP0_COMPLETIONS ((UINT32_C(1) << 16U) | UINT32_C(1))
 
-#if defined(PROBEX_OB_FGPIO_PACED) || \
-    (defined(PROBEX_HSLINK_CDC_SERVICE_IRQ) && defined(PROBEX_ENABLE_ARM_STRICT_DUMP))
+#if defined(PROBEX_OB_FGPIO_PACED) || defined(PROBEX_ENABLE_ARM_STRICT_DUMP)
 #define PROBEX_HPM_FAST_USB_COMPLETION 1
 #endif
 

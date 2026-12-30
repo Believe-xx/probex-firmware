@@ -2165,13 +2165,19 @@ int main(void)
     const uint8_t v2 = 2U;
     const tunnel_frame_t extended = {.opcode = ARM_OP_GET_DFP_CAPS, .body = &v2, .body_length = 1U};
     assert(handle_get_dfp_caps(&session, &extended, &s_reply) == PROBER_STATUS_OK);
-    assert(s_reply.body_length == 12U && s_reply.body[0] == 2U && probex_load_le16(s_reply.body + 2U) == 0x7fU);
+    assert(s_reply.body_length == 12U && s_reply.body[0] == 2U);
+    assert(probex_load_le32(s_reply.body + 8U) == 1000000U);
+#ifdef PROBEX_ENABLE_ARM_APV2_PACED
+    assert(probex_load_le16(s_reply.body + 2U) == 0xffU);
+#else
+    assert(probex_load_le16(s_reply.body + 2U) == 0x7fU);
+#endif
     const tunnel_frame_t caps_request = {.opcode = ARM_OP_GET_DFP_CAPS};
     assert(handle_get_dfp_caps(&session, &caps_request, &s_reply) == PROBER_STATUS_OK);
     assert(s_reply.body_length == 12U && s_reply.body[0] == 1U && s_reply.body[1] == 16U);
 #ifdef PROBEX_ENABLE_ARM_NATIVE_DEBUG
     assert(probex_load_le16(s_reply.body + 2U) == 0U && probex_load_le16(s_reply.body + 4U) == 0xfffbU);
-    assert(probex_load_le16(s_reply.body + 6U) == 0xfef5U && probex_load_le32(s_reply.body + 8U) == 20000U);
+    assert(probex_load_le16(s_reply.body + 6U) == 0xfef5U && probex_load_le32(s_reply.body + 8U) == 1000000U);
     check_legacy_core_release(&session);
     check_core_apv2(&session);
     check_core_apv1_banked(&session);
@@ -2181,7 +2187,7 @@ int main(void)
     check_apv2_extensions(&session);
 #else
     assert(probex_load_le16(s_reply.body + 2U) == 0U && probex_load_le16(s_reply.body + 4U) == 0xdffbU);
-    assert(probex_load_le16(s_reply.body + 6U) == 0xdef5U && probex_load_le32(s_reply.body + 8U) == 20000U);
+    assert(probex_load_le16(s_reply.body + 6U) == 0xdef5U && probex_load_le32(s_reply.body + 8U) == 1000000U);
 #endif
 
     assert(run(k_mixed, sizeof(k_mixed), 256U) == PROBER_STATUS_OK);
@@ -2218,17 +2224,24 @@ int main(void)
     check_rejected(run(k_mixed, sizeof(k_mixed), 256U), PROBER_STATUS_SAFETY_INTERLOCK);
 
     reset_wire();
-    uint8_t too_slow[8U + 40U] = {0U};
+    /* At 100 kHz six extended APv2 reads fit in 1 s, seven do not. */
+    uint8_t too_slow[8U + 7U * 30U] = {0U};
     probex_store_le32(too_slow, 100000U);
     too_slow[4] = 3U;
-    probex_store_le16(too_slow + 6U, 4U);
-    for (unsigned i = 8U; i < sizeof(too_slow); i += 10U) {
-        too_slow[i] = 4U;
-        too_slow[i + 1U] = 8U;
+    probex_store_le16(too_slow + 6U, 7U);
+    for (unsigned i = 8U; i < sizeof(too_slow); i += 30U) {
+        too_slow[i] = ARM_DFP_OP_EXT_MEM;
+        too_slow[i + 1U] = 28U;
+        too_slow[i + 2U] = 6U;
+        too_slow[i + 3U] = 32U;
+        too_slow[i + 4U] = 1U;
     }
+    const tunnel_frame_t fits = {.body = too_slow, .body_length = sizeof(too_slow) - 30U};
+    arm_dfp_op_t ops[ARM_DFP_BATCH_MAX_OPS];
+    assert(parse_dfp_batch(&fits, 6U, 100000U, false, ops) == PROBER_STATUS_OK);
     check_rejected(run(too_slow, sizeof(too_slow), 256U), PROBER_STATUS_TIMEOUT);
 
-    s_sequence_cycles = 980000U;
+    s_sequence_cycles = 49980000U;
     assert(run(k_mixed, sizeof(k_mixed), 256U) == PROBER_STATUS_TIMEOUT);
     check_prefix(2U, 2U, 0U);
     assert(s_wire_calls == 2U);

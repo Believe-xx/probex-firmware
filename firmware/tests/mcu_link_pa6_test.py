@@ -45,9 +45,8 @@ def check_core_boundary(build):
         headers = subprocess.check_output(["arm-none-eabi-readelf", "-lW", build / "probex.elf"], text=True)
         loads = [line for line in headers.splitlines() if line.lstrip().startswith("LOAD ")]
         assert loads and all("RWE" not in line for line in loads), loads
-        # On MCXN947 late sampling returned 0b100 instead of 0b001.
-        # Require exactly one ALU instruction between the rising MPIN store
-        # and each byte sample, including ACK, parity, and JTAG tails.
+        # Keep SWD on its original sample slot. JTAG uses a separate
+        # input synchronizer and the same phase for lanes and DRW.
         import re
         for name in ("pa6", "k0", "k6", "k8", "k9", "k10", "k13", "k15", "k17"):
             for op, count in (("fast_rx", 32), ("fast_jtag", 8), ("jtag_drw", 40),
@@ -56,10 +55,28 @@ def check_core_boundary(build):
                     "--disassemble=" + name + "_" + op, build / "probex.elf"], text=True)
                 ops = re.findall(r"^\s*[0-9a-f]+:\s+(\w+)", code, re.M)
                 samples = [i for i, insn in enumerate(ops) if insn == "ldrb"]
+                cycles = 5 if name == "pa6" else int(name[1:])
+                if op in ("fast_jtag", "jtag_drw") and 0 < cycles < 10:
+                    start = ops.index("str")
+                    offset = 2 if cycles <= 6 else cycles - 1
+                    assert samples[:count] == [start + cycles*i + offset for i in range(count)], (name, op)
+                    drain = cycles <= 6 and op == "fast_jtag"
+                    assert len(samples) == count + drain, (name, op, samples)
+                    if drain:
+                        assert samples[-1] >= start + count*cycles
+                    assert ops.count("str") == 2*count + (op == "jtag_drw")
+                    continue
                 assert len(samples) == count, (name, op, samples)
                 for i in samples:
                     assert ops[i-2:i] == ["str", "lsrs" if op == "fast_jtag" else "orr"], (name, op, i)
-        print("PASS  Arm GPIO kernels sample before high-phase delay")
+        code = subprocess.check_output(["arm-none-eabi-objdump", "-d", "--no-show-raw-insn",
+            "--disassemble=pa6_jtag_status", build / "probex.elf"], text=True)
+        ops = re.findall(r"^\s*[0-9a-f]+:\s+(\w+)", code, re.M)
+        start = ops.index("str")
+        assert [i-start for i,v in enumerate(ops) if v == "ldrb"] == [22, 27, 32]
+        assert [i-start for i,v in enumerate(ops) if v == "str"] == [
+            5*i+j for i in range(40) for j in (0, 3)] + [200]
+        print("PASS  Arm SWD sample slots and JTAG lane/DRW phase, drain and clock count")
         for cycles in (5, 6, 8, 9):
             code = subprocess.check_output(["arm-none-eabi-objdump", "-d", "--no-show-raw-insn",
                 f"--disassemble=rv{cycles}_fast_jtag", build / "probex.elf"], text=True)
@@ -382,7 +399,7 @@ class Probe:
             self.put(addr, self.word(addr) | 0x10)  # USARTPRESENT is read-only.
         else:
             if addr in (GPIO+2, GPIO+3):
-                # A pipelined RV read before the next rising edge still
+                # A pipelined TDO read before the next rising edge still
                 # belongs to the previous bit. Its first sample is discarded.
                 index = len(self.trace) - 1
                 value = self.samples[index] if 0 <= index < len(self.samples) else 0
@@ -786,10 +803,12 @@ class Probe:
             for op in range(8):
                 value = (0x80000001 ^ (op*0x1b638f1d)) & 0xffffffff
                 reply = (0xc13579ab << 3) | op
-                self.dr_script(35, 0, [reply])
-                assert self.call("pa6_jtag_scan35", op, value, BUF)
-                self.check_dr(35, 0, [(value << 3) | op])
-                assert struct.unpack("<Q", self.cpu.mem_read(BUF, 8))[0] == reply
+                for payload, capture in ((value, 1), (0, 1), (value, 0)):
+                    self.dr_script(35, 0, [reply])
+                    assert self.call("pa6_jtag_scan35", op, payload, capture, BUF)
+                    self.check_dr(35, 0, [(payload << 3) | op])
+                    mask = (1 << 35) - 1 if capture else 7
+                    assert struct.unpack("<Q", self.cpu.mem_read(BUF, 8))[0] & mask == reply & mask
             for ack in (1, 2, 4):
                 self.dr_script(35, 0, [2, 2 | (0x81cda537 << 3), ack | (0xfa8bcdef << 3)])
                 # Nonzero TDO during TAP navigation must not leak into ACK or data.
@@ -984,6 +1003,18 @@ class Probe:
                 self.cpu.mem_write(data, raw)
                 assert self.call("probex_wire_arm_jtag_mem_batch", 0, 3, data, 0, 0, ack) == 3
                 self.check_dr(35, 0, [(v << 3) | 6 for v in values])
+                # The zero-idle single-TAP path must stop on the first
+                # rejected scan and skip the posted TAR result exactly once.
+                for write in (False, True):
+                    for last in (1, 2, 4):
+                        self.cpu.mem_write(data, raw if write else b"!"*12)
+                        self.dr_script(35, 0, [2, (values[0] << 3) | 2, (values[1] << 3) | last])
+                        done = self.call("probex_wire_arm_jtag_mem_batch", 0, 3,
+                                         data if write else 0, 0 if write else data, 0, ack)
+                        assert done == (3 if last == 2 else 2) and self.cpu.mem_read(ack, 1)[0] == last
+                        self.check_dr(35, 0, [(v << 3) | 6 if write else 7 for v in values])
+                        if not write:
+                            assert self.cpu.mem_read(data, 12) == raw[:4*(done-1)].ljust(12, b"!")
             for bypass in (0, 1):
                 width = 35 + bypass
                 self.cpu.mem_write(data, raw)
@@ -1723,6 +1754,24 @@ class Probe:
         self.transfer(1)
         self.poll()
         assert self.call("probex_usb_is_configured")
+        if self.gpio_fast and self.burst and speed == 2 and not (cjtag or apv2 or disabled):
+            # CPU0 extends the original loan before CPU1 returns its prefix.
+            self.transfer(4, b"A"*512)
+            assert self.call("pa6_rx_peek", BUF) == 512
+            base = self.word(BUF)
+            self.transfer(4, b"B"*100)
+            assert self.call("pa6_rx_peek", BUF) == 612 and self.word(BUF) == base
+            self.transfer(4, b"C"*16)  # not contiguous after the short packet
+            assert self.call("pa6_rx_peek", BUF) == 612
+            self.call("pa6_rx_consume", 512)
+            assert self.call("pa6_rx_peek", BUF) == 100
+            assert self.cpu.mem_read(self.word(BUF), 100) == b"B"*100
+            self.call("pa6_rx_consume", 100)
+            assert self.call("pa6_rx_peek", BUF) == 16
+            assert self.cpu.mem_read(self.word(BUF), 16) == b"C"*16
+            self.call("pa6_rx_consume", 16)
+            assert not self.call("pa6_rx_peek", BUF)
+            print("PASS  CPU0 contiguous RX extension, short packet and CPU1 prefix return")
         if not (cjtag or apv2 or disabled):
             self.usb_halt_test()
         hello = struct.pack("<BBBH", 2, 2, 0, 8180)
@@ -1902,14 +1951,33 @@ def check_gpio_regions(p):
         else:
             assert w.send(11, req, 4 if failure.endswith("wait") else 8) == struct.pack("<HHIIQ", 1, 1, 0, 0, 0)
     print("PASS  SWD DFP mixed read/write, TAR reuse, WAIT cleanup, fault index and sticky status")
-    attach(p, 0, hz, False)
-    w = Wire(p, True)
-    for ir, op, data, result in [(DPACC, 4, 0, 0), (APACC, 1, 0, 0x52),
-                                  (APACC, 0, 0x52, 0), (DPACC, 3, 0, 0)]:
+    # SWJ can leave CSW pending beyond the ordinary eight scans. Poll
+    # RDBUFF only, never replay CSW until the completed read says DeviceEn=0.
+    def reg(ir, op, data=0, result=0, waits=0):
         w.instruction(ir)
         w.dr(op, data, ack=2)
         w.instruction(DPACC)
+        for _ in range(waits):
+            w.dr(7, ack=1)
         w.dr(7, result=result, ack=2)
+
+    def wake(status):
+        attach(p, 0, hz, False)
+        reg(DPACC, 4)
+        reg(APACC, 1, result=0x12, waits=9)
+        reg(DPACC, 3, result=status)
+
+    # Another sticky error or an unexplained WAIT must stop before TAR.
+    for status in (0xf0000023, 0xf0000001):
+        w = Wire(p, True)
+        wake(status)
+        assert w.send(7, body, 8) == struct.pack("<IHH", 150000000, 16, 0)
+    w = Wire(p, True)
+    wake(0xf0000003)
+    reg(DPACC, 2, 0x50000003)
+    reg(APACC, 1, result=0x52)
+    reg(APACC, 0, 0x52)
+    reg(DPACC, 3)
     for i in range(2):
         v0, v1, v2, v3 = [v ^ i for v in expected]
         w.instruction(APACC)

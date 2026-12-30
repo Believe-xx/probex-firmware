@@ -5,6 +5,7 @@
 typedef uint32_t pa6_gpio_fn(volatile uint32_t *, volatile uint8_t *, uint32_t, unsigned);
 extern pa6_gpio_fn pa6_fast_tx, pa6_fast_rx, pa6_fast_jtag;
 uint64_t pa6_jtag_drw(volatile uint32_t *, volatile uint8_t *, unsigned, uint32_t);
+extern __typeof__(pa6_jtag_drw) pa6_jtag_status;
 extern uint32_t pa6_gpio_ticks[4];
 /* cycles requested, then measured TX/30 bits, RX/30 bits, JTAG/6 bits */
 extern uint16_t pa6_rv_ticks[4]; /* Six bits at 18, 20, 25 and 30 MHz */

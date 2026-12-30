@@ -143,6 +143,17 @@ int main(void)
     assert(!probex_paced_window_tick(30000000U, 40U, 0U));
     assert(!probex_paced_window_tick(30000000U, 40U, 5U));
     assert(!probex_paced_window_tick(15000000U, 40U, 4U));
+    /* The standard APv2 packet depends on the wire budget, not a rate table. */
+    for (unsigned words = 1; words <= 4; ++words) {
+        assert(probex_paced_apv2_tick(100000U, 988U * words, words) == 988U);
+        assert(!probex_paced_apv2_tick(100000U, 987U * words, words));
+        assert(probex_paced_apv2_tick(7500000U, 20U * words, words) == 20U);
+        assert(!probex_paced_apv2_tick(7500000U, 19U * words, words));
+    }
+    assert(!probex_paced_apv2_tick(1000000U, 1000U, 3U));
+    assert(!probex_paced_apv2_tick(0U, 1000U, 1U));
+    assert(!probex_paced_apv2_tick(1000000U, 1000U, 0U));
+    assert(!probex_paced_apv2_tick(1000000U, 1000U, 5U));
 
     /* OB, four-wire JTAG, 46 clocks + 11 idle and 300 cycles of overhead. */
     for (unsigned us = 5U; us <= 32U; ++us)
