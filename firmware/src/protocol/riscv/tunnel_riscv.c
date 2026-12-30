@@ -68,8 +68,8 @@ static probex_status_t encode_trigger(tunnel_reply_t *reply, uint8_t opcode, con
     return PROBER_STATUS_OK;
 }
 
-/* Lite keeps the dispatch loop in ILM. Capability queries and trigger
- * management are independent commands, never part of a scan or sample. */
+/* Lite keeps the dispatch loop in ILM. Discovery, reset, hart control,
+ * fencing and trigger commands run outside timed scans and sampling. */
 #ifdef PROBEX_DAP_ILM_SHARED
 #define PROBEX_SETUP_COMMAND __attribute__((noinline, section(".setup_command")))
 #else
@@ -215,7 +215,7 @@ static probex_status_t handle_get_jtag_chain(const tunnel_frame_t *request, tunn
     return PROBER_STATUS_OK;
 }
 
-PROBER_DEBUG_RAMFUNC
+PROBEX_SETUP_COMMAND
 static probex_status_t handle_dmi_reset(const tunnel_frame_t *request, tunnel_reply_t *reply)
 {
     probex_status_t status;
@@ -236,7 +236,7 @@ static probex_status_t handle_dmi_reset(const tunnel_frame_t *request, tunnel_re
     return PROBER_STATUS_OK;
 }
 
-PROBER_DEBUG_RAMFUNC
+PROBEX_SETUP_COMMAND
 static probex_status_t handle_dtm_hard_reset(const tunnel_frame_t *request, tunnel_reply_t *reply)
 {
     riscv_dtm_info_t info;
@@ -260,7 +260,7 @@ static probex_status_t handle_dtm_hard_reset(const tunnel_frame_t *request, tunn
     return PROBER_STATUS_OK;
 }
 
-PROBER_DEBUG_RAMFUNC
+PROBEX_SETUP_COMMAND
 static probex_status_t handle_verify_target_presence(const tunnel_frame_t *request, tunnel_reply_t *reply)
 {
     uint32_t scanned_idcode = 0U;
@@ -335,7 +335,7 @@ static probex_status_t handle_dmi_write(const tunnel_frame_t *request, tunnel_re
     return trv_reply_status(reply, RISCV_DEBUG_OP_DMI_WRITE, PROBER_STATUS_OK);
 }
 
-PROBER_DEBUG_RAMFUNC
+PROBEX_SETUP_COMMAND
 static probex_status_t handle_get_dm_info(const tunnel_frame_t *request, tunnel_reply_t *reply)
 {
     riscv_debug_info_t info;
@@ -367,7 +367,7 @@ static probex_status_t handle_get_dm_info(const tunnel_frame_t *request, tunnel_
     return PROBER_STATUS_OK;
 }
 
-PROBER_DEBUG_RAMFUNC
+PROBEX_SETUP_COMMAND
 static probex_status_t handle_hart_command(const tunnel_frame_t *request, tunnel_reply_t *reply)
 {
     riscv_hart_status_t hart;
@@ -1092,7 +1092,7 @@ static probex_status_t handle_clear_trigger(const tunnel_frame_t *request, tunne
     return trv_reply_status(reply, RISCV_DEBUG_OP_CLEAR_TRIGGER, status);
 }
 
-PROBER_DEBUG_RAMFUNC
+PROBEX_SETUP_COMMAND
 static probex_status_t handle_fence_i(const tunnel_frame_t *request, tunnel_reply_t *reply)
 {
     riscv_debug_fence_result_t result;
