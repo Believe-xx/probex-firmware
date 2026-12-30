@@ -166,6 +166,7 @@ static struct {
 enum { wire_stream, wire_requested, wire_held };
 static inline bool link_reset_pending(void);
 static volatile unsigned wire_state;
+static bool wire_held_for_reply;
 static uint16_t skipped[timer_slots];
 static uint16_t pending_ticks;
 
@@ -191,18 +192,64 @@ unsigned arm_paced_min_tick(uint32_t hz)
     return 0U;
 }
 
-probex_status_t arm_paced_borrow(bool service)
+static PROBER_DEBUG_RAMFUNC __attribute__((noinline)) bool wait_for_wire(void)
 {
-    if (!service && !arm_paced_fast())
-        return PROBER_STATUS_OK;
     wire_state = wire_requested;
     while (wire_state != wire_held) {
         if (s_capture.timer_done || link_reset_pending()) {
             wire_state = wire_stream;
-            return PROBER_STATUS_CANCELLED;
+            return false;
         }
     }
     __atomic_signal_fence(__ATOMIC_ACQUIRE);
+    return true;
+}
+
+static PROBER_DEBUG_RAMFUNC void release_rtt_request(void)
+{
+    wire_held_for_reply = false;
+    __atomic_signal_fence(__ATOMIC_RELEASE);
+    wire_state = wire_stream;
+}
+
+#ifdef PROBEX_STREAM_REQUEST_GUARD
+static PROBER_DEBUG_RAMFUNC __attribute__((optimize("Os")))
+probex_stream_release_request_t guard_capture_request(const tunnel_frame_t *request)
+{
+    if (request->tunnel_id != PROBER_TUNNEL_ARM || request->instance != 0U ||
+        !s_capture.running || !s_capture.timer_started ||
+        !s_capture.timer_word || s_capture.timer_done || s_capture.total)
+        return NULL;
+
+    /* A valid STOP has no next sampling deadline. Stop the timer before
+     * entering the flash handler, which still drains and reports the stream. */
+    if (request->opcode == ARM_OP_STRICT_DUMP && request->body_length == 0U) {
+        hpm_paced_timer_stop(HPM_PACED_TIMER_0);
+        return NULL;
+    }
+
+    /* Claim the frame boundary from ILM. At compact word periods the
+     * foreground cannot budget a flash refill before the next IRQ.
+     * Leave the posted read alone until the handler validates the request. */
+    const uint8_t *body = request->body;
+    if (request->opcode != ARM_OP_RTT || !s_capture.apv2 ||
+        request->body_length <= ARM_RTT_APV2_REQUEST_SIZE ||
+        (body[11] & (ARM_RTT_MONITOR | ARM_RTT_JTAG_APV2 | ARM_RTT_SWD_APV2 | ARM_RTT_DOWN)) !=
+            (ARM_RTT_MONITOR | ARM_RTT_SWD_APV2) ||
+        body[10] || probex_load_le32(body + 4U) != s_capture.wire_hz ||
+        probex_load_le64(body + 12U) != s_capture.route_base)
+        return NULL;
+    wire_held_for_reply = wait_for_wire();
+    return wire_held_for_reply ? release_rtt_request : NULL;
+}
+#endif
+
+probex_status_t arm_paced_borrow(bool service)
+{
+    if (!service && !arm_paced_fast())
+        return PROBER_STATUS_OK;
+    if (!wire_held_for_reply && !wait_for_wire())
+        return PROBER_STATUS_CANCELLED;
     uint32_t last;
     if (!probex_hpm_swd_timed_transfer(0x0eU, &last))
         return wire_failure();
@@ -228,8 +275,8 @@ probex_status_t arm_paced_return(bool healthy)
         !probex_hpm_swd_timed_transfer(0x05U, &tar) ||
         (banked && !probex_hpm_swd_timed_transfer(0x08U, &select)))
         return wire_failure();
-    __atomic_signal_fence(__ATOMIC_RELEASE);
-    wire_state = wire_stream;
+    if (!wire_held_for_reply)
+        release_rtt_request();
     return PROBER_STATUS_OK;
 }
 #endif
@@ -1272,6 +1319,7 @@ static probex_status_t prepare_capture(const probex_session_t *session, const tu
 #ifdef PROBEX_ENABLE_ARM_PACED_RTT
     s_paced_rtt.pending = false;
     wire_state = wire_stream;
+    wire_held_for_reply = false;
     pending_ticks = 0U;
 #endif
     s_capture.timer_tick_cycles = tick_us * cycles_per_us;
@@ -1342,6 +1390,9 @@ static const probex_stream_ops_t s_stream_ops = {
     .tunnel = PROBER_TUNNEL_ARM,
     .owns_debug_batch = true,
     .allows_request = capture_allows_request,
+#if defined(PROBEX_ENABLE_ARM_PACED_RTT) && defined(PROBEX_STREAM_REQUEST_GUARD)
+    .guard_request = guard_capture_request,
+#endif
     .is_active = stream_active,
     .has_ready_frame = stream_ready,
     .take_ready_frame = stream_take,

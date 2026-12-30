@@ -1,12 +1,4 @@
-## v@VERSION@ · RISC-V JTAG 与 SWD 采样 / RISC-V JTAG and SWD sampling
-
-- 四线 JTAG 支持枚举和指定 TAP。发现多个 DTM 时需要明确选择目标。GPCR 软复位仅限单 TAP。
-- HSLink Pro 和 akaLink Lite 在定时采样期间继续轮询目标参考电压。定时 SWD 读取遇到 WAIT 后停止，错误回执包含已接受的完整组数和收尾状态。
-- AG32 镜像、改脚工具和接线指南已打包到 `ProbeX-AG32.zip`。
-
-Four-wire JTAG now supports TAP enumeration and explicit selection. Choose a target when several DTMs are present. GPCR soft reset requires a single TAP.
-
-HSLink Pro and akaLink Lite continue polling VTref during timer sampling. Timed SWD reads stop on WAIT and report the number of accepted groups and cleanup status. The AG32 archive includes images, the pin mapping tool and wiring guides.
+## v@VERSION@ · APv2 连续采样与 RISC-V 调试 / APv2 continuous sampling and RISC-V debug
 
 ### APv2 连续采样 / Continuous APv2 sampling
 
@@ -18,15 +10,15 @@ HSLink Pro and akaLink Lite continue polling VTref during timer sampling. Timed 
 - The probe services RTT reads, RAM snapshots and halt checks between complete frames, then restores the sampling address and register bank. Timestamps include the time spent servicing other requests.
 - Existing capability queries and capture requests remain compatible with older hosts.
 
-### Cortex-M 调试 / Cortex-M debug
+### RISC-V 调试 / RISC-V debug
 
-- 支持 APv2 的 SWD 探针可通过 DFP v2 声明块写能力。旧版空查询保持兼容。写入失败时，部分数据可能已生效，请勿自动重发。
-- 停核后可批量设置 APv1、APv2 硬件执行断点。回执报告已安装或回滚后仍需清理的断点数，并区分 FPB 已满和访问故障。
-- 等待停核时保留首次复位或锁死状态。主机收到超时回执时也应检查有效的 DHCSR。
+- RV32 核不支持抽象 CSR 访问时，通过 Program Buffer 访问相关寄存器。断点和观察点探测兼容未实现的可选触发器寄存器。
+- 支持 USB 请求交接的探针可重叠处理连续的 RISC-V 内存读写请求。
+- 固件加入了通过 ARM SWD MEM-AP 访问 RISC-V Debug Module 的传输。使用这条路径需要配套主机工具和支持的目标板。
 
-SWD probes can advertise APv2 block writes through DFP v2. Legacy capability queries remain compatible. A failed write may have committed a prefix. Do not replay it.
-
-On halted APv1 and APv2 cores, grouped breakpoint receipts report the installed prefix or the points retained after rollback. Hosts can distinguish FPB exhaustion from access faults. WAIT preserves the first reset or lockup observation, including valid DHCSR evidence on timeout.
+- RV32 falls back to the Program Buffer for CSR access when abstract CSR access is unavailable. Breakpoint and watchpoint discovery tolerates unimplemented optional trigger registers.
+- Probes with USB request handoff can overlap consecutive RISC-V memory requests.
+- The firmware adds access to a RISC-V Debug Module over ARM SWD MEM-AP. This transport requires compatible host tools and a supported target.
 
 ## 固件选择与升级 · Firmware guide
 

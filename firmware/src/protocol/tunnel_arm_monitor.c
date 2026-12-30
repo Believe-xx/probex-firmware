@@ -23,11 +23,6 @@
 #define ARM_DUMP_REGION_SIZE 6U
 #define ARM_DUMP_REPLY_SIZE 8U
 #define ARM_DUMP_BATCH_SPAN_US 250000U
-#define ARM_RTT_REQUEST_SIZE 12U
-/* Old peers reject both reserved bits. Require exactly the negotiated
- * transport so a stale request cannot advance a ring on a different DP. */
-#define ARM_RTT_SWD_APV2  0x40U
-#define ARM_RTT_JTAG_APV2 0x20U
 #define ARM_RTT_REPLY_SIZE 12U
 #define ARM_RTT_HEADER_SIZE 24U
 #define ARM_RTT_DESCRIPTOR_SIZE 24U
@@ -399,11 +394,11 @@ probex_status_t tunnel_arm_rtt_handle(const probex_session_t *session, const tun
     const uint8_t ap = p[10];
     const uint8_t flags = p[11];
     const unsigned channel = flags & 0x0fU;
-    const bool down = (flags & 0x80U) != 0U;
+    const bool down = (flags & ARM_RTT_DOWN) != 0U;
     const unsigned route_flag = flags & (ARM_RTT_SWD_APV2 | ARM_RTT_JTAG_APV2);
     const bool apv2 = route_flag != 0U;
-    const unsigned header_size = ARM_RTT_REQUEST_SIZE + (apv2 ? 8U : 0U);
-    const bool monitor = (flags & 0x10U) != 0U;
+    const unsigned header_size = apv2 ? ARM_RTT_APV2_REQUEST_SIZE : ARM_RTT_REQUEST_SIZE;
+    const bool monitor = (flags & ARM_RTT_MONITOR) != 0U;
     const bool service = monitor && apv2 && !down && request->body_length > header_size;
     const unsigned spans = service ? p[header_size] : 0U;
     if ((!limit && !service) || limit > ARM_DAP_MEMORY_MAX_WORDS * 4U ||
