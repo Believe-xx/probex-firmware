@@ -10,6 +10,7 @@ bool pa6_swd_accelerated(void);
 #define PROBEX_JTAG_IR4 pa6_jtag_ir4
 bool pa6_jtag_ir4(unsigned);
 #define PROBEX_AP_READY_WAIT_US 20000U
+#define PROBEX_JTAG_IDLE_DECAY_WORDS 64U
 bool pa6_jtag_samples(uint8_t *, unsigned, uint32_t, uint64_t);
 #define PROBEX_SWD_READ_REGION pa6_swd_region
 #define PROBEX_DAP_BATCH_RAMFUNC __attribute__((section(".ramfunc.pa6")))
@@ -17,6 +18,7 @@ bool pa6_jtag_samples(uint8_t *, unsigned, uint32_t, uint64_t);
 #define PROBEX_SWD_MANAGED pa6_swd_managed
 #define PROBEX_SWD_MEM_WORD pa6_swd_mem_word
 #define PROBEX_SWD_REGIONS pa6_swd_regions
+#define PROBEX_JTAG_CORE_PAIR 1
 #define PROBEX_JTAG_SCAN35 pa6_jtag_scan35
 #define PROBEX_JTAG_IDCODE pa6_jtag_idcode
 typedef struct {
@@ -26,7 +28,7 @@ typedef struct {
 typedef probex_arm_region_t pa6_region_t;
 bool pa6_swd_regions(const pa6_region_t *, unsigned, uint8_t *);
 bool pa6_jtag_idcode(uint64_t *);
-bool pa6_jtag_scan35(unsigned, uint32_t, uint64_t *);
+bool pa6_jtag_scan35(unsigned, uint32_t, bool, uint64_t *);
 bool pa6_swd_mem_word(uint32_t address, bool set_tar, bool read, uint32_t *value, bool *pending);
 bool pa6_swd_managed(uint8_t, uint32_t *, uint8_t *);
 bool pa6_swd_samples(uint8_t *, unsigned, uint32_t, uint64_t, unsigned *);

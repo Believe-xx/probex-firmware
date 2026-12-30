@@ -76,16 +76,12 @@
 .endr
 .endm
 
-.macro jt8 first=r4
-.irp dst,\first,r5,r6,r7,r8,r9,r10,r11
-    str.n r2,[r0]
-    adds.n r3,r2,#1
-    low
-    str.n r3,[r0]
-    lsrs.n r2,#3
-    ldrb.w \dst,[r1]
-    high
-.endr
+// TDO crosses the GPIO input synchronizer. Select the sample slot from
+// the number of CPU cycles per TCK, for both lane and single-TAP scans.
+// Period zero is the variable-delay template, never a short period.
+.macro jtag_timing
+    .set jt_pipeline, (period > 0 && period <= 6)
+    .set jt_end_high, (period > 6 && period < 10)
 .endm
 
 // One train of identical SWD requests. r0 MPIN, r1 DIO byte alias,
@@ -190,18 +186,46 @@
 .endm
 
 
+.macro jt_prepare
+    // Prepare edge+1. P0_1 is TDI, P0_2 TMS. Edge 37 drives
+    // data[31] together with TMS, followed by Update-DR and idle.
+    .if edge==2
+        and.w r4,r2,r8,lsl #1
+    .elseif edge==3
+        and.w r4,r2,r8
+    .elseif edge==4
+        and.w r4,r2,r8,lsr #1
+    .elseif edge==5
+        and.w r4,r2,r3,lsl #1
+    .elseif edge==6
+        and.w r4,r2,r3
+    .elseif edge>=7 && edge<=35
+        and.w r4,r2,r3,lsr #(edge-6)
+    .elseif edge==36
+        mov r4,r9
+    .elseif edge==37
+        movs r4,#4
+    .else
+        movs r4,#0
+    .endif
+.endm
+
 // One single-TAP DPACC/APACC scan, RTI to RTI. r2 request, r3 data.
-// In periods >= 6 use one low-phase slot to form the next TDI level.
-// At five cycles the resident loop has no spare ALU slot and handles
-// only 111/0 (DRW or RDBUFF read). Other requests use the lane shifter.
+// Use a spare slot to form the next TDI level when available.
+// At five cycles precompute all three request levels for scans with
+// zero outgoing data. Writes can use pa6_jtag_status
+// when only ACK is needed. Other full-duplex scans use the lane shifter.
 // Fold TDO one cycle late. Return ACK in r0 and data in r1.
 .macro jt_drw
 .if period==5
     push {r4-r7,lr}
+    // ip and r6 are free until the first ACK and data samples.
+    movs r4,#2
+    and.w r6,r4,r2,lsr #1
+    and.w r4,r4,r2,lsl #1
+    and.w ip,r2,#2
     movs r2,#0
     movs r3,#4
-    movs r4,#2
-    mov ip,r2
 .else
     push {r4-r9,lr}
     mov r8,r2
@@ -210,9 +234,9 @@
     lsr.w r9,r3,#31
     orr.w r9,r4,r9,lsl #1
     mov.w ip,#0
+    movs r6,#0
 .endif
     movs r5,#0
-    movs r6,#0
     .balign 4
 .set edge,0
 .rept 40
@@ -222,37 +246,25 @@
     .elseif edge==0 || edge==37 || edge==38
         str.n r3,[r0]
         adds.n r7,r3,#1
-    .elseif edge>=3 && edge<=5
+    .elseif edge==3
         str.n r4,[r0]
         adds.n r7,r4,#1
+    .elseif edge==4
+        str.w ip,[r0]
+        add.w r7,ip,#1
+    .elseif edge==5
+        str.n r6,[r0]
+        adds.n r7,r6,#1
     .else
         str.n r2,[r0]
         adds.n r7,r2,#1
     .endif
-    .if period==5
-        low
+    .if jt_pipeline
+        // Read the preceding bit before raising TCK. Navigation edges
+        // prime the pipeline and Update-DR drains the final data bit.
+        ldrb.n r5,[r1]
     .else
-        // Prepare edge+1. P0_1 is TDI, P0_2 TMS. Edge 37 drives
-        // data[31] together with TMS, followed by Update-DR and idle.
-        .if edge==2
-            and.w r4,r2,r8,lsl #1
-        .elseif edge==3
-            and.w r4,r2,r8
-        .elseif edge==4
-            and.w r4,r2,r8,lsr #1
-        .elseif edge==5
-            and.w r4,r2,r3,lsl #1
-        .elseif edge==6
-            and.w r4,r2,r3
-        .elseif edge>=7 && edge<=35
-            and.w r4,r2,r3,lsr #(edge-6)
-        .elseif edge==36
-            mov r4,r9
-        .elseif edge==37
-            movs r4,#4
-        .else
-            movs r4,#0
-        .endif
+        jt_prepare
         .if slow
             bl .Llow+2
         .else
@@ -262,15 +274,28 @@
         .endif
     .endif
     str.n r7,[r0]
-    .if edge>=4 && edge<=6
+    .if period==5 && edge==4
+        mov.w ip,r5
+    .elseif period==5 && edge==7
+        mov.w r6,r5
+    .elseif edge>=4 && edge<=6
         orr.w ip,ip,r5,lsl #(edge-4)
     .elseif edge>=7 && edge<=38
         orr.w r6,r6,r5,lsl #(edge-7)
     .else
         orr.w r5,r5,r5
     .endif
-    ldrb.n r5,[r1]
-    high
+    .if jt_pipeline
+        .if period != 5
+            jt_prepare
+        .endif
+    .elseif jt_end_high
+        high
+        ldrb.n r5,[r1]
+    .else
+        ldrb.n r5,[r1]
+        high
+    .endif
 .set edge,edge+1
 .endr
 .if period==5
@@ -287,38 +312,34 @@
 .endif
 .endm
 
-.macro jt_group rv
-    .if !\rv
-        jt8
-    .elseif period <= 6
-        // Pipeline TDO one bit behind TCK. The next falling store
-        // launches a new bit, but the input path still holds the old one.
-        // The first load is discarded, even for a one-bit suffix.
-        .irp dst,r4,r5,r6,r7,r8,r9,r10,r11
-            str.n r2,[r0]
-            adds.n r3,r2,#1
+.macro jt_group first=r4
+    .irp dst,\first,r5,r6,r7,r8,r9,r10,r11
+        str.n r2,[r0]
+        adds.n r3,r2,#1
+        .if jt_pipeline
+            // First sample belongs to the preceding group. Discard it
+            // even for a one-bit suffix and drain the last bit below.
             ldrb.w \dst,[r1]
-            str.n r3,[r0]
-            lsrs.n r2,#3
+        .else
+            low
+        .endif
+        str.n r3,[r0]
+        lsrs.n r2,#3
+        .if jt_pipeline
             .if period == 6
                 mov r8,r8
             .endif
-        .endr
-    .else
-        // At 8 or 9 cycles the last high-phase slot is late enough.
-        .irp dst,r4,r5,r6,r7,r8,r9,r10,r11
-            str.n r2,[r0]
-            adds.n r3,r2,#1
-            low
-            str.n r3,[r0]
-            lsrs.n r2,#3
+        .elseif jt_end_high
             high
             ldrb.w \dst,[r1]
-        .endr
-    .endif
+        .else
+            ldrb.w \dst,[r1]
+            high
+        .endif
+    .endr
 .endm
 
-.macro jtag_kernel prefix,rv
+.macro jtag_kernel prefix
 // Eight 3-bit symbols (0,TDI,TMS). Save samples in registers so no
 // stack or lookup-table access competes with GPIO during the burst.
 .balign 4
@@ -343,7 +364,7 @@ entry \prefix\()_fast_jtag
     bx r3
 .balign 4
 97:
-    jt_group \rv
+    jt_group
 .if (. - 97b) != 8*(12+extra)
 .error "JTAG stride"
 .endif
@@ -354,7 +375,7 @@ entry \prefix\()_fast_jtag
     orr.w r0,r0,r9,lsl #5
     orr.w r0,r0,r10,lsl #6
     orr.w r0,r0,r11,lsl #7
-    .if \rv && period <= 6
+    .if jt_pipeline
         // Drain the final TDO while TCK stays high, without a dummy clock.
         ldrb.n r3,[r1]
         orr.w r0,r0,r3,lsl #8
@@ -432,7 +453,8 @@ entry \prefix\()_fast_rx
     .endif
 .size \prefix\()_fast_rx,.-\prefix\()_fast_rx
 
-    jtag_kernel \prefix,0
+    jtag_timing
+    jtag_kernel \prefix
 
 
 .balign 4
@@ -521,6 +543,41 @@ entry \prefix\()_jtag_drw
 .endm
 
 image pa6,5
+
+// Shortest period, status-only scan. Keep the three ACK samples in
+// separate registers until RTI. This frees the high slot for next TDI
+// even at five cycles. As in jt_drw, edge 4 reads the bit from edge 3.
+entry pa6_jtag_status
+    push {r4-r9,lr}
+    mov r8,r2
+    movs r2,#2
+    movs r4,#4
+    lsr.w r9,r3,#31
+    orr.w r9,r4,r9,lsl #1
+    .balign 4
+.set edge,0
+.rept 40
+    str.n r4,[r0]
+    adds.n r7,r4,#1
+    .if edge==4
+        ldrb.n r5,[r1]
+    .elseif edge==5
+        ldrb.n r6,[r1]
+    .elseif edge==6
+        ldrb.w ip,[r1]
+    .else
+        mov r8,r8
+    .endif
+    str.n r7,[r0]
+    jt_prepare
+.set edge,edge+1
+.endr
+    str.n r4,[r0]
+    orr.w r0,r5,r6,lsl #1
+    orr.w r0,r0,ip,lsl #2
+    movs r1,#0
+    pop {r4-r9,pc}
+.size pa6_jtag_status,.-pa6_jtag_status
 // Boot-only CTIMER0 measurement. Three passes of 32 clocks each. Use r4
 // as loop counter instead of a discarded TDO destination. GPIO stays
 // masked. The empty case measures the same loop, counter and DSB costs.
@@ -530,8 +587,8 @@ image pa6,5
     movs r4,#3
     ldr.w lr,[ip]
 88: .rept \count
-        .ifc \body,jt8
-        jt8 r11
+        .ifc \body,jt_group
+        jt_group r11
     .else
         \body
     .endif
@@ -567,7 +624,7 @@ entry pa6_gpio_time
 .Ltime_jt:
     movw r2,#0x2492
     movt r2,#0x52
-    timed jt8,4
+    timed jt_group,4
 .size pa6_gpio_time,.-pa6_gpio_time
 
 
@@ -609,7 +666,7 @@ pa6_wait_code:
 // 3 entry clocks, 41 DR bits and 2 exit clocks. Replace consumed groups
 // with response bytes. All branches are relative within the rate slot.
 // r0 MPIN, r1 TDO byte alias, r2 groups, r3 additional Idle clocks.
-.macro rv_frame prefix,late
+.macro rv_frame prefix
 .balign 4
 .L\prefix\()_frame:
 entry \prefix\()_frame
@@ -642,7 +699,7 @@ entry \prefix\()_frame
     pop {r3-r11,pc}
 .balign 4
 90:
-    jt_group \late
+    jt_group
     // Six-clock tail enters after the two unused sample registers.
     .set  .L\prefix\()_six,90b + 2*(12+extra)
     orr.w r4,r4,r5,lsl #1
@@ -652,7 +709,7 @@ entry \prefix\()_frame
     orr.w r4,r4,r9,lsl #5
     orr.w r4,r4,r10,lsl #6
     orr.w r4,r4,r11,lsl #7
-    .if period <= 6
+    .if jt_pipeline
         ldrb.n r3,[r1]
         orr.w r4,r4,r3,lsl #8
         lsrs r4,#1
@@ -676,13 +733,9 @@ pa6_rv_images:
 .irp n,5,6,8,9,10
     .set period,\n
     .set extra,2*(period-5)
-    .if period == 10
-        jtag_kernel rv\n,0
-        rv_frame rv\n,0
-    .else
-        jtag_kernel rv\n,1
-        rv_frame rv\n,1
-    .endif
+    jtag_timing
+    jtag_kernel rv\n
+    rv_frame rv\n
     .if period == 5
 // 30 MHz READ/NOP, RTI to RTI. Keep the late TDO slot from jt_group:
 // clock 4 samples OP[0], clock 37 DATA[31], clock 44 ADDRESS[6].

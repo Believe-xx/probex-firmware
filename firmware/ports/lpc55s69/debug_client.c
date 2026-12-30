@@ -35,14 +35,10 @@ PA6_CLIENT_CODE size_t pa6_rx_peek(uint8_t **data)
 
 PA6_CLIENT_CODE void pa6_rx_consume(size_t n)
 {
-    /* Merge the return of an entire loan with the response. A fragmented
-     * request returns it at the next peek, before reading any more data. */
-    if (n && n == atomic_load_explicit(&pa6_ipc.rx_length, memory_order_acquire)) {
-        pending_return = n;
-        return;
-    }
-    pa6_ipc.consumed = n;
-    request(CONSUME);
+    /* The parser consumes once per peek. CPU0 can append packets while
+     * CPU1 scans. Return only the parsed prefix with SUBMIT, or at the
+     * next peek for a fragmented request, avoiding a second handoff. */
+    pending_return = n;
 }
 
 /* The engine calls reset_session_state() and then rx_flush(). Keep the

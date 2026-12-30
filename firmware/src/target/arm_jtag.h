@@ -57,6 +57,9 @@ probex_status_t arm_jtag_mem_scan(uint32_t address, bool read, uint32_t *value);
 probex_status_t arm_jtag_core_begin(uint8_t ap, uint32_t address);
 probex_status_t arm_jtag_core_end(uint8_t ap);
 probex_status_t arm_jtag_core_read(unsigned offset, uint32_t *value, const uint8_t *selector);
+#ifdef PROBEX_JTAG_CORE_PAIR
+probex_status_t arm_jtag_core_pair(const uint8_t *selector, uint32_t *dhcsr, uint32_t *data);
+#endif
 bool arm_jtag_timer_read(unsigned lane, uint32_t *previous);
 probex_status_t arm_jtag_sample_post(uint8_t *previous);
 probex_status_t arm_jtag_sample_flush(uint8_t data[4]);

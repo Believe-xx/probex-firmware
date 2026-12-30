@@ -348,12 +348,14 @@ gcc -std=c11 -Wall -Wextra -Werror "${CORE_INCS[@]}" -I "${FW_DIR}/ports/templat
 "${WORK}/probex_sched_test"
 # The HPM timer model supplies SDK types and register stubs in the test.
 mkdir -p "${WORK}/paced"
-touch "${WORK}/paced"/{board,board_pins,hpm_clock_drv,hpm_dmav2_drv,hpm_interrupt,usbd_core,usbd_cdc_acm}.h
-gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter -ffunction-sections -fdata-sections -Wl,--gc-sections \
-    -DPROBEX_HSLINK_WCH=1 -DPROBEX_ENABLE_ARM_STRICT_DUMP=1 -DPROBEX_ENABLE_ARM_PACED_RTT=1 \
-    -I "${WORK}/paced" "${CORE_INCS[@]}" -I ports/template -I ports/hpm tests/arm_paced_test.c \
-    ports/hpm/probex_paced_engine.c src/core/probex_sched.c src/core/probex_stream.c -o "${WORK}/arm_paced_test"
-timeout 10s "${WORK}/arm_paced_test"
+touch "${WORK}/paced"/{board,board_pins,board_pins_evk,hpm_clock_drv,hpm_dmav2_drv,hpm_interrupt,usbd_core,usbd_cdc_acm}.h
+for profile in PROBEX_HSLINK_WCH PROBEX_LITE_FGPIO_PACED; do
+    gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter -ffunction-sections -fdata-sections -Wl,--gc-sections \
+        -D"${profile}=1" -DPROBEX_ENABLE_ARM_STRICT_DUMP=1 -DPROBEX_ENABLE_ARM_PACED_RTT=1 \
+        -I "${WORK}/paced" "${CORE_INCS[@]}" -I ports/template -I ports/hpm tests/arm_paced_test.c \
+        ports/hpm/probex_paced_engine.c src/core/probex_sched.c src/core/probex_stream.c -o "${WORK}/arm_paced_test"
+    timeout 10s "${WORK}/arm_paced_test"
+done
 gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
     "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" tests/reset_transaction_test.c \
     src/target/reset_transaction.c src/target/riscv/riscv_debug_reset.c -o "${WORK}/reset_transaction_test"
@@ -565,14 +567,14 @@ gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-
 "${WORK}/arm_dfp_batch_test"
 gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -DPROBEX_ARM_MEM_PIPELINE=1 -DPROBEX_SWD_WINDOW=1 -DPROBEX_ENABLE_ARM_NATIVE_DEBUG=1 \
-    -DPROBEX_SWD_SAMPLE_REQUIRES_ORUNDETECT_OFF=1 -DPROBEX_ENABLE_ARM_STRICT_DUMP=1 "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" \
+    -DPROBEX_ENABLE_ARM_APV2_PACED=1 -DPROBEX_SWD_SAMPLE_REQUIRES_ORUNDETECT_OFF=1 -DPROBEX_ENABLE_ARM_STRICT_DUMP=1 "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" \
     tests/arm_dfp_batch_test.c src/target/arm_dap.c src/protocol/tunnel_arm_monitor.c src/protocol/tunnel_arm_native.c src/jtag/jtag_tap.c -o "${WORK}/arm_core_apv2_test"
 "${WORK}/arm_core_apv2_test"
 gcc -DPROBEX_ENABLE_ARM=1 -DPROBEX_ENABLE_ARM_NATIVE_DEBUG=1 -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
     "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" tests/arm_native_dwt_test.c -o "${WORK}/arm_native_dwt_test"
 "${WORK}/arm_native_dwt_test"
 gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
-    -DPROBEX_ARM_MEM_PIPELINE=1 "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" tests/arm_jtag_batch_state_test.c src/target/arm_jtag.c \
+    -DPROBEX_ARM_MEM_PIPELINE=1 -DPROBEX_JTAG_CORE_PAIR=1 "${CORE_INCS[@]}" -I "${FW_DIR}/ports/template" tests/arm_jtag_batch_state_test.c src/target/arm_jtag.c \
     src/jtag/jtag_tap.c -o "${WORK}/arm_jtag_batch_state_test"
 "${WORK}/arm_jtag_batch_state_test"
 gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \

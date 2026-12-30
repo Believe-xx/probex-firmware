@@ -33,6 +33,22 @@ unsigned probex_paced_window_tick(uint32_t clock_hz, unsigned period_us, unsigne
     return clock_hz == 30000000U && tick >= 5U ? tick : 0U;
 }
 
+unsigned probex_paced_apv2_tick(uint32_t clock_hz, unsigned period_us, unsigned words)
+{
+    if (!clock_hz || !words || words > 4U || period_us % words)
+        return 0U;
+    /* Standard packet: 46 clocks, eight stop idles, ten clocks of direction
+     * and phase allowance, plus 2 us of fixed overhead. Keep the same 35%
+     * service reserve as other timer reads. No rounding of group cadence. */
+    const unsigned tick = period_us / words;
+    /* Also reserve a foreground dispatch and USB service turn per word. */
+    if (tick < 20U)
+        return 0U;
+    const unsigned clocks = PROBEX_PACED_SWD_READ_CLOCKS + PROBEX_PACED_SWD_IDLE_MIN + 10U;
+    const uint64_t cost = (uint64_t)clocks * 1000000U + 2ULL * clock_hz;
+    return cost * 100U <= (uint64_t)clock_hz * tick * paced_work_percent ? tick : 0U;
+}
+
 /* Arm IHI 0031G B4.1.1 p.106 and IHI 0074D B4.1.1 p.114 require at
  * least eight low idle clocks before the host stops SWCLK. B4.2.3 still
  * permits WAIT when the preceding posted AP read is outstanding.

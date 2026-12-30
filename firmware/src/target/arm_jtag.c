@@ -192,7 +192,7 @@ static bool dr_frame(unsigned request, uint32_t value, bool capture_data, uint64
         return false;
 #ifdef PROBEX_ARM_REGION_LIMIT
     if (!s_bypass_taps && PROBEX_SWD_MONITOR_ACTIVE()) {
-        if (!PROBEX_JTAG_SCAN35(request, value, response)) return false;
+        if (!PROBEX_JTAG_SCAN35(request, value, capture_data, response)) return false;
         if (!capture_data) *response &= 7U;
         return true;
     }
@@ -461,49 +461,11 @@ arm_jtag_reply_t arm_jtag_exchange(uint8_t flags, uint32_t *value)
     return (flags & 1U) != 0U ? check_status() : ARM_JTAG_REPLY_OK;
 }
 
-static bool configure_ap(unsigned ap, bool increment)
+/* Check CTRL/STAT only after retiring the access that returned WAIT. */
+static bool clear_wait_overrun(uint32_t *fault_status)
 {
-    if (arm_dap_prepare_legacy_tar_high(true, (uint8_t)ap) != PROBER_STATUS_OK)
-        return false;
-    uint32_t value = ap << 24U;
-    if (!word(ARM_JTAG_IR_DPACC, ARM_JTAG_SELECT_W, &value) ||
-        !word(ARM_JTAG_IR_APACC, ARM_JTAG_CS_R, &value))
-        return false;
-#ifdef PROBEX_AP_READY_WAIT_US
-    /* DP power ACK can precede MEM-AP DeviceEn after SWJ switching.
-     * Poll only a completed, clean CSW read. Never retry the data access. */
-    if (!(value & 0x40U)) {
-        uint32_t start = probex_pal_cycles32_now();
-        uint32_t limit = (probex_pal_cycles_hz() / 1000000U) * PROBEX_AP_READY_WAIT_US;
-        do {
-            if (probex_usb_protocol_reset_pending() || check_status() != ARM_JTAG_REPLY_OK ||
-                probex_pal_cycles32_now() - start >= limit)
-                return false;
-            probex_pal_delay_us(250U);
-            if (!word(ARM_JTAG_IR_APACC, ARM_JTAG_CS_R, &value))
-                return false;
-        } while (!(value & 0x40U));
-    }
-#else
-    if (!(value & 0x40U)) return false;
-#endif
-    if (!increment)
-        s_sample_csw = value;
-    value = (value & ~0x37U) | (increment ? 0x12U : 0x02U);
-    if (!word(ARM_JTAG_IR_APACC, ARM_JTAG_CS_W, &value) || check_status() != ARM_JTAG_REPLY_OK)
-        return false;
-    s_ap = increment ? ap : UINT32_MAX;
-    s_sample_owner = increment ? 0U : ap + 1U;
-    return true;
-}
-
-static bool recover_mem_wait(uint8_t *read, uint32_t *fault_status)
-{
-    uint32_t value, status = 0U;
-    /* WAIT discards the incoming request. Capture the preceding access's
-     * result before touching CTRL/STAT or retrying the discarded scan. */
-    if (!instruction(ARM_JTAG_IR_DPACC) || !read_completion(&value, NULL) ||
-        !word(ARM_JTAG_IR_DPACC, ARM_JTAG_CTRL_READ, &status))
+    uint32_t status = 0U;
+    if (!word(ARM_JTAG_IR_DPACC, ARM_JTAG_CTRL_READ, &status))
         return false;
     if (status & (ARM_JTAG_STICKY_ERRORS & ~ARM_JTAG_STICKY_OVERRUN)) {
         if (fault_status)
@@ -521,6 +483,72 @@ static bool recover_mem_wait(uint8_t *read, uint32_t *fault_status)
         return false;
     }
 
+    return true;
+}
+
+static bool read_ready_csw(uint32_t *value)
+{
+#ifdef PROBEX_AP_READY_WAIT_US
+    /* After SWJ switching, DP power ACK can precede both CSW completion
+     * and DeviceEn. Share one deadline. WAIT discards only RDBUFF, so
+     * issue another CSW only after a clean, completed DeviceEn=0 read. */
+    const uint32_t start = probex_pal_cycles32_now();
+    const uint32_t limit = (probex_pal_cycles_hz() / 1000000U) * PROBEX_AP_READY_WAIT_US;
+    bool pending = false;
+    for (;;) {
+        uint64_t rx;
+        if (!pending && (!instruction(ARM_JTAG_IR_APACC) ||
+                         !dr_frame(ARM_JTAG_CS_R, 0U, false, &rx) ||
+                         !response_ok(response_ack(rx)) || !instruction(ARM_JTAG_IR_DPACC)))
+            return false;
+        if (!dr_frame(ARM_JTAG_RDBUFF, 0U, true, &rx))
+            return false;
+        if (response_ok(response_ack(rx))) {
+            if (pending && !clear_wait_overrun(NULL))
+                return false;
+            *value = response_word(rx);
+            if (*value & 0x40U)
+                return true;
+            if (!pending && check_status() != ARM_JTAG_REPLY_OK)
+                return false;
+            pending = false;
+        } else if (response_ack(rx) == ARM_JTAG_ACK_WAIT) {
+            pending = true;
+        } else {
+            return false;
+        }
+        if (probex_usb_protocol_reset_pending() || probex_pal_cycles32_now() - start >= limit)
+            return false;
+        probex_pal_delay_us(250U);
+    }
+#else
+    return word(ARM_JTAG_IR_APACC, ARM_JTAG_CS_R, value) && (*value & 0x40U);
+#endif
+}
+
+static bool configure_ap(unsigned ap, bool increment)
+{
+    if (arm_dap_prepare_legacy_tar_high(true, (uint8_t)ap) != PROBER_STATUS_OK)
+        return false;
+    uint32_t value = ap << 24U;
+    if (!word(ARM_JTAG_IR_DPACC, ARM_JTAG_SELECT_W, &value) || !read_ready_csw(&value))
+        return false;
+    if (!increment)
+        s_sample_csw = value;
+    value = (value & ~0x37U) | (increment ? 0x12U : 0x02U);
+    if (!word(ARM_JTAG_IR_APACC, ARM_JTAG_CS_W, &value) || check_status() != ARM_JTAG_REPLY_OK)
+        return false;
+    s_ap = increment ? ap : UINT32_MAX;
+    s_sample_owner = increment ? 0U : ap + 1U;
+    return true;
+}
+
+static bool recover_mem_wait(uint8_t *read, uint32_t *fault_status)
+{
+    uint32_t value;
+    if (!instruction(ARM_JTAG_IR_DPACC) || !read_completion(&value, NULL) ||
+        !clear_wait_overrun(fault_status))
+        return false;
     if (read)
         probex_store_le32(read, value);
     /* Only tune DRW bursts while the incrementing memory AP is selected.
@@ -695,25 +723,43 @@ probex_status_t arm_jtag_read_regions(uint8_t ap, const probex_arm_region_t *run
 }
 #endif
 
-/* The caller holds the DHCSR window in AP bank 1. A selector write is
- * issued once, even if the core needs more than one DHCSR poll. */
+/* The caller holds AP bank 1. Issue BD1 (DCRSR) only once, even if
+ * S_REGRDY requires more polls. BD0 reads DHCSR and BD2 reads DCRDR. */
+static bool core_post(unsigned offset, const uint8_t *selector)
+{
+    uint64_t response;
+    return arm_jtag_active() && !probex_usb_protocol_reset_pending() &&
+           instruction(ARM_JTAG_IR_APACC) &&
+           (!selector || (dr_frame(2U, *selector, false, &response) && response_ok(response_ack(response)))) &&
+           ap_scan(1U | (offset >> 1U), 0U, NULL, NULL);
+}
+
 probex_status_t arm_jtag_core_read(unsigned offset, uint32_t *value, const uint8_t *selector)
 {
     if (!value || (offset != 0U && offset != 8U) || (offset && selector))
         return PROBER_STATUS_INVALID_ARGUMENT;
-    if (!arm_jtag_active() || probex_usb_protocol_reset_pending())
-        return memory_fault();
-    uint64_t response;
     uint8_t data[4];
-    /* BD1 write = 010, BD0/BD2 read = 001/101 in JTAG-DP request order. */
-    if (!instruction(ARM_JTAG_IR_APACC) ||
-        (selector && (!dr_frame(2U, *selector, false, &response) || !response_ok(response_ack(response)))) ||
-        !ap_scan(1U | (offset >> 1U), 0U, NULL, NULL) ||
-        !drain_read_with_status(data))
+    if (!core_post(offset, selector) || !drain_read_with_status(data))
         return memory_fault();
     *value = probex_load_le32(data);
     return PROBER_STATUS_OK;
 }
+
+#ifdef PROBEX_JTAG_CORE_PAIR
+probex_status_t arm_jtag_core_pair(const uint8_t *selector, uint32_t *dhcsr, uint32_t *data)
+{
+    /* BD2 captures the posted BD0 result. Drain DCRDR with CTRL/STAT
+     * once for both reads. The caller discards data unless HALT and
+     * REGRDY were both set in the matching DHCSR. */
+    uint8_t status[4], value[4];
+    if (!core_post(0U, selector) || !ap_scan(5U, 0U, status, NULL) ||
+        !drain_read_with_status(value))
+        return memory_fault();
+    *dhcsr = probex_load_le32(status);
+    *data = probex_load_le32(value);
+    return PROBER_STATUS_OK;
+}
+#endif
 
 /* One posted APACC per timer tick. The foreground owns fault cleanup. */
 PROBER_DEBUG_RAMFUNC
@@ -772,8 +818,16 @@ static bool mem_burst(unsigned words, const uint8_t *write, uint8_t *read, uint3
             write ? write + 4U * offset : NULL, read ? read + 4U * offset : NULL,
             s_mem_extra_idle, &ack);
         offset += accepted;
-        if (offset == words)
+        if (offset == words) {
+#ifdef PROBEX_JTAG_IDLE_DECAY_WORDS
+            /* A transient WAIT during AP wake-up must not throttle the
+             * rest of the session. Back off only after a clean burst,
+             * never on a retry suffix or a short register transfer. */
+            if (accepted == words && words >= PROBEX_JTAG_IDLE_DECAY_WORDS)
+                s_mem_extra_idle = s_mem_extra_idle > 4U ? s_mem_extra_idle / 2U : 0U;
+#endif
             return true;
+        }
 
         stalled = accepted ? 0U : stalled + 1U;
         if (ack != ARM_JTAG_ACK_WAIT || stalled >= 8U ||

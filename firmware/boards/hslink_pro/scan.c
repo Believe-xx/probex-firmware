@@ -522,6 +522,9 @@ extern unsigned hslink_swd_timed_read_20(uint32_t *word, unsigned transitions);
  * Keep this lookup out of the fixed-clock table and the timer ISR. */
 unsigned probex_hpm_swd_compact_tail(uint32_t hz, unsigned tick_us, bool apv2)
 {
+    /* Only these two clock kernels accept a prepared AP read header. */
+    if (hz != 20000000U && hz != 30000000U)
+        return 0U;
     switch (hz) {
 #define SWD_TAIL_CASE(mhz, low, high) \
     case (mhz) * 1000000U: \
@@ -545,13 +548,16 @@ uint32_t probex_hpm_swd_post_cycles(uint32_t hz)
 }
 
 PROBER_DEBUG_RAMFUNC
-probex_timed_swd_result_t probex_hpm_swd_timed_post(uint32_t *word)
+probex_timed_swd_result_t probex_hpm_swd_timed_post(unsigned lane, uint32_t *word)
 {
     /* A scheduled pause is a clock stop. The normal wire helper already
      * completes non-OK responses, including their turnaround. */
+    /* Foreground APv2 reads also use this packet. A null fixed kernel
+     * selects the cycle-timed scalar phases in swd_wire_phase(). */
+    const uint8_t request = (uint8_t)(3U | (lane << 2U));
     uint8_t ack;
-    if (!s_swd_clock || !swd_wire_packet(s_swd_half, 0x0fU, word, &ack, PROBEX_PACED_SWD_IDLE_MIN, false))
-        return s_swd_clock && ack == SWD_ACK_OK && scan_active() ?
+    if (!swd_wire_packet(s_swd_half, request, word, &ack, PROBEX_PACED_SWD_IDLE_MIN, false))
+        return ack == SWD_ACK_OK && scan_active() ?
             PROBEX_TIMED_SWD_PARITY : PROBEX_TIMED_SWD_UNAVAILABLE;
     return (probex_timed_swd_result_t)ack;
 }

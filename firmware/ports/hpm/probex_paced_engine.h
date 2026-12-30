@@ -30,6 +30,9 @@ typedef struct {
 /** Whole microseconds per word in a prepared Arm window, or zero if unsupported. */
 unsigned probex_paced_window_tick(uint32_t clock_hz, unsigned period_us, unsigned words);
 
+/** Standard SWD packets on a prepared APv2 DRW or BD0..3 window. */
+unsigned probex_paced_apv2_tick(uint32_t clock_hz, unsigned period_us, unsigned words);
+
 /** Cap the in-interrupt alignment wait at 20% of a compact SWD word.
  * The scan budget is 65%, leaving at least 15% for interrupt overhead
  * and foreground work (notably USB submission and frame packing).
