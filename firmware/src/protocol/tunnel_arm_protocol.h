@@ -28,6 +28,13 @@
 #define ARM_OP_STRICT_DUMP          0x0FU
 #define ARM_OP_SAMPLE_STREAM        0x10U
 
+#define ARM_RTT_REQUEST_SIZE 12U
+#define ARM_RTT_APV2_REQUEST_SIZE (ARM_RTT_REQUEST_SIZE + 8U)
+#define ARM_RTT_MONITOR   0x10U
+#define ARM_RTT_JTAG_APV2 0x20U
+#define ARM_RTT_SWD_APV2  0x40U
+#define ARM_RTT_DOWN      0x80U
+
 #ifdef PROBEX_ENABLE_ARM_NATIVE_DEBUG
 uint32_t tunnel_arm_native_actions(void);
 probex_status_t tunnel_arm_native_handle(const probex_session_t *session,
