@@ -10,12 +10,15 @@
 #include "probex_protocol.h"
 #include "wch_clocks.h"
 
-/* Shared SDI/RVSWD capability signature with target output enabled. */
+/* Shared SDI/RVSWD capability signatures with target output enabled. */
 static inline bool wch_cpbr_matches_dual_mode(uint32_t cpbr)
 {
     /* Reserved bits 7:6 and 3:2 also apply to RVSWD. A truncated
      * response with a pulled-up tail must not qualify the ACK exception. */
-    return (cpbr & 0xffff84cdU) == 0x11538401U;
+    const uint32_t masked = cpbr & 0xffff84cdU;
+    return masked == 0x11538401U || /* CH32X315 / CH32V407 */
+           masked == 0x11038401U || /* CH585M */
+           masked == 0x11838401U;   /* CH572D */
 }
 
 #define WCH_SDI_ADDRESS_BITS 7U
