@@ -69,6 +69,8 @@ probex_status_t arm_memap_dmi_stream_xfer(uint32_t address, uint32_t words, cons
 probex_status_t arm_memap_dmi_data0_stream(uint8_t *read_data, const uint8_t *write_data, size_t words,
                                            uint32_t busy_mask, uint32_t error_mask, unsigned poll_limit,
                                            uint32_t *abstractcs, uint32_t *activity_epoch);
+/** Whether the active board supports physical nRESET for ARM_MEMAP_DMI connect-under-reset. */
+bool arm_memap_dmi_under_reset_supported(void);
 /** UnderReset phase 1: assert nRESET low, ensure DAP/AP#0 ready, write DMCONTROL 0x1 -> 0x9. */
 probex_status_t arm_memap_dmi_under_reset_prepare(void);
 /** UnderReset phase 2: release nRESET high. */
@@ -164,6 +166,10 @@ static inline probex_status_t arm_memap_dmi_data0_stream(uint8_t *read_data, con
     (void)abstractcs;
     (void)activity_epoch;
     return PROBER_STATUS_UNAVAILABLE;
+}
+static inline bool arm_memap_dmi_under_reset_supported(void)
+{
+    return false;
 }
 static inline probex_status_t arm_memap_dmi_under_reset_prepare(void)
 {

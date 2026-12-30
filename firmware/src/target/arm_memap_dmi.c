@@ -601,6 +601,11 @@ probex_status_t arm_memap_dmi_burst(uint32_t dm_reg, uint32_t words, const uint8
     return PROBER_STATUS_OK;
 }
 
+bool arm_memap_dmi_under_reset_supported(void)
+{
+    return probex_board_info()->target_reset_supported;
+}
+
 probex_status_t arm_memap_dmi_under_reset_prepare(void)
 {
     if (!probex_board_info()->target_reset_supported) {

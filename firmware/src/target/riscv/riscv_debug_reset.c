@@ -20,9 +20,15 @@ static probex_status_t segmented_reset_assert(riscv_ndm_reset_t *reset, bool har
         return PROBER_STATUS_INVALID_STATE;
     }
 #if PROBEX_ENABLE_ARM
-    /* On ARM_MEMAP_DMI with halt_after_reset, use the physical nRESET +
-     * setresethaltreq (DMCONTROL 0x1 -> 0x9) connect-under-reset sequence. */
-    if (halt_after_reset && debug_transport_get_status().type == DEBUG_TRANSPORT_ARM_MEMAP_DMI) {
+    /* On ARM_MEMAP_DMI with explicit system reset-and-halt (!hart_reset),
+     * use the physical nRESET + setresethaltreq (DMCONTROL 0x1 -> 0x9)
+     * connect-under-reset sequence when the board can drive nRESET.
+     * Per-hart reset (hart_reset == true) stays on the standard
+     * DMCONTROL.hartreset path below so hartsel is preserved and no
+     * board-wide reset is asserted. */
+    if (!hart_reset && halt_after_reset &&
+        debug_transport_get_status().type == DEBUG_TRANSPORT_ARM_MEMAP_DMI &&
+        arm_memap_dmi_under_reset_supported()) {
         const debug_transport_status_t transport = debug_transport_get_status();
         memset(reset, 0, sizeof(*reset));
         reset->dmcontrol_base = DMCONTROL_DMACTIVE;
@@ -502,19 +508,6 @@ probex_status_t riscv_debug_reset_hart(bool halt_after_reset, riscv_hart_status_
     bool reset_attempted = false;
     probex_status_t cleanup_status = PROBER_STATUS_OK;
     probex_status_t cleanup_step;
-#if PROBEX_ENABLE_ARM
-    if (halt_after_reset && debug_transport_get_status().type == DEBUG_TRANSPORT_ARM_MEMAP_DMI) {
-        probex_status_t ur_status = arm_memap_dmi_connect_under_reset(10000U, &dmstatus);
-        rd_invalidate_context();
-        if (ur_status == PROBER_STATUS_OK) {
-            g_rd_context_restore_failed = false;
-            g_rd_debug.info.dmstatus = dmstatus;
-            g_rd_debug.info.capabilities |= RISCV_DEBUG_CAP_HART_RESET;
-        }
-        rd_fill_hart_status(dmstatus, hart_status);
-        return ur_status;
-    }
-#endif
     probex_status_t status = rd_refresh_dm_info();
 
     if (status != PROBER_STATUS_OK) {

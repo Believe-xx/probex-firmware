@@ -37,6 +37,7 @@ static probex_board_info_t s_board = {
 };
 
 static bool s_reset_low;
+static uint32_t s_nrst_assert_count;
 static bool s_usb_reset;
 static uint32_t s_delay_us_total;
 static uint32_t s_last_delay_us;
@@ -85,6 +86,14 @@ static uint8_t s_tinfo_progbuf_cmderr = 3U;  /* 3=illegal insn, 2=unsupported, 0
 static uint32_t s_tinfo_val;
 static uint32_t s_tselect_max = 8U;
 static bool s_tdata1_keep_type2;
+static bool s_mock_multi_hart;
+static bool s_mock_hartreset_supported;
+static bool s_mock_ndmreset_supported;
+static uint32_t s_mock_selected_hart;
+static bool s_hart_halted[2];
+static bool s_hart_havereset[2];
+static bool s_hart_reset_asserted[2];
+static bool s_ndm_reset_asserted;
 
 /* Event log for UnderReset sequencing */
 enum {
@@ -120,6 +129,7 @@ static void reset_mock_state(void)
     memset(s_events, 0, sizeof(s_events));
     s_event_count = 0U;
     s_reset_low = false;
+    s_nrst_assert_count = 0U;
     s_usb_reset = false;
     s_delay_us_total = 0U;
     s_last_delay_us = 0U;
@@ -165,6 +175,14 @@ static void reset_mock_state(void)
     s_tinfo_val = 0U;
     s_tselect_max = 8U;
     s_tdata1_keep_type2 = false;
+    s_mock_multi_hart = false;
+    s_mock_hartreset_supported = false;
+    s_mock_ndmreset_supported = false;
+    s_mock_selected_hart = 0U;
+    memset(s_hart_halted, 0, sizeof(s_hart_halted));
+    memset(s_hart_havereset, 0, sizeof(s_hart_havereset));
+    memset(s_hart_reset_asserted, 0, sizeof(s_hart_reset_asserted));
+    s_ndm_reset_asserted = false;
     for (uint32_t i = 0U; i < 1024U; ++i) {
         s_sba_mem[i] = 0x10000000U + i * 0x0101U;
     }
@@ -174,6 +192,20 @@ static void reset_mock_state(void)
 static uint32_t mock_dm_read_reg(uint32_t dm_reg)
 {
     if (dm_reg == DMI_DM_DMSTATUS) {
+        if (s_mock_multi_hart) {
+            const uint32_t h = s_mock_selected_hart & 1U;
+            uint32_t st = DMSTATUS_AUTHENTICATED | DMSTATUS_VERSION_0_13;
+            if (s_hart_halted[h]) {
+                st |= DMSTATUS_ANYHALTED | DMSTATUS_ALLHALTED;
+            } else {
+                st |= DMSTATUS_ANYRUNNING | (1UL << 11); /* ALLRUNNING */
+            }
+            if (s_hart_havereset[h]) {
+                st |= DMSTATUS_ANYHAVERESET | (1UL << 18); /* ALLHAVERESET */
+            }
+            log_event(EV_DMSTAT_READ, st);
+            return st;
+        }
         if (s_dmstat_poll_countdown > 0U) {
             --s_dmstat_poll_countdown;
             log_event(EV_DMSTAT_READ, DMSTATUS_AUTHENTICATED | DMSTATUS_VERSION_0_13 | DMSTATUS_ANYRUNNING);
@@ -214,6 +246,44 @@ static void mock_dm_write_reg(uint32_t dm_reg, uint32_t val)
 {
     if (dm_reg == DMI_DM_DMCONTROL) {
         log_event(EV_DMCTL_WRITE, val);
+        if (s_mock_multi_hart) {
+            const uint32_t hartsel = (val >> 16U) & 1U;
+            s_mock_selected_hart = hartsel;
+            uint32_t stored = (val & ~(DMCONTROL_HARTSEL_MASK | DMCONTROL_ACKHAVERESET |
+                                       DMCONTROL_SETRESETHALTREQ | DMCONTROL_CLRRESETHALTREQ)) |
+                              (hartsel << 16U);
+            if (!s_mock_hartreset_supported) {
+                stored &= ~DMCONTROL_HARTRESET;
+            }
+            if (!s_mock_ndmreset_supported) {
+                stored &= ~DMCONTROL_NDMRESET;
+            }
+            if ((val & DMCONTROL_ACKHAVERESET) != 0U) {
+                s_hart_havereset[hartsel] = false;
+            }
+            if (s_mock_hartreset_supported) {
+                if ((stored & DMCONTROL_HARTRESET) != 0U) {
+                    s_hart_reset_asserted[hartsel] = true;
+                } else if (s_hart_reset_asserted[hartsel]) {
+                    s_hart_reset_asserted[hartsel] = false;
+                    s_hart_havereset[hartsel] = true;
+                    s_hart_halted[hartsel] = (stored & DMCONTROL_HALTREQ) != 0U;
+                }
+            }
+            if (s_mock_ndmreset_supported) {
+                if ((stored & DMCONTROL_NDMRESET) != 0U) {
+                    s_ndm_reset_asserted = true;
+                } else if (s_ndm_reset_asserted) {
+                    s_ndm_reset_asserted = false;
+                    for (unsigned h = 0U; h < 2U; ++h) {
+                        s_hart_havereset[h] = true;
+                        s_hart_halted[h] = (stored & DMCONTROL_HALTREQ) != 0U;
+                    }
+                }
+            }
+            s_dm_regs[dm_reg] = stored;
+            return;
+        }
         s_dm_regs[dm_reg] = val;
         return;
     }
@@ -347,6 +417,7 @@ bool probex_board_target_reset(uint8_t op, bool *asserted)
 {
     if (op == 1U) {
         s_reset_low = true;
+        ++s_nrst_assert_count;
         log_event(EV_NRST_LOW, 0U);
     } else if (op == 2U) {
         s_reset_low = false;
@@ -882,11 +953,12 @@ static void test_under_reset_setresethaltreq(void)
     debug_transport_init();
     assert(debug_transport_configure(DEBUG_TRANSPORT_ARM_MEMAP_DMI, 20000000U) == PROBER_STATUS_OK);
 
-    /* Clear setup events so we inspect the exact UnderReset sequence. */
+    /* 1) Explicit connect-under-reset single-shot helper sequence. */
     s_event_count = 0U;
-    riscv_hart_status_t hart = {0};
-    assert(riscv_debug_reset_hart(true, &hart) == PROBER_STATUS_OK);
-    assert((hart.dmstatus & DMSTATUS_ALLHALTED) != 0U);
+    uint32_t dmstatus = 0U;
+    assert(arm_memap_dmi_connect_under_reset(10000U, &dmstatus) == PROBER_STATUS_OK);
+    assert((dmstatus & DMSTATUS_ALLHALTED) != 0U);
+    assert(s_nrst_assert_count == 1U);
     assert(!s_reset_low);
     assert(s_last_delay_us >= 1000U);
 
@@ -901,12 +973,13 @@ static void test_under_reset_setresethaltreq(void)
     assert(s_events[i].kind == EV_DMCTL_WRITE && s_events[i].val == 0x00000005U); ++i;
     assert(s_events[i].kind == EV_DMSTAT_READ);
 
-    /* Also test segmented ndm_assert -> deassert -> observe path */
+    /* 2) Explicit system reset-and-halt (ndm_assert, hart_reset=false) uses physical nRESET (method 5). */
     s_event_count = 0U;
     s_dmstat_poll_countdown = 1U;
     riscv_ndm_reset_t rst = {0};
+    riscv_hart_status_t hart = {0};
     assert(riscv_debug_ndm_assert(&rst, true) == PROBER_STATUS_OK);
-    assert(rst.method == 5U && s_reset_low);
+    assert(rst.method == 5U && s_reset_low && s_nrst_assert_count == 2U);
     assert(riscv_debug_ndm_deassert(&rst) == PROBER_STATUS_OK);
     assert(!s_reset_low);
     assert(riscv_debug_ndm_observe(&rst, &hart) == PROBER_STATUS_BUSY);
@@ -914,6 +987,152 @@ static void test_under_reset_setresethaltreq(void)
     assert((hart.dmstatus & DMSTATUS_ALLHALTED) != 0U && rst.attempted == 0U);
     debug_transport_release();
     printf("  [PASS] test_under_reset_setresethaltreq\n");
+}
+
+static void assert_all_dmcontrol_writes_select_hart(uint32_t expected_hart)
+{
+    unsigned dmctl_writes = 0U;
+    for (unsigned idx = 0U; idx < s_event_count; ++idx) {
+        if (s_events[idx].kind == EV_DMCTL_WRITE) {
+            const uint32_t val = s_events[idx].val;
+            assert(((val >> 16U) & 0x3FFU) == expected_hart);
+            assert((val & (DMCONTROL_NDMRESET | DMCONTROL_SETRESETHALTREQ | DMCONTROL_CLRRESETHALTREQ)) == 0U);
+            ++dmctl_writes;
+        }
+    }
+    assert(dmctl_writes >= 2U);
+}
+
+static void test_per_hart_reset_direct_hart1(void)
+{
+    riscv_hart_status_t hart = {0};
+
+    reset_mock_state();
+    s_mock_multi_hart = true;
+    s_mock_hartreset_supported = true;
+    s_mock_ndmreset_supported = true;
+    s_hart_halted[0] = false;
+    s_hart_halted[1] = false;
+
+    debug_transport_init();
+    assert(debug_transport_configure(DEBUG_TRANSPORT_ARM_MEMAP_DMI, 20000000U) == PROBER_STATUS_OK);
+    assert(riscv_debug_get_info(NULL) == PROBER_STATUS_OK);
+    assert(riscv_debug_select_hart(1U, &hart) == PROBER_STATUS_OK);
+    assert(hart.hart_index == 1U && (hart.flags & RISCV_HART_STATUS_RUNNING) != 0U);
+
+    s_event_count = 0U;
+    s_nrst_assert_count = 0U;
+    memset(&hart, 0, sizeof(hart));
+    assert(riscv_debug_reset_hart(true, &hart) == PROBER_STATUS_OK);
+
+    /* Hart 1 halted and reported; hart 0 untouched; physical nRESET never asserted. */
+    assert(hart.hart_index == 1U);
+    assert((hart.flags & RISCV_HART_STATUS_HALTED) != 0U);
+    assert(g_rd_debug.info.selected_hart == 1U);
+    assert(s_hart_halted[1] && !s_hart_havereset[1]); /* acknowledged on cleanup */
+    assert(!s_hart_halted[0] && !s_hart_havereset[0]);
+    assert(s_nrst_assert_count == 0U && !s_reset_low);
+    assert_all_dmcontrol_writes_select_hart(1U);
+
+    debug_transport_release();
+    printf("  [PASS] test_per_hart_reset_direct_hart1\n");
+}
+
+static void test_per_hart_reset_segmented_hart1(void)
+{
+    riscv_ndm_reset_t rst = {0};
+    riscv_hart_status_t hart = {0};
+
+    reset_mock_state();
+    s_mock_multi_hart = true;
+    s_mock_hartreset_supported = true;
+    s_mock_ndmreset_supported = true;
+    s_hart_halted[0] = false;
+    s_hart_halted[1] = false;
+
+    debug_transport_init();
+    assert(debug_transport_configure(DEBUG_TRANSPORT_ARM_MEMAP_DMI, 20000000U) == PROBER_STATUS_OK);
+    assert(riscv_debug_get_info(NULL) == PROBER_STATUS_OK);
+    assert(riscv_debug_select_hart(1U, &hart) == PROBER_STATUS_OK);
+    assert(hart.hart_index == 1U && (hart.flags & RISCV_HART_STATUS_RUNNING) != 0U);
+
+    s_event_count = 0U;
+    s_nrst_assert_count = 0U;
+    memset(&hart, 0, sizeof(hart));
+
+    assert(riscv_debug_hart_reset_assert(&rst, true) == PROBER_STATUS_OK);
+    assert(rst.method == 1U);
+    assert(rst.hart_index == 1U);
+    assert(rst.dmcontrol_base == (DMCONTROL_DMACTIVE | (1UL << 16U)));
+    assert(s_nrst_assert_count == 0U && !s_reset_low);
+
+    assert(riscv_debug_ndm_deassert(&rst) == PROBER_STATUS_OK);
+    assert(s_nrst_assert_count == 0U && !s_reset_low);
+
+    assert(riscv_debug_ndm_observe(&rst, &hart) == PROBER_STATUS_OK);
+    assert(hart.hart_index == 1U);
+    assert((hart.flags & RISCV_HART_STATUS_HALTED) != 0U);
+    assert(rst.attempted == 0U);
+    assert(riscv_debug_ndm_cleanup(&rst) == PROBER_STATUS_OK);
+
+    /* Hart 1 halted and reported; hart 0 untouched; physical nRESET never asserted. */
+    assert(s_hart_halted[1] && !s_hart_havereset[1]);
+    assert(!s_hart_halted[0] && !s_hart_havereset[0]);
+    assert(s_nrst_assert_count == 0U && !s_reset_low);
+    assert_all_dmcontrol_writes_select_hart(1U);
+
+    debug_transport_release();
+    printf("  [PASS] test_per_hart_reset_segmented_hart1\n");
+}
+
+static void test_per_hart_reset_unsupported_no_physical_reset(void)
+{
+    riscv_ndm_reset_t rst = {0};
+    riscv_hart_status_t hart = {0};
+
+    reset_mock_state();
+    s_mock_multi_hart = true;
+    s_mock_hartreset_supported = false;
+    s_mock_ndmreset_supported = false;
+    s_hart_halted[0] = false;
+    s_hart_halted[1] = false;
+
+    debug_transport_init();
+    assert(debug_transport_configure(DEBUG_TRANSPORT_ARM_MEMAP_DMI, 20000000U) == PROBER_STATUS_OK);
+    assert(riscv_debug_get_info(NULL) == PROBER_STATUS_OK);
+    assert(riscv_debug_select_hart(1U, &hart) == PROBER_STATUS_OK);
+
+    /* 1) Direct per-hart reset reports UNAVAILABLE without asserting nRESET or halting either hart. */
+    s_event_count = 0U;
+    s_nrst_assert_count = 0U;
+    memset(&hart, 0, sizeof(hart));
+    assert(riscv_debug_reset_hart(true, &hart) == PROBER_STATUS_UNAVAILABLE);
+    assert(hart.hart_index == 1U && g_rd_debug.info.selected_hart == 1U);
+    assert(!s_hart_halted[0] && !s_hart_halted[1]);
+    assert(s_nrst_assert_count == 0U && !s_reset_low);
+
+    /* 2) Direct per-hart reset still refuses board-wide reset even if DMCONTROL.ndmreset exists. */
+    s_mock_ndmreset_supported = true;
+    s_event_count = 0U;
+    s_nrst_assert_count = 0U;
+    assert(riscv_debug_reset_hart(true, &hart) == PROBER_STATUS_UNAVAILABLE);
+    assert(!s_hart_halted[0] && !s_hart_halted[1]);
+    assert(!s_hart_havereset[0] && !s_hart_havereset[1]);
+    assert(s_nrst_assert_count == 0U && !s_reset_low);
+
+    /* 3) Segmented per-hart reset with unsupported hartreset/ndmreset reports UNAVAILABLE without nRESET. */
+    s_mock_ndmreset_supported = false;
+    s_event_count = 0U;
+    s_nrst_assert_count = 0U;
+    memset(&rst, 0, sizeof(rst));
+    assert(riscv_debug_hart_reset_assert(&rst, true) == PROBER_STATUS_UNAVAILABLE);
+    assert(rst.hart_index == 1U);
+    assert(riscv_debug_ndm_cleanup(&rst) == PROBER_STATUS_OK);
+    assert(!s_hart_halted[0] && !s_hart_halted[1]);
+    assert(s_nrst_assert_count == 0U && !s_reset_low);
+
+    debug_transport_release();
+    printf("  [PASS] test_per_hart_reset_unsupported_no_physical_reset\n");
 }
 
 static void test_dcsr_progbuf_fallback(void)
@@ -1116,11 +1335,14 @@ int main(void)
     test_sbadata0_burst();
     test_sbadata0_full_packet_burst();
     test_under_reset_setresethaltreq();
+    test_per_hart_reset_direct_hart1();
+    test_per_hart_reset_segmented_hart1();
+    test_per_hart_reset_unsupported_no_physical_reset();
     test_dcsr_progbuf_fallback();
     test_fence_i_misa_progbuf_fallback();
     test_get_trigger_optional_tdata3();
     test_trigger_progbuf_ag32_probe_and_flash_bp();
     test_trigger_tinfo_fatal_error_propagates();
-    printf("ALL ARM_MEMAP_DMI tests PASSED (10/10 suites).\n");
+    printf("ALL ARM_MEMAP_DMI tests PASSED (13/13 suites).\n");
     return 0;
 }
