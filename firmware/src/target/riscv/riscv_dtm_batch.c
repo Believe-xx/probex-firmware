@@ -119,6 +119,19 @@ static probex_status_t dmi_transaction(uint8_t operation, uint32_t address, uint
             }
             return status;
         }
+
+#if PROBEX_ENABLE_ARM
+        if (transport.type == DEBUG_TRANSPORT_ARM_MEMAP_DMI) {
+            uint8_t resp = RISCV_DTM_DMI_RESPONSE_FAILED;
+            ++g_dtm_activity_epoch;
+            status = arm_memap_dmi_dmi_op(operation == RISCV_DMI_OP_WRITE, address, write_data, read_data, &resp);
+            g_dtm.info.last_dmi_response = resp;
+            g_dtm.info.dmistat = resp;
+            if (dmi_response != NULL)
+                *dmi_response = resp;
+            return status;
+        }
+#endif
     }
 
     if (!g_dtm_rtt_dmi_bound &&
@@ -967,7 +980,11 @@ probex_status_t riscv_dtm_dmi_job(const riscv_dtm_dmi_job_request_t *requests,
         return status;
     /* WCH has no JTAG IR. Let run control use its scalar DMI path. */
     const debug_transport_type_t type = debug_transport_get_status().type;
-    if (type == DEBUG_TRANSPORT_WCH_SDI || type == DEBUG_TRANSPORT_WCH_RVSWD)
+    if (type == DEBUG_TRANSPORT_WCH_SDI || type == DEBUG_TRANSPORT_WCH_RVSWD
+#if PROBEX_ENABLE_ARM
+        || type == DEBUG_TRANSPORT_ARM_MEMAP_DMI
+#endif
+    )
         return PROBER_STATUS_UNAVAILABLE;
     status = dtm_select_ir(RISCV_JTAG_IR_DMI);
     if (status != PROBER_STATUS_OK)
@@ -1170,6 +1187,13 @@ probex_status_t riscv_dtm_direct_data0_stream(uint8_t *read_data, const uint8_t 
         return status;
     if (!debug_transport_is_direct_dmi(transport.type) || !g_dtm.info.discovered)
         return PROBER_STATUS_INVALID_STATE;
+
+#if PROBEX_ENABLE_ARM
+    if (transport.type == DEBUG_TRANSPORT_ARM_MEMAP_DMI) {
+        return arm_memap_dmi_data0_stream(read_data, write_data, words, busy_mask, error_mask,
+                                          poll_limit, abstractcs, &g_dtm_activity_epoch);
+    }
+#endif
 
 #if PROBEX_ENABLE_WCH && defined(PROBEX_WCH_PIO)
     if (transport.type == DEBUG_TRANSPORT_WCH_RVSWD && poll_limit && abstractcs && words) {

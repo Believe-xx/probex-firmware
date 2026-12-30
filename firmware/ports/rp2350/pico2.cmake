@@ -53,7 +53,11 @@ set_source_files_properties(${port_sources} PROPERTIES COMPILE_OPTIONS "-Wall;-W
 # intact by sizing setup and command handlers separately from the timed
 # DMI, sampling and PIO paths.
 set_property(SOURCE src/protocol/riscv/tunnel_riscv.c src/protocol/riscv/tunnel_rv32_native.c
-    src/protocol/tunnel_control.c src/protocol/tunnel_reset.c src/target/riscv/riscv_debug_trigger.c
+    src/protocol/tunnel_arm_native.c src/protocol/tunnel_control.c src/protocol/tunnel_jtag.c
+    src/protocol/tunnel_reset.c src/protocol/tunnel_wch.c src/target/arm_memap_dmi.c
+    src/target/debug_transport.c src/target/probex_pin_arbiter.c src/target/reset_transaction.c
+    src/target/riscv/riscv_debug_reset.c src/target/riscv/riscv_debug_trigger.c
+    src/usb/probex_usb_descriptors.c
     APPEND PROPERTY COMPILE_OPTIONS -Os)
 add_executable(probex ${PROBEX_CORE_C_SOURCES} ${PROBEX_PORTABLE_MEM_SOURCE}
     boards/common/swd_wire.c ${port_sources}

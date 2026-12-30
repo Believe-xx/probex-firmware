@@ -1127,7 +1127,8 @@ probex_status_t rd_refresh_dm_info(void)
     }
 
     /* Cache only for this DM discovery. rd_invalidate_context clears the map. */
-    if (debug_transport_is_direct_dmi(debug_transport_get_status().type)) {
+    const debug_transport_type_t type = debug_transport_get_status().type;
+    if (type == DEBUG_TRANSPORT_WCH_SDI || type == DEBUG_TRANSPORT_WCH_RVSWD) {
         uint32_t chip;
         uint8_t response;
         if (riscv_dtm_dmi_read(0x7FU, &chip, &response) == PROBER_STATUS_OK && response == 0U)
@@ -2405,7 +2406,87 @@ static probex_status_t read_register_snapshot_item(riscv_debug_register_batch_t 
     return status;
 }
 
-PROBER_DEBUG_RAMFUNC __attribute__((optimize("Os")))
+PROBER_DEBUG_COLD_RAMFUNC __attribute__((noinline))
+probex_status_t rd_progbuf_csr_access(uint16_t csr, uint64_t *value, bool write)
+{
+    uint64_t saved_s0 = 0U;
+    uint32_t abstractcs = 0U;
+    uint8_t op_cmderr = 0U;
+    probex_status_t status;
+    probex_status_t restore_status;
+
+    if (g_rd_debug.info.progbufsize < 2U || g_rd_debug.info.datacount < 1U) {
+        return PROBER_STATUS_UNAVAILABLE;
+    }
+    status = rd_clear_abstract_error();
+    if (status != PROBER_STATUS_OK) {
+        return status;
+    }
+    status = rd_abstract_read_register_raw(GPR_S0_ABSTRACT_REGNO, 4U, &saved_s0);
+    if (status != PROBER_STATUS_OK) {
+        return status;
+    }
+    if (write) {
+        status = rd_abstract_write_register_raw(GPR_S0_ABSTRACT_REGNO, 4U, (uint32_t)*value, false);
+        if (status != PROBER_STATUS_OK) {
+            op_cmderr = g_rd_debug.info.last_cmderr;
+            goto restore;
+        }
+    }
+    /* RV32 progbuf CSR access via s0 (x8):
+     *   read:  csrrs s0, csr, x0  ((csr << 20) | 0x00002473)
+     *   write: csrrw x0, csr, s0  ((csr << 20) | 0x00041073) */
+    const uint32_t insn = write
+                              ? (((uint32_t)csr << 20U) | 0x00041073UL)
+                              : (((uint32_t)csr << 20U) | 0x00002473UL);
+    status = rd_dmi_write(DMI_DM_PROGBUF0, insn);
+    if (status == PROBER_STATUS_OK) {
+        status = rd_dmi_write(DMI_DM_PROGBUF0 + 1U, RISCV_INSN_EBREAK);
+    }
+    if (status == PROBER_STATUS_OK) {
+        status = rd_dmi_write(DMI_DM_COMMAND, (2UL << COMMAND_AARSIZE_SHIFT) | COMMAND_POSTEXEC);
+    }
+    if (status == PROBER_STATUS_OK) {
+        status = rd_wait_abstract_idle(&abstractcs);
+    }
+    if (status == PROBER_STATUS_OK) {
+        op_cmderr = (uint8_t)((abstractcs & ABSTRACTCS_CMDERR_MASK) >> 8U);
+        g_rd_debug.info.last_cmderr = op_cmderr;
+        status = rd_map_cmderr(op_cmderr);
+        if (op_cmderr != 0U) {
+            (void)rd_dmi_write(DMI_DM_ABSTRACTCS, ABSTRACTCS_CMDERR_MASK);
+        }
+    }
+    if (status == PROBER_STATUS_OK && !write) {
+        status = rd_abstract_read_register_raw(GPR_S0_ABSTRACT_REGNO, 4U, value);
+        if (status != PROBER_STATUS_OK) {
+            op_cmderr = g_rd_debug.info.last_cmderr;
+        }
+    }
+restore:
+    (void)rd_clear_abstract_error();
+    restore_status = rd_abstract_write_register_raw(GPR_S0_ABSTRACT_REGNO, 4U, saved_s0, false);
+    if (restore_status != PROBER_STATUS_OK) {
+        rd_invalidate_context();
+        return restore_status;
+    }
+    if (status != PROBER_STATUS_OK && op_cmderr != 0U) {
+        /* Preserve the failing CSR command's cmderr across s0 restore. */
+        g_rd_debug.info.last_cmderr = op_cmderr;
+    }
+    return status;
+}
+
+PROBER_DEBUG_COLD_RAMFUNC __attribute__((noinline))
+static probex_status_t rd_progbuf_csr_fallback(uint16_t regno, uint8_t width_bytes, uint64_t *value, bool write)
+{
+    if (g_rd_debug.info.last_cmderr != 2U || width_bytes != 4U || g_rd_debug.info.progbufsize < 2U) {
+        return PROBER_STATUS_UNAVAILABLE;
+    }
+    return rd_progbuf_csr_access(regno, value, write);
+}
+
+PROBER_DEBUG_RAMFUNC __attribute__((optimize("Os"), noinline))
 static probex_status_t register_batch_item(uint16_t regno, uint8_t width_bytes, uint64_t *value, bool write, riscv_debug_register_batch_t *batch, uint32_t next_regno)
 {
     uint32_t dmstatus = 0U;
@@ -2452,6 +2533,12 @@ static probex_status_t register_batch_item(uint16_t regno, uint8_t width_bytes, 
         status = read_register_snapshot_item(batch, regno, width_bytes, value, prepared, next_regno);
     } else {
         status = rd_abstract_read_register_prepared(regno, width_bytes, value, prepared, batch != NULL);
+    }
+    /* Some DMs (e.g. AG32/Nuclei DM 0.13) do not support abstract CSR access
+     * (cmderr=2 "not supported") for CSRs like dcsr (0x7B0) while providing a
+     * Program Buffer. Fall back transparently via progbuf on RV32. */
+    if (status == PROBER_STATUS_UNAVAILABLE && regno < 0x1000U) {
+        status = rd_progbuf_csr_fallback(regno, width_bytes, value, write);
     }
     if ((status == PROBER_STATUS_OK) && (width_bytes == 8U)) {
         /* Transfer width does not establish hart XLEN (RV32+D). */
@@ -2572,12 +2659,23 @@ probex_status_t riscv_debug_resume(riscv_hart_status_t *hart_status)
     return status;
 }
 
+static probex_status_t step_dcsr_access(uint8_t width, uint64_t *value, bool write)
+{
+    probex_status_t status = write
+        ? rd_abstract_write_register_raw(CSR_DCSR, width, *value, false)
+        : rd_abstract_read_register_raw(CSR_DCSR, width, value);
+    if (status == PROBER_STATUS_UNAVAILABLE) {
+        status = rd_progbuf_csr_fallback(CSR_DCSR, width, value, write);
+    }
+    return status;
+}
+
 static probex_status_t step_with_dcsr(uint8_t width, uint64_t dcsr, bool interrupts_enabled,
                                       riscv_debug_trigger_owner_t *owner, bool *resume_requested,
                                       riscv_hart_status_t *hart_status)
 {
     uint32_t dmstatus = 0U;
-    const uint64_t step_dcsr = (dcsr & ~DCSR_STEPIE) | DCSR_STEP | (interrupts_enabled ? DCSR_STEPIE : 0U);
+    uint64_t step_dcsr = (dcsr & ~DCSR_STEPIE) | DCSR_STEP | (interrupts_enabled ? DCSR_STEPIE : 0U);
     const uint32_t generation = owner != NULL ? owner->generation : g_rd_debug.info.transport_generation;
     const uint32_t hart = owner != NULL ? owner->hart : g_rd_debug.info.selected_hart;
     const uint8_t dm_version = g_rd_debug.info.dm_version;
@@ -2587,7 +2685,7 @@ static probex_status_t step_with_dcsr(uint8_t width, uint64_t dcsr, bool interru
         status = riscv_debug_check_trigger_owner(owner, NULL);
         if (status != PROBER_STATUS_OK)
             return status;
-        status = rd_abstract_write_register_raw(CSR_DCSR, width, step_dcsr, false);
+        status = step_dcsr_access(width, &step_dcsr, true);
     } else {
         status = riscv_debug_write_register(CSR_DCSR, width, step_dcsr);
     }
@@ -2606,7 +2704,7 @@ static probex_status_t step_with_dcsr(uint8_t width, uint64_t dcsr, bool interru
     }
     uint64_t stopped_dcsr;
     if (cleanup_status == PROBER_STATUS_OK) {
-        cleanup_status = rd_abstract_read_register_raw(CSR_DCSR, width, &stopped_dcsr);
+        cleanup_status = step_dcsr_access(width, &stopped_dcsr, false);
     }
     if (status == PROBER_STATUS_OK && cleanup_status == PROBER_STATUS_OK && ((stopped_dcsr >> 6U) & 7U) == 3U) {
         /* A halt request can beat single-step before the hart executes. */
@@ -2616,7 +2714,7 @@ static probex_status_t step_with_dcsr(uint8_t width, uint64_t dcsr, bool interru
         cleanup_status = PROBER_STATUS_INVALID_STATE;
     if (cleanup_status == PROBER_STATUS_OK) {
         stopped_dcsr = (stopped_dcsr & ~(DCSR_STEP | DCSR_STEPIE)) | (dcsr & DCSR_STEPIE);
-        cleanup_status = rd_abstract_write_register_raw(CSR_DCSR, width, stopped_dcsr, false);
+        cleanup_status = step_dcsr_access(width, &stopped_dcsr, true);
     }
     if (cleanup_status != PROBER_STATUS_OK) {
         g_rd_context_restore_failed = true;

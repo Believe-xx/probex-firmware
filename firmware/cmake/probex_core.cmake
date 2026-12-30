@@ -37,6 +37,7 @@ set(PROBEX_CORE_C_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/../src/target/debug_transport.c"
     "${CMAKE_CURRENT_LIST_DIR}/../src/target/arm_dap.c"
     "${CMAKE_CURRENT_LIST_DIR}/../src/target/arm_jtag.c"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/target/arm_memap_dmi.c"
     "${CMAKE_CURRENT_LIST_DIR}/../src/target/wch_sdi.c"
     "${CMAKE_CURRENT_LIST_DIR}/../src/target/wch_rvswd.c"
     "${CMAKE_CURRENT_LIST_DIR}/../src/target/reset_transaction.c"

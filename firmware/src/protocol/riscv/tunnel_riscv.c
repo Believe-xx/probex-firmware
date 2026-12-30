@@ -68,8 +68,8 @@ static probex_status_t encode_trigger(tunnel_reply_t *reply, uint8_t opcode, con
     return PROBER_STATUS_OK;
 }
 
-/* Lite keeps the dispatch loop in ILM. Capability queries and trigger
- * management are independent commands, never part of a scan or sample. */
+/* Lite keeps the dispatch loop in ILM. Discovery, reset, hart control,
+ * fencing and trigger commands run outside timed scans and sampling. */
 #ifdef PROBEX_DAP_ILM_SHARED
 #define PROBEX_SETUP_COMMAND __attribute__((noinline, section(".setup_command")))
 #else
@@ -107,7 +107,12 @@ static probex_status_t handle_get_interface_info(const tunnel_frame_t *request, 
     const bool direct_dmi = debug_transport_is_direct_dmi(transport.type);
     const bool direct_dm = direct_dm_supported(transport.type);
     probex_store_le32(&reply->body[7], direct_dmi ?
-        TUNNEL_RISCV_CAPS_DIRECT_DMI | (direct_dm ? TUNNEL_RISCV_CAPS_DIRECT_DM : 0U) : TUNNEL_RISCV_CAPABILITIES);
+        TUNNEL_RISCV_CAPS_DIRECT_DMI |
+        (direct_dm ? TUNNEL_RISCV_CAPS_DIRECT_DM : 0U)
+#if PROBEX_ENABLE_ARM
+        | (transport.type == DEBUG_TRANSPORT_ARM_MEMAP_DMI ? TUNNEL_RISCV_CAP_DMI_RESET : 0U)
+#endif
+        : TUNNEL_RISCV_CAPABILITIES);
     probex_store_le32(&reply->body[11], info.idcode);
     probex_store_le32(&reply->body[15], info.dtmcs);
     reply->body[19] = info.version;
@@ -137,6 +142,13 @@ static probex_status_t handle_get_interface_info(const tunnel_frame_t *request, 
         capabilities_word1 = direct_dm ? TUNNEL_RISCV_CAPS_DIRECT_DM_WORD1 : 0U;
         if (transport.type == DEBUG_TRANSPORT_WCH_SDI)
             capabilities_word1 |= TUNNEL_RISCV_CAP1_WCH_SDI_REGISTERS;
+#if PROBEX_ENABLE_ARM
+        if (transport.type == DEBUG_TRANSPORT_ARM_MEMAP_DMI && probex_board_info()->target_reset_supported) {
+            capabilities_word1 |= TUNNEL_RISCV_CAP1_RESET_TRANSACTION |
+                                  TUNNEL_RISCV_CAP1_HART_RESET_TRANSACTION |
+                                  TUNNEL_RISCV_CAP1_RESET_HALT_FLAG;
+        }
+#endif
     }
 #ifdef PROBEX_ENABLE_RV32_NATIVE_DEBUG
     if (!direct_dmi || direct_dm)
@@ -203,7 +215,7 @@ static probex_status_t handle_get_jtag_chain(const tunnel_frame_t *request, tunn
     return PROBER_STATUS_OK;
 }
 
-PROBER_DEBUG_RAMFUNC
+PROBEX_SETUP_COMMAND
 static probex_status_t handle_dmi_reset(const tunnel_frame_t *request, tunnel_reply_t *reply)
 {
     probex_status_t status;
@@ -224,7 +236,7 @@ static probex_status_t handle_dmi_reset(const tunnel_frame_t *request, tunnel_re
     return PROBER_STATUS_OK;
 }
 
-PROBER_DEBUG_RAMFUNC
+PROBEX_SETUP_COMMAND
 static probex_status_t handle_dtm_hard_reset(const tunnel_frame_t *request, tunnel_reply_t *reply)
 {
     riscv_dtm_info_t info;
@@ -248,7 +260,7 @@ static probex_status_t handle_dtm_hard_reset(const tunnel_frame_t *request, tunn
     return PROBER_STATUS_OK;
 }
 
-PROBER_DEBUG_RAMFUNC
+PROBEX_SETUP_COMMAND
 static probex_status_t handle_verify_target_presence(const tunnel_frame_t *request, tunnel_reply_t *reply)
 {
     uint32_t scanned_idcode = 0U;
@@ -323,7 +335,7 @@ static probex_status_t handle_dmi_write(const tunnel_frame_t *request, tunnel_re
     return trv_reply_status(reply, RISCV_DEBUG_OP_DMI_WRITE, PROBER_STATUS_OK);
 }
 
-PROBER_DEBUG_RAMFUNC
+PROBEX_SETUP_COMMAND
 static probex_status_t handle_get_dm_info(const tunnel_frame_t *request, tunnel_reply_t *reply)
 {
     riscv_debug_info_t info;
@@ -355,7 +367,7 @@ static probex_status_t handle_get_dm_info(const tunnel_frame_t *request, tunnel_
     return PROBER_STATUS_OK;
 }
 
-PROBER_DEBUG_RAMFUNC
+PROBEX_SETUP_COMMAND
 static probex_status_t handle_hart_command(const tunnel_frame_t *request, tunnel_reply_t *reply)
 {
     riscv_hart_status_t hart;
@@ -1080,7 +1092,7 @@ static probex_status_t handle_clear_trigger(const tunnel_frame_t *request, tunne
     return trv_reply_status(reply, RISCV_DEBUG_OP_CLEAR_TRIGGER, status);
 }
 
-PROBER_DEBUG_RAMFUNC
+PROBEX_SETUP_COMMAND
 static probex_status_t handle_fence_i(const tunnel_frame_t *request, tunnel_reply_t *reply)
 {
     riscv_debug_fence_result_t result;
@@ -1141,6 +1153,11 @@ static bool direct_dmi_opcode_supported(debug_transport_type_t type, uint8_t opc
     case RISCV_DEBUG_OP_DMI_READ:
     case RISCV_DEBUG_OP_DMI_WRITE:
         return true;
+#if PROBEX_ENABLE_ARM
+    case RISCV_DEBUG_OP_DMI_RESET:
+    case RISCV_DEBUG_OP_VERIFY_TARGET_PRESENCE:
+        return type == DEBUG_TRANSPORT_ARM_MEMAP_DMI;
+#endif
 #if PROBEX_ENABLE_WCH && defined(PROBEX_WCH_PIO)
     case RISCV_DEBUG_OP_SDI_BATCH:
         return type == DEBUG_TRANSPORT_WCH_SDI;

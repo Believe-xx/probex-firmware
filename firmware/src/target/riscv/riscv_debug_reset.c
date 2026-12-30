@@ -19,6 +19,33 @@ static probex_status_t segmented_reset_assert(riscv_ndm_reset_t *reset, bool har
     if (reset == NULL || reset->attempted != 0U) {
         return PROBER_STATUS_INVALID_STATE;
     }
+#if PROBEX_ENABLE_ARM
+    /* On ARM_MEMAP_DMI with explicit system reset-and-halt (!hart_reset),
+     * use the physical nRESET + setresethaltreq (DMCONTROL 0x1 -> 0x9)
+     * connect-under-reset sequence when the board can drive nRESET.
+     * Per-hart reset (hart_reset == true) stays on the standard
+     * DMCONTROL.hartreset path below so hartsel is preserved and no
+     * board-wide reset is asserted. */
+    if (!hart_reset && halt_after_reset &&
+        debug_transport_get_status().type == DEBUG_TRANSPORT_ARM_MEMAP_DMI &&
+        arm_memap_dmi_under_reset_supported()) {
+        const debug_transport_status_t transport = debug_transport_get_status();
+        memset(reset, 0, sizeof(*reset));
+        reset->dmcontrol_base = DMCONTROL_DMACTIVE;
+        reset->transport_generation = transport.generation;
+        reset->halt_after_reset = 1U;
+        reset->method = 5U; /* ARM MEM-AP under-reset setresethaltreq */
+        if (!ndm_transport_current(reset)) {
+            return PROBER_STATUS_SAFETY_INTERLOCK;
+        }
+        reset->attempted = 1U;
+        status = arm_memap_dmi_under_reset_prepare();
+        if (status != PROBER_STATUS_OK) {
+            reset->attempted = 0U;
+        }
+        return status;
+    }
+#endif
     status = rd_refresh_dm_info();
     if (status != PROBER_STATUS_OK) {
         return status;
@@ -338,6 +365,15 @@ probex_status_t riscv_debug_ndm_deassert(riscv_ndm_reset_t *reset)
     if (!ndm_transport_current(reset)) {
         return PROBER_STATUS_SAFETY_INTERLOCK;
     }
+#if PROBEX_ENABLE_ARM
+    if (reset->method == 5U) {
+        status = arm_memap_dmi_under_reset_deassert();
+        if (status == PROBER_STATUS_OK) {
+            reset->deasserted = 1U;
+        }
+        return status;
+    }
+#endif
     status = rd_dmi_write(DMI_DM_DMCONTROL, reset->dmcontrol_base | (reset->halt_after_reset != 0U ? DMCONTROL_HALTREQ : 0U));
     if (status == PROBER_STATUS_OK) {
         reset->deasserted = 1U;
@@ -356,6 +392,22 @@ probex_status_t riscv_debug_ndm_observe(riscv_ndm_reset_t *reset, riscv_hart_sta
     if (!ndm_transport_current(reset)) {
         return PROBER_STATUS_SAFETY_INTERLOCK;
     }
+#if PROBEX_ENABLE_ARM
+    if (reset->method == 5U) {
+        status = arm_memap_dmi_under_reset_observe(&dmstatus);
+        if (status != PROBER_STATUS_OK) {
+            return status;
+        }
+        rd_fill_hart_status(dmstatus, hart);
+        if (hart != NULL) {
+            hart->hart_index = reset->hart_index;
+        }
+        reset->attempted = 0U;
+        rd_invalidate_context();
+        g_rd_context_restore_failed = false;
+        return PROBER_STATUS_OK;
+    }
+#endif
     status = rd_dmi_read(DMI_DM_DMSTATUS, &dmstatus);
     if (status != PROBER_STATUS_OK) {
         return status;
@@ -413,6 +465,16 @@ probex_status_t riscv_debug_ndm_cleanup(riscv_ndm_reset_t *reset)
     if (!ndm_transport_current(reset)) {
         return PROBER_STATUS_SAFETY_INTERLOCK;
     }
+#if PROBEX_ENABLE_ARM
+    if (reset->method == 5U) {
+        status = arm_memap_dmi_under_reset_cleanup();
+        if (status == PROBER_STATUS_OK) {
+            reset->attempted = 0U;
+            rd_invalidate_context();
+        }
+        return status;
+    }
+#endif
     /* An acknowledged release without HALTREQ needs no extra settle-time write.
      * Clear any requested HALTREQ, including cancellation. */
     if (reset->halt_after_reset != 0U) {

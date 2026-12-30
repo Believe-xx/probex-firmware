@@ -17,6 +17,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "probex_features.h"
 #include "probex_layout.h"
 #include "probex_protocol.h"
 
@@ -31,6 +32,7 @@ typedef enum debug_transport_type {
     DEBUG_TRANSPORT_CJTAG_GPIO = 0x02,
     DEBUG_TRANSPORT_WCH_SDI = 0x05,
     DEBUG_TRANSPORT_WCH_RVSWD = 0x06,
+    DEBUG_TRANSPORT_ARM_MEMAP_DMI = 0x07,
 } debug_transport_type_t;
 
 /** Whether @p type exchanges complete DMI operations without a JTAG TAP.
@@ -39,7 +41,12 @@ typedef enum debug_transport_type {
  */
 static inline bool debug_transport_is_direct_dmi(debug_transport_type_t type)
 {
-    return type == DEBUG_TRANSPORT_WCH_SDI || type == DEBUG_TRANSPORT_WCH_RVSWD;
+    return type == DEBUG_TRANSPORT_WCH_SDI ||
+           type == DEBUG_TRANSPORT_WCH_RVSWD
+#if PROBEX_ENABLE_ARM
+           || type == DEBUG_TRANSPORT_ARM_MEMAP_DMI
+#endif
+        ;
 }
 
 /** Current configuration and drive generation. Clock rate is in Hz. */

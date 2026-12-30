@@ -688,6 +688,15 @@ probex_status_t riscv_debug_fence_i(uint8_t xlen_bytes, riscv_debug_fence_result
     /* From the first abstract command onward DATA may have changed even if
      * DMI returns an error. Every exit now goes through guarded cleanup. */
     status = rd_abstract_read_register_raw(CSR_MISA, xlen_bytes, &misa);
+    if (status == PROBER_STATUS_UNAVAILABLE && g_rd_debug.info.last_cmderr == 2U &&
+        xlen_bytes == 4U && program_count >= 2U) {
+        /* Some RV32 DMs (e.g. AG32/Nuclei DM 0.13) reject abstract CSR reads
+         * with cmderr=2 while supporting Program Buffer execution. Read MISA
+         * via csrrs s0, csr, x0; ebreak (saving/restoring s0) and mark
+         * program_dirty so cleanup restores the original PROGBUF words. */
+        program_dirty = true;
+        status = rd_progbuf_csr_access(CSR_MISA, &misa, false);
+    }
     fence_record_cmderr(result);
     if (status != PROBER_STATUS_OK) {
         goto cleanup;
