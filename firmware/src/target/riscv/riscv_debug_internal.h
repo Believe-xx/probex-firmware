@@ -242,6 +242,10 @@ probex_status_t rd_cjtag_access_register(uint32_t command, uint64_t prefix, uint
 #endif
 probex_status_t rd_abstract_write_register_raw(uint16_t regno, uint8_t width_bytes, uint64_t value, bool postexec);
 probex_status_t rd_progbuf_csr_access(uint16_t csr, uint64_t *value, bool write);
+#if PROBEX_ENABLE_ARM
+probex_status_t rd_sba_read_memory_arm_memap_burst(uint64_t address, uint8_t *data, size_t length);
+probex_status_t rd_sba_write_memory_arm_memap_burst(uint64_t address, const uint8_t *data, size_t length);
+#endif
 probex_status_t rd_discover_selected_hart_xlen(uint8_t *xlen_bytes);
 probex_status_t rd_probe_autoexec(uint32_t mask, bool *available);
 probex_status_t rd_enable_autoexec(uint32_t mask, bool direct);

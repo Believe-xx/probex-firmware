@@ -1802,7 +1802,7 @@ class Probe:
                 cap, sub = (30000000, 0x4214977f, 0), 0x8a0
             assert struct.unpack_from("<5I", transports, 8 + (kind-1)*24) == (*cap, 0, sub)
         assert struct.unpack_from("<5I", transports, 32) == (4000000, 0x17, 0, 0, 0x8a0)
-        assert self.control(0x2a)[1:3] == bytes([12, 3])
+        assert self.control(0x2a)[1:3] == bytes([12, 0x43])  # JTAG, cJTAG, ARM_MEMAP_DMI
         assert list(self.control(2)[1::3]) == [0, 1, 2, 3, 5]
         if cjtag:
             for kind in (5, 6):

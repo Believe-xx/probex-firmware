@@ -689,6 +689,7 @@ set_source_files_properties(
     src/protocol/riscv/tunnel_riscv.c
     src/protocol/riscv/tunnel_riscv_memory.c
     src/protocol/riscv/tunnel_riscv_monitor.c
+    src/target/arm_memap_dmi.c
     src/target/reset_transaction.c
     src/target/riscv/riscv_debug.c
     src/target/riscv/riscv_debug_reset.c

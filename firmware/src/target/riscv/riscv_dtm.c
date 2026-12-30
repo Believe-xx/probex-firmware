@@ -55,7 +55,9 @@ void riscv_dtm_invalidate(void)
     g_dtm_rtt_sba_tail = false;
     g_dtm_rtt_dmi_bound = false;
     g_dtm_rtt_dmi_idle = 0U;
+#if PROBEX_ENABLE_ARM
     arm_memap_dmi_invalidate_cache();
+#endif
     probex_memset(&g_dtm_rtt_dmi_stream, 0, sizeof(g_dtm_rtt_dmi_stream));
     probex_memset(&g_dtm, 0, sizeof(g_dtm));
     g_dtm.info.busy_retry_limit = RISCV_DTM_BUSY_RETRY_LIMIT;
@@ -686,6 +688,7 @@ probex_status_t dtm_discover_dtm(void)
         return PROBER_STATUS_OK;
     }
 
+#if PROBEX_ENABLE_ARM
     if (transport.type == DEBUG_TRANSPORT_ARM_MEMAP_DMI) {
         g_dtm.info.idcode = arm_memap_dmi_dpidr();
         g_dtm.info.version = RISCV_DTM_VERSION_1;
@@ -698,6 +701,7 @@ probex_status_t dtm_discover_dtm(void)
         g_dtm.info.transport_generation = transport.generation;
         return PROBER_STATUS_OK;
     }
+#endif
 
     /* Discovery must work before we know whether the target needs the
      * conservative scanner. Select the fast path only after reading DTMCS. */
@@ -1978,18 +1982,15 @@ probex_status_t riscv_dtm_dmi_stream_write32_progress(uint32_t address, const ui
     if (!dtm_address_is_valid(address)) {
         return PROBER_STATUS_INVALID_ARGUMENT;
     }
+#if PROBEX_ENABLE_ARM
     if (debug_transport_get_status().type == DEBUG_TRANSPORT_ARM_MEMAP_DMI) {
-        uint32_t done = 0U;
-        status = arm_memap_dmi_burst(address, (uint32_t)word_count, data, NULL, &done);
-        *accepted_words = done;
-        if (status == PROBER_STATUS_OK && trailing_sbcs != NULL) {
-            status = arm_memap_dmi_read(RISCV_DMI_SBCS, trailing_sbcs);
-        }
+        status = arm_memap_dmi_stream_xfer(address, (uint32_t)word_count, data, NULL, accepted_words, trailing_sbcs);
         if (status == PROBER_STATUS_OK) {
             stream_publish_success_response();
         }
         return status;
     }
+#endif
     status = dtm_select_ir(RISCV_JTAG_IR_DMI);
     if (status != PROBER_STATUS_OK) {
         return status;
@@ -2345,17 +2346,15 @@ dtm_dmi_stream_read32(uint32_t address, uint8_t *data, size_t word_count, uint32
         if (!dtm_address_is_valid(address)) {
             return PROBER_STATUS_INVALID_ARGUMENT;
         }
+#if PROBEX_ENABLE_ARM
         if (transport.type == DEBUG_TRANSPORT_ARM_MEMAP_DMI) {
-            uint32_t done = 0U;
-            status = arm_memap_dmi_burst(address, (uint32_t)word_count, NULL, data, &done);
-            if (status == PROBER_STATUS_OK && trailing_sbcs != NULL) {
-                status = arm_memap_dmi_read(RISCV_DMI_SBCS, trailing_sbcs);
-            }
+            status = arm_memap_dmi_stream_xfer(address, (uint32_t)word_count, NULL, data, NULL, trailing_sbcs);
             if (status == PROBER_STATUS_OK) {
                 stream_publish_success_response();
             }
             return status;
         }
+#endif
         status = dtm_select_ir(RISCV_JTAG_IR_DMI);
         if (status != PROBER_STATUS_OK) {
             return status;
@@ -3029,6 +3028,7 @@ probex_status_t dtm_reset_dmi_pipeline(uint32_t *dtmcs)
 {
     /* Any DMI reset/error clears the caller-selected idle override. */
     g_dtm.idle_override = 0U;
+#if PROBEX_ENABLE_ARM
     if (debug_transport_get_status().type == DEBUG_TRANSPORT_ARM_MEMAP_DMI) {
         probex_status_t status = arm_memap_dmi_reset_pipeline(dtmcs);
         if (status == PROBER_STATUS_OK) {
@@ -3037,6 +3037,7 @@ probex_status_t dtm_reset_dmi_pipeline(uint32_t *dtmcs)
         }
         return status;
     }
+#endif
     probex_status_t status = write_dtmcs_command(RISCV_DTMCS_DMIRESET, dtmcs);
 
     if ((status == PROBER_STATUS_OK) && (g_dtm.info.dmistat != RISCV_DTM_DMI_RESPONSE_SUCCESS)) {
@@ -3052,11 +3053,13 @@ probex_status_t riscv_dtm_hard_reset(void)
     if (status != PROBER_STATUS_OK) {
         return status;
     }
+#if PROBEX_ENABLE_ARM
     if (transport.type == DEBUG_TRANSPORT_ARM_MEMAP_DMI) {
         arm_memap_dmi_invalidate_cache();
         riscv_dtm_invalidate();
         return PROBER_STATUS_OK;
     }
+#endif
     if (!g_dtm.info.discovered && transport.type == DEBUG_TRANSPORT_JTAG_GPIO) {
         uint32_t ignored;
         debug_transport_set_compatibility_shifts(true);
@@ -3087,6 +3090,7 @@ probex_status_t riscv_dtm_verify_target_presence(uint32_t *scanned_idcode)
     if (status != PROBER_STATUS_OK) {
         return status;
     }
+#if PROBEX_ENABLE_ARM
     if (transport.type == DEBUG_TRANSPORT_ARM_MEMAP_DMI) {
         status = arm_memap_dmi_verify_presence(scanned_idcode);
         if (status != PROBER_STATUS_OK) {
@@ -3094,6 +3098,7 @@ probex_status_t riscv_dtm_verify_target_presence(uint32_t *scanned_idcode)
         }
         return status;
     }
+#endif
 
     const uint8_t active_tap = g_dtm.active_tap;
     status = scan_reset_idcode(transport.type, &idcode);

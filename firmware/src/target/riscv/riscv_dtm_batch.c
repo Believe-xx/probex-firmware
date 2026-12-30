@@ -120,24 +120,18 @@ static probex_status_t dmi_transaction(uint8_t operation, uint32_t address, uint
             return status;
         }
 
+#if PROBEX_ENABLE_ARM
         if (transport.type == DEBUG_TRANSPORT_ARM_MEMAP_DMI) {
+            uint8_t resp = RISCV_DTM_DMI_RESPONSE_FAILED;
             ++g_dtm_activity_epoch;
-            status = (operation == RISCV_DMI_OP_WRITE)
-                         ? arm_memap_dmi_write(address, write_data)
-                         : arm_memap_dmi_read(address, &response_data);
-            if (status == PROBER_STATUS_OK && read_data != NULL)
-                *read_data = response_data;
-            const uint8_t resp = (status == PROBER_STATUS_OK)
-                                     ? RISCV_DTM_DMI_RESPONSE_SUCCESS
-                                     : (status == PROBER_STATUS_BUSY
-                                            ? RISCV_DTM_DMI_RESPONSE_BUSY
-                                            : RISCV_DTM_DMI_RESPONSE_FAILED);
+            status = arm_memap_dmi_dmi_op(operation == RISCV_DMI_OP_WRITE, address, write_data, read_data, &resp);
             g_dtm.info.last_dmi_response = resp;
             g_dtm.info.dmistat = resp;
             if (dmi_response != NULL)
                 *dmi_response = resp;
             return status;
         }
+#endif
     }
 
     if (!g_dtm_rtt_dmi_bound &&
@@ -986,8 +980,11 @@ probex_status_t riscv_dtm_dmi_job(const riscv_dtm_dmi_job_request_t *requests,
         return status;
     /* WCH has no JTAG IR. Let run control use its scalar DMI path. */
     const debug_transport_type_t type = debug_transport_get_status().type;
-    if (type == DEBUG_TRANSPORT_WCH_SDI || type == DEBUG_TRANSPORT_WCH_RVSWD ||
-        type == DEBUG_TRANSPORT_ARM_MEMAP_DMI)
+    if (type == DEBUG_TRANSPORT_WCH_SDI || type == DEBUG_TRANSPORT_WCH_RVSWD
+#if PROBEX_ENABLE_ARM
+        || type == DEBUG_TRANSPORT_ARM_MEMAP_DMI
+#endif
+    )
         return PROBER_STATUS_UNAVAILABLE;
     status = dtm_select_ir(RISCV_JTAG_IR_DMI);
     if (status != PROBER_STATUS_OK)
@@ -1191,39 +1188,12 @@ probex_status_t riscv_dtm_direct_data0_stream(uint8_t *read_data, const uint8_t 
     if (!debug_transport_is_direct_dmi(transport.type) || !g_dtm.info.discovered)
         return PROBER_STATUS_INVALID_STATE;
 
+#if PROBEX_ENABLE_ARM
     if (transport.type == DEBUG_TRANSPORT_ARM_MEMAP_DMI) {
-        if (words == 0U || ((read_data == NULL) == (write_data == NULL)))
-            return PROBER_STATUS_INVALID_ARGUMENT;
-        if (poll_limit == 0U || abstractcs == NULL) {
-            uint32_t done = 0U;
-            g_dtm_activity_epoch += (uint32_t)words;
-            return arm_memap_dmi_burst(RISCV_DMI_DATA0, (uint32_t)words, write_data, read_data, &done);
-        }
-        const bool write = write_data != NULL;
-        for (size_t index = 0U; index < words; ++index) {
-            uint32_t val = write ? probex_load_le32(write_data + 4U * index) : 0U;
-            ++g_dtm_activity_epoch;
-            status = write ? arm_memap_dmi_write(RISCV_DMI_DATA0, val)
-                           : arm_memap_dmi_read(RISCV_DMI_DATA0, &val);
-            if (status != PROBER_STATUS_OK)
-                return status;
-            unsigned poll = 0U;
-            do {
-                ++poll;
-                ++g_dtm_activity_epoch;
-                status = arm_memap_dmi_read(RISCV_DMI_ABSTRACTCS, abstractcs);
-                if (status != PROBER_STATUS_OK)
-                    return status;
-            } while ((*abstractcs & busy_mask) && poll < poll_limit);
-            if (*abstractcs & busy_mask)
-                return PROBER_STATUS_TIMEOUT;
-            if (*abstractcs & error_mask)
-                return PROBER_STATUS_OK;
-            if (read_data != NULL)
-                probex_store_le32(read_data + 4U * index, val);
-        }
-        return PROBER_STATUS_OK;
+        return arm_memap_dmi_data0_stream(read_data, write_data, words, busy_mask, error_mask,
+                                          poll_limit, abstractcs, &g_dtm_activity_epoch);
     }
+#endif
 
 #if PROBEX_ENABLE_WCH && defined(PROBEX_WCH_PIO)
     if (transport.type == DEBUG_TRANSPORT_WCH_RVSWD && poll_limit && abstractcs && words) {

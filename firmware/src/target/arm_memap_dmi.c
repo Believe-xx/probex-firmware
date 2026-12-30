@@ -706,6 +706,84 @@ probex_status_t arm_memap_dmi_connect_under_reset(uint32_t settle_us, uint32_t *
     return status;
 }
 
+probex_status_t arm_memap_dmi_dmi_op(bool write, uint32_t address, uint32_t write_data,
+                                     uint32_t *read_data, uint8_t *dmi_resp)
+{
+    uint32_t response_data = 0U;
+    const probex_status_t status = write ? arm_memap_dmi_write(address, write_data)
+                                         : arm_memap_dmi_read(address, &response_data);
+    if (status == PROBER_STATUS_OK && read_data != NULL) {
+        *read_data = response_data;
+    }
+    if (dmi_resp != NULL) {
+        *dmi_resp = (status == PROBER_STATUS_OK) ? 0U : (status == PROBER_STATUS_BUSY ? 3U : 2U);
+    }
+    return status;
+}
+
+probex_status_t arm_memap_dmi_stream_xfer(uint32_t address, uint32_t words, const uint8_t *write_data,
+                                          uint8_t *read_data, size_t *accepted_words, uint32_t *trailing_sbcs)
+{
+    uint32_t done = 0U;
+    probex_status_t status = arm_memap_dmi_burst(address, words, write_data, read_data, &done);
+    if (accepted_words != NULL) {
+        *accepted_words = done;
+    }
+    if (status == PROBER_STATUS_OK && trailing_sbcs != NULL) {
+        status = arm_memap_dmi_read(ARM_MEMAP_DMI_SBCS, trailing_sbcs);
+    }
+    return status;
+}
+
+probex_status_t arm_memap_dmi_data0_stream(uint8_t *read_data, const uint8_t *write_data, size_t words,
+                                           uint32_t busy_mask, uint32_t error_mask, unsigned poll_limit,
+                                           uint32_t *abstractcs, uint32_t *activity_epoch)
+{
+    if (words == 0U || ((read_data == NULL) == (write_data == NULL))) {
+        return PROBER_STATUS_INVALID_ARGUMENT;
+    }
+    if (poll_limit == 0U || abstractcs == NULL) {
+        uint32_t done = 0U;
+        if (activity_epoch != NULL) {
+            *activity_epoch += (uint32_t)words;
+        }
+        return arm_memap_dmi_burst(ARM_MEMAP_DMI_DATA0, (uint32_t)words, write_data, read_data, &done);
+    }
+    const bool write = write_data != NULL;
+    for (size_t index = 0U; index < words; ++index) {
+        uint32_t val = write ? probex_load_le32(write_data + 4U * index) : 0U;
+        if (activity_epoch != NULL) {
+            ++(*activity_epoch);
+        }
+        probex_status_t status = write ? arm_memap_dmi_write(ARM_MEMAP_DMI_DATA0, val)
+                                       : arm_memap_dmi_read(ARM_MEMAP_DMI_DATA0, &val);
+        if (status != PROBER_STATUS_OK) {
+            return status;
+        }
+        unsigned poll = 0U;
+        do {
+            ++poll;
+            if (activity_epoch != NULL) {
+                ++(*activity_epoch);
+            }
+            status = arm_memap_dmi_read(ARM_MEMAP_DMI_ABSTRACTCS, abstractcs);
+            if (status != PROBER_STATUS_OK) {
+                return status;
+            }
+        } while ((*abstractcs & busy_mask) && poll < poll_limit);
+        if (*abstractcs & busy_mask) {
+            return PROBER_STATUS_TIMEOUT;
+        }
+        if (*abstractcs & error_mask) {
+            return PROBER_STATUS_OK;
+        }
+        if (read_data != NULL) {
+            probex_store_le32(read_data + 4U * index, val);
+        }
+    }
+    return PROBER_STATUS_OK;
+}
+
 #else
 typedef int probex_arm_memap_dmi_disabled_t;
 #endif /* PROBEX_ENABLE_ARM && PROBEX_ENABLE_RISCV */

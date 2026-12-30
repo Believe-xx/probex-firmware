@@ -2406,7 +2406,7 @@ static probex_status_t read_register_snapshot_item(riscv_debug_register_batch_t 
     return status;
 }
 
-PROBER_DEBUG_RAMFUNC
+PROBER_DEBUG_COLD_RAMFUNC __attribute__((noinline))
 probex_status_t rd_progbuf_csr_access(uint16_t csr, uint64_t *value, bool write)
 {
     uint64_t saved_s0 = 0U;
@@ -2477,7 +2477,16 @@ restore:
     return status;
 }
 
-PROBER_DEBUG_RAMFUNC __attribute__((optimize("Os")))
+PROBER_DEBUG_COLD_RAMFUNC __attribute__((noinline))
+static probex_status_t rd_progbuf_csr_fallback(uint16_t regno, uint8_t width_bytes, uint64_t *value, bool write)
+{
+    if (g_rd_debug.info.last_cmderr != 2U || width_bytes != 4U || g_rd_debug.info.progbufsize < 2U) {
+        return PROBER_STATUS_UNAVAILABLE;
+    }
+    return rd_progbuf_csr_access(regno, value, write);
+}
+
+PROBER_DEBUG_RAMFUNC __attribute__((optimize("Os"), noinline))
 static probex_status_t register_batch_item(uint16_t regno, uint8_t width_bytes, uint64_t *value, bool write, riscv_debug_register_batch_t *batch, uint32_t next_regno)
 {
     uint32_t dmstatus = 0U;
@@ -2528,9 +2537,8 @@ static probex_status_t register_batch_item(uint16_t regno, uint8_t width_bytes, 
     /* Some DMs (e.g. AG32/Nuclei DM 0.13) do not support abstract CSR access
      * (cmderr=2 "not supported") for CSRs like dcsr (0x7B0) while providing a
      * Program Buffer. Fall back transparently via progbuf on RV32. */
-    if (status == PROBER_STATUS_UNAVAILABLE && g_rd_debug.info.last_cmderr == 2U &&
-        regno < 0x1000U && width_bytes == 4U && g_rd_debug.info.progbufsize >= 2U) {
-        status = rd_progbuf_csr_access(regno, value, write);
+    if (status == PROBER_STATUS_UNAVAILABLE && regno < 0x1000U) {
+        status = rd_progbuf_csr_fallback(regno, width_bytes, value, write);
     }
     if ((status == PROBER_STATUS_OK) && (width_bytes == 8U)) {
         /* Transfer width does not establish hart XLEN (RV32+D). */
@@ -2651,12 +2659,23 @@ probex_status_t riscv_debug_resume(riscv_hart_status_t *hart_status)
     return status;
 }
 
+static probex_status_t step_dcsr_access(uint8_t width, uint64_t *value, bool write)
+{
+    probex_status_t status = write
+        ? rd_abstract_write_register_raw(CSR_DCSR, width, *value, false)
+        : rd_abstract_read_register_raw(CSR_DCSR, width, value);
+    if (status == PROBER_STATUS_UNAVAILABLE) {
+        status = rd_progbuf_csr_fallback(CSR_DCSR, width, value, write);
+    }
+    return status;
+}
+
 static probex_status_t step_with_dcsr(uint8_t width, uint64_t dcsr, bool interrupts_enabled,
                                       riscv_debug_trigger_owner_t *owner, bool *resume_requested,
                                       riscv_hart_status_t *hart_status)
 {
     uint32_t dmstatus = 0U;
-    const uint64_t step_dcsr = (dcsr & ~DCSR_STEPIE) | DCSR_STEP | (interrupts_enabled ? DCSR_STEPIE : 0U);
+    uint64_t step_dcsr = (dcsr & ~DCSR_STEPIE) | DCSR_STEP | (interrupts_enabled ? DCSR_STEPIE : 0U);
     const uint32_t generation = owner != NULL ? owner->generation : g_rd_debug.info.transport_generation;
     const uint32_t hart = owner != NULL ? owner->hart : g_rd_debug.info.selected_hart;
     const uint8_t dm_version = g_rd_debug.info.dm_version;
@@ -2666,12 +2685,7 @@ static probex_status_t step_with_dcsr(uint8_t width, uint64_t dcsr, bool interru
         status = riscv_debug_check_trigger_owner(owner, NULL);
         if (status != PROBER_STATUS_OK)
             return status;
-        status = rd_abstract_write_register_raw(CSR_DCSR, width, step_dcsr, false);
-        if (status == PROBER_STATUS_UNAVAILABLE && g_rd_debug.info.last_cmderr == 2U &&
-            width == 4U && g_rd_debug.info.progbufsize >= 2U) {
-            uint64_t tmp = step_dcsr;
-            status = rd_progbuf_csr_access(CSR_DCSR, &tmp, true);
-        }
+        status = step_dcsr_access(width, &step_dcsr, true);
     } else {
         status = riscv_debug_write_register(CSR_DCSR, width, step_dcsr);
     }
@@ -2690,11 +2704,7 @@ static probex_status_t step_with_dcsr(uint8_t width, uint64_t dcsr, bool interru
     }
     uint64_t stopped_dcsr;
     if (cleanup_status == PROBER_STATUS_OK) {
-        cleanup_status = rd_abstract_read_register_raw(CSR_DCSR, width, &stopped_dcsr);
-        if (cleanup_status == PROBER_STATUS_UNAVAILABLE && g_rd_debug.info.last_cmderr == 2U &&
-            width == 4U && g_rd_debug.info.progbufsize >= 2U) {
-            cleanup_status = rd_progbuf_csr_access(CSR_DCSR, &stopped_dcsr, false);
-        }
+        cleanup_status = step_dcsr_access(width, &stopped_dcsr, false);
     }
     if (status == PROBER_STATUS_OK && cleanup_status == PROBER_STATUS_OK && ((stopped_dcsr >> 6U) & 7U) == 3U) {
         /* A halt request can beat single-step before the hart executes. */
@@ -2704,12 +2714,7 @@ static probex_status_t step_with_dcsr(uint8_t width, uint64_t dcsr, bool interru
         cleanup_status = PROBER_STATUS_INVALID_STATE;
     if (cleanup_status == PROBER_STATUS_OK) {
         stopped_dcsr = (stopped_dcsr & ~(DCSR_STEP | DCSR_STEPIE)) | (dcsr & DCSR_STEPIE);
-        cleanup_status = rd_abstract_write_register_raw(CSR_DCSR, width, stopped_dcsr, false);
-        if (cleanup_status == PROBER_STATUS_UNAVAILABLE && g_rd_debug.info.last_cmderr == 2U &&
-            width == 4U && g_rd_debug.info.progbufsize >= 2U) {
-            uint64_t tmp = stopped_dcsr;
-            cleanup_status = rd_progbuf_csr_access(CSR_DCSR, &tmp, true);
-        }
+        cleanup_status = step_dcsr_access(width, &stopped_dcsr, true);
     }
     if (cleanup_status != PROBER_STATUS_OK) {
         g_rd_context_restore_failed = true;

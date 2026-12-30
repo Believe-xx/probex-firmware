@@ -17,6 +17,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "probex_features.h"
 #include "probex_layout.h"
 #include "probex_protocol.h"
 
@@ -41,8 +42,11 @@ typedef enum debug_transport_type {
 static inline bool debug_transport_is_direct_dmi(debug_transport_type_t type)
 {
     return type == DEBUG_TRANSPORT_WCH_SDI ||
-           type == DEBUG_TRANSPORT_WCH_RVSWD ||
-           type == DEBUG_TRANSPORT_ARM_MEMAP_DMI;
+           type == DEBUG_TRANSPORT_WCH_RVSWD
+#if PROBEX_ENABLE_ARM
+           || type == DEBUG_TRANSPORT_ARM_MEMAP_DMI
+#endif
+        ;
 }
 
 /** Current configuration and drive generation. Clock rate is in Hz. */

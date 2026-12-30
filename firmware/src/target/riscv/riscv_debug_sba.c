@@ -864,7 +864,9 @@ static inline probex_status_t sba_read_memory_bounded(uint64_t address, uint8_t 
 }
 
 
-static probex_status_t sba_read_memory_arm_memap_burst(uint64_t address, uint8_t *data, size_t length)
+#if PROBEX_ENABLE_ARM
+PROBER_DEBUG_COLD_RAMFUNC __attribute__((noinline))
+probex_status_t rd_sba_read_memory_arm_memap_burst(uint64_t address, uint8_t *data, size_t length)
 {
     const uint32_t words = (uint32_t)(length / 4U);
     uint32_t sbcs = 0U;
@@ -905,7 +907,8 @@ static probex_status_t sba_read_memory_arm_memap_burst(uint64_t address, uint8_t
     return status;
 }
 
-static probex_status_t sba_write_memory_arm_memap_burst(uint64_t address, const uint8_t *data, size_t length)
+PROBER_DEBUG_COLD_RAMFUNC __attribute__((noinline))
+probex_status_t rd_sba_write_memory_arm_memap_burst(uint64_t address, const uint8_t *data, size_t length)
 {
     const uint32_t generation = g_rd_debug.info.transport_generation;
     const uint32_t words = (uint32_t)(length / 4U);
@@ -932,6 +935,7 @@ static probex_status_t sba_write_memory_arm_memap_burst(uint64_t address, const 
     (void)rd_disable_sba_streaming(4U);
     return status;
 }
+#endif
 
 PROBER_DEBUG_RAMFUNC
 probex_status_t rd_sba_read_memory(uint64_t address, uint8_t access_size, uint8_t *data, size_t length)
@@ -944,12 +948,14 @@ probex_status_t rd_sba_read_memory(uint64_t address, uint8_t access_size, uint8_
         return PROBER_STATUS_UNAVAILABLE;
     }
     const debug_transport_type_t transport_type = debug_transport_get_status().type;
+#if PROBEX_ENABLE_ARM
     if (transport_type == DEBUG_TRANSPORT_ARM_MEMAP_DMI && access_size == 4U && length >= 8U) {
-        status = sba_read_memory_arm_memap_burst(address, data, length);
+        status = rd_sba_read_memory_arm_memap_burst(address, data, length);
         if (status != PROBER_STATUS_UNAVAILABLE) {
             return status;
         }
     }
+#endif
     if (debug_transport_is_direct_dmi(transport_type))
         return sba_read_memory_basic(address, access_size, data, length);
 
@@ -977,12 +983,14 @@ probex_status_t rd_sba_write_memory(uint64_t address, uint8_t access_size, const
         return PROBER_STATUS_UNAVAILABLE;
     }
     const debug_transport_type_t transport_type = debug_transport_get_status().type;
+#if PROBEX_ENABLE_ARM
     if (transport_type == DEBUG_TRANSPORT_ARM_MEMAP_DMI && access_size == 4U && length >= 8U) {
-        status = sba_write_memory_arm_memap_burst(address, data, length);
+        status = rd_sba_write_memory_arm_memap_burst(address, data, length);
         if (status != PROBER_STATUS_UNAVAILABLE) {
             return status;
         }
     }
+#endif
     if (debug_transport_is_direct_dmi(transport_type))
         return sba_write_memory_basic(address, access_size, data, length, false, NULL);
 

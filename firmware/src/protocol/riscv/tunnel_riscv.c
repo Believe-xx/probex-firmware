@@ -108,8 +108,10 @@ static probex_status_t handle_get_interface_info(const tunnel_frame_t *request, 
     const bool direct_dm = direct_dm_supported(transport.type);
     probex_store_le32(&reply->body[7], direct_dmi ?
         TUNNEL_RISCV_CAPS_DIRECT_DMI |
-        (direct_dm ? TUNNEL_RISCV_CAPS_DIRECT_DM : 0U) |
-        (transport.type == DEBUG_TRANSPORT_ARM_MEMAP_DMI ? TUNNEL_RISCV_CAP_DMI_RESET : 0U)
+        (direct_dm ? TUNNEL_RISCV_CAPS_DIRECT_DM : 0U)
+#if PROBEX_ENABLE_ARM
+        | (transport.type == DEBUG_TRANSPORT_ARM_MEMAP_DMI ? TUNNEL_RISCV_CAP_DMI_RESET : 0U)
+#endif
         : TUNNEL_RISCV_CAPABILITIES);
     probex_store_le32(&reply->body[11], info.idcode);
     probex_store_le32(&reply->body[15], info.dtmcs);
@@ -140,11 +142,13 @@ static probex_status_t handle_get_interface_info(const tunnel_frame_t *request, 
         capabilities_word1 = direct_dm ? TUNNEL_RISCV_CAPS_DIRECT_DM_WORD1 : 0U;
         if (transport.type == DEBUG_TRANSPORT_WCH_SDI)
             capabilities_word1 |= TUNNEL_RISCV_CAP1_WCH_SDI_REGISTERS;
+#if PROBEX_ENABLE_ARM
         if (transport.type == DEBUG_TRANSPORT_ARM_MEMAP_DMI && probex_board_info()->target_reset_supported) {
             capabilities_word1 |= TUNNEL_RISCV_CAP1_RESET_TRANSACTION |
                                   TUNNEL_RISCV_CAP1_HART_RESET_TRANSACTION |
                                   TUNNEL_RISCV_CAP1_RESET_HALT_FLAG;
         }
+#endif
     }
 #ifdef PROBEX_ENABLE_RV32_NATIVE_DEBUG
     if (!direct_dmi || direct_dm)
@@ -1149,9 +1153,11 @@ static bool direct_dmi_opcode_supported(debug_transport_type_t type, uint8_t opc
     case RISCV_DEBUG_OP_DMI_READ:
     case RISCV_DEBUG_OP_DMI_WRITE:
         return true;
+#if PROBEX_ENABLE_ARM
     case RISCV_DEBUG_OP_DMI_RESET:
     case RISCV_DEBUG_OP_VERIFY_TARGET_PRESENCE:
         return type == DEBUG_TRANSPORT_ARM_MEMAP_DMI;
+#endif
 #if PROBEX_ENABLE_WCH && defined(PROBEX_WCH_PIO)
     case RISCV_DEBUG_OP_SDI_BATCH:
         return type == DEBUG_TRANSPORT_WCH_SDI;

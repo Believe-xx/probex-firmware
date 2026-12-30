@@ -181,6 +181,7 @@ static probex_status_t configure_transport(debug_transport_type_t type, uint32_t
         s_transport.clock_hz = clock_hz;
         break;
     }
+#if PROBEX_ENABLE_ARM && PROBEX_ENABLE_RISCV
     case DEBUG_TRANSPORT_ARM_MEMAP_DMI: {
         const probex_status_t status = arm_memap_dmi_acquire(clock_hz);
         if (status != PROBER_STATUS_OK)
@@ -188,6 +189,7 @@ static probex_status_t configure_transport(debug_transport_type_t type, uint32_t
         s_transport.clock_hz = clock_hz;
         break;
     }
+#endif
     default:
         return PROBER_STATUS_UNAVAILABLE;
     }
@@ -252,9 +254,11 @@ void debug_transport_release(void)
         case DEBUG_TRANSPORT_WCH_RVSWD:
             probex_wch_rvswd_stop();
             break;
+#if PROBEX_ENABLE_ARM && PROBEX_ENABLE_RISCV
         case DEBUG_TRANSPORT_ARM_MEMAP_DMI:
             arm_memap_dmi_release();
             break;
+#endif
         case DEBUG_TRANSPORT_JTAG_GPIO:
         default:
             jtag_gpio_release();
@@ -284,7 +288,9 @@ void debug_transport_emergency_disable(void)
 #endif
     wch_sdi_release(); /* Also covers USB reset during acquisition. */
     probex_wch_rvswd_stop();
+#if PROBEX_ENABLE_ARM && PROBEX_ENABLE_RISCV
     arm_memap_dmi_release();
+#endif
     jtag_gpio_emergency_disable();
     cjtag_gpio_emergency_disable();
     jtag_tap_invalidate();

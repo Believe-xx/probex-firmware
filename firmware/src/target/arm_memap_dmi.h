@@ -7,14 +7,18 @@
 #define PROBEX_ARM_MEMAP_DMI_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "probex_features.h"
 #include "probex_protocol.h"
 
 #define ARM_MEMAP_DMI_ABITS            7U
+#define ARM_MEMAP_DMI_DATA0            0x04U
 #define ARM_MEMAP_DMI_DMCONTROL        0x10U
 #define ARM_MEMAP_DMI_DMSTATUS         0x11U
+#define ARM_MEMAP_DMI_ABSTRACTCS       0x16U
+#define ARM_MEMAP_DMI_SBCS             0x38U
 #define ARM_MEMAP_DMI_DMCONTROL_ACTIVE 0x00000001UL
 #define ARM_MEMAP_DMI_DMCONTROL_CLRRST 0x00000004UL
 #define ARM_MEMAP_DMI_DMCONTROL_SETRST 0x00000008UL
@@ -55,6 +59,16 @@ probex_status_t arm_memap_dmi_write(uint32_t dm_reg, uint32_t data);
 /** High-speed burst read or write against a fixed DM register (e.g. SBDATA0 = 0x3C -> TAR 0xF0). */
 probex_status_t arm_memap_dmi_burst(uint32_t dm_reg, uint32_t words, const uint8_t *write_data,
                                     uint8_t *read_data, uint32_t *done_words);
+/** Execute one DMI read or write and map the status to a RISC-V DTM DMI response code (0/2/3). */
+probex_status_t arm_memap_dmi_dmi_op(bool write, uint32_t address, uint32_t write_data,
+                                     uint32_t *read_data, uint8_t *dmi_resp);
+/** Execute a burst stream read or write with optional trailing SBCS capture. */
+probex_status_t arm_memap_dmi_stream_xfer(uint32_t address, uint32_t words, const uint8_t *write_data,
+                                          uint8_t *read_data, size_t *accepted_words, uint32_t *trailing_sbcs);
+/** Execute a direct DATA0 burst or ABSTRACTCS-polled stream over ARM_MEMAP_DMI. */
+probex_status_t arm_memap_dmi_data0_stream(uint8_t *read_data, const uint8_t *write_data, size_t words,
+                                           uint32_t busy_mask, uint32_t error_mask, unsigned poll_limit,
+                                           uint32_t *abstractcs, uint32_t *activity_epoch);
 /** UnderReset phase 1: assert nRESET low, ensure DAP/AP#0 ready, write DMCONTROL 0x1 -> 0x9. */
 probex_status_t arm_memap_dmi_under_reset_prepare(void);
 /** UnderReset phase 2: release nRESET high. */
@@ -111,6 +125,44 @@ static inline probex_status_t arm_memap_dmi_burst(uint32_t dm_reg, uint32_t word
     (void)read_data;
     if (done_words != NULL)
         *done_words = 0U;
+    return PROBER_STATUS_UNAVAILABLE;
+}
+static inline probex_status_t arm_memap_dmi_dmi_op(bool write, uint32_t address, uint32_t write_data,
+                                                   uint32_t *read_data, uint8_t *dmi_resp)
+{
+    (void)write;
+    (void)address;
+    (void)write_data;
+    (void)read_data;
+    if (dmi_resp != NULL)
+        *dmi_resp = 2U;
+    return PROBER_STATUS_UNAVAILABLE;
+}
+static inline probex_status_t arm_memap_dmi_stream_xfer(uint32_t address, uint32_t words, const uint8_t *write_data,
+                                                        uint8_t *read_data, size_t *accepted_words,
+                                                        uint32_t *trailing_sbcs)
+{
+    (void)address;
+    (void)words;
+    (void)write_data;
+    (void)read_data;
+    if (accepted_words != NULL)
+        *accepted_words = 0U;
+    (void)trailing_sbcs;
+    return PROBER_STATUS_UNAVAILABLE;
+}
+static inline probex_status_t arm_memap_dmi_data0_stream(uint8_t *read_data, const uint8_t *write_data, size_t words,
+                                                         uint32_t busy_mask, uint32_t error_mask, unsigned poll_limit,
+                                                         uint32_t *abstractcs, uint32_t *activity_epoch)
+{
+    (void)read_data;
+    (void)write_data;
+    (void)words;
+    (void)busy_mask;
+    (void)error_mask;
+    (void)poll_limit;
+    (void)abstractcs;
+    (void)activity_epoch;
     return PROBER_STATUS_UNAVAILABLE;
 }
 static inline probex_status_t arm_memap_dmi_under_reset_prepare(void)
