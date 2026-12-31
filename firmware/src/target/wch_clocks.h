@@ -13,7 +13,23 @@
 /* Exact sub-MHz rates are advertised in bitmap bits 101–112. */
 #define WCH_SUB_MHZ_BITMAP_WORD3 0x0001ffe0U
 
-#if defined(PROBEX_WCH_PA6)
+#if defined(PROBEX_ESP_WCH_CLKS)
+#include "sdkconfig.h"
+#define PROBEX_WCH_SDI_NATIVE_CLOCK 1
+#define WCH_DEBUG_SUB_MHZ_BITMAP_WORD3 0x00000820U /* 100 kHz and 500 kHz */
+#define WCH_SDI_CLOCK_BITMAP WCH_CLOCK_BITMAP      /* up to 10 MHz (RMT 80 MHz) */
+#define WCH_SDI_MAX_CLOCK_HZ 10000000U
+#if (defined(CONFIG_IDF_TARGET_ESP32C6) || defined(CONFIG_IDF_TARGET_ESP32S3)) && CONFIG_PROBEX_TWOWIRE_SPI
+#define WCH_RVSWD_MAX_CLOCK_HZ 10000000U
+#define WCH_RVSWD_CLOCK_BITMAP 0x537U /* sub-MHz + 1, 2, 4, 5, 8, 10 MHz */
+#elif defined(CONFIG_IDF_TARGET_ESP32C6) || defined(CONFIG_IDF_TARGET_ESP32S3)
+#define WCH_RVSWD_MAX_CLOCK_HZ 1000000U
+#define WCH_RVSWD_CLOCK_BITMAP 0x3U /* bare-wire ESP: 100 kHz, 500 kHz, 1 MHz */
+#else
+#define WCH_RVSWD_MAX_CLOCK_HZ 20000000U
+#define WCH_RVSWD_CLOCK_BITMAP 0x0010957FU
+#endif
+#elif defined(PROBEX_WCH_PA6)
 /* 100 MHz CTIMER0. SDI uses pulse widths, RVSWD uses two clock phases. */
 #define WCH_DEBUG_SUB_MHZ_BITMAP_WORD3 ((1U << 5U) | (1U << 11U))
 #define WCH_SDI_CLOCK_BITMAP (0x7U | (1U << 4U) | (1U << 5U) | (1U << 8U))
@@ -61,7 +77,7 @@ static inline bool wch_clock_supported(uint32_t hz)
 
 static inline bool wch_debug_sub_mhz_clock_supported(uint32_t hz)
 {
-#if defined(PROBEX_COMPACT_ILM) || defined(PROBEX_WCH_PA6)
+#if defined(PROBEX_ESP_WCH_CLKS) || defined(PROBEX_COMPACT_ILM) || defined(PROBEX_WCH_PA6)
     return hz == 100000U || hz == 500000U;
 #else
     return hz < 1000000U && wch_clock_supported(hz);

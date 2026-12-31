@@ -240,7 +240,9 @@ probex_status_t debug_transport_configure_arm_jtag(uint32_t clock_hz, bool reset
 
 void debug_transport_release(void)
 {
+#if !defined(ESP_PLATFORM)
     const uint32_t irq = probex_pal_irq_lock();
+#endif
     s_emergency_disabled = true;
     advance_drive_generation();
     if (s_transport.configured) {
@@ -275,7 +277,9 @@ void debug_transport_release(void)
     memset(&s_transport, 0, sizeof(s_transport));
     s_rvswd_narrow_reply = false;
     s_emergency_disabled = probex_usb_protocol_reset_pending();
+#if !defined(ESP_PLATFORM)
     probex_pal_irq_unlock(irq);
+#endif
 }
 
 PROBER_DEBUG_RAMFUNC
