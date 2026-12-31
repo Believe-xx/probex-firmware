@@ -14,11 +14,11 @@
 static inline bool wch_cpbr_matches_dual_mode(uint32_t cpbr)
 {
     /* Reserved bits 7:6 and 3:2 also apply to RVSWD. A truncated
-     * response with a pulled-up tail must not qualify the ACK exception. */
-    const uint32_t masked = cpbr & 0xffff84cdU;
-    return masked == 0x11538401U || /* CH32X315 / CH32V407 */
-           masked == 0x11038401U || /* CH585M */
-           masked == 0x11838401U;   /* CH572D */
+     * response with a pulled-up tail must not qualify the ACK exception.
+     * Verified dual-mode targets share 0x11x38401 with nibble x in:
+     *   0 (CH585M), 5 (CH32X315 / CH32V407), 8 (CH572D). */
+    return (cpbr & 0xff0f84cdU) == 0x11038401U &&
+           ((0x121U >> ((cpbr >> 20U) & 0xfU)) & 1U) != 0U;
 }
 
 #define WCH_SDI_ADDRESS_BITS 7U

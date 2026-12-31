@@ -85,6 +85,10 @@ int main(void)
     assert(!wch_cpbr_matches_dual_mode(0x1103ffffU));
     assert(!wch_cpbr_matches_dual_mode(0x1183ffffU));
     assert(!wch_cpbr_matches_dual_mode(0x00000000U));
+    for (uint32_t n = 0U; n < 16U; ++n) {
+        const bool expected = (n == 0U || n == 5U || n == 8U);
+        assert(wch_cpbr_matches_dual_mode(0x11038401U | (n << 20U)) == expected);
+    }
 
     /* 2. CH585M and CH572D pullup-ACK (ack=3) qualify in exactly 4 frames. */
     const uint32_t dual_cpbrs[] = {0x11538403U, 0x11038403U, 0x11838403U};

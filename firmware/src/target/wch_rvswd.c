@@ -41,13 +41,13 @@ static probex_status_t rvswd_phased_exchange(uint8_t address, uint16_t header, u
     return probex_wch_rvswd_pio_short((uint8_t)header, write_data, s_release_read_early, capture);
 }
 #elif !defined(PROBEX_WCH_PACKED_RVSWD)
-static void put_wire_value(uint8_t *symbols, unsigned bits, uint32_t value)
+static PROBEX_SCAN_SHARED_RAMFUNC void put_wire_value(uint8_t *symbols, unsigned bits, uint32_t value)
 {
     while (bits != 0U)
         *symbols++ = (uint8_t)((value >> --bits) & 1U);
 }
 
-static probex_status_t rvswd_phased_exchange(uint8_t address, uint16_t header, uint32_t write_data,
+static PROBEX_SCAN_SHARED_RAMFUNC probex_status_t rvswd_phased_exchange(uint8_t address, uint16_t header, uint32_t write_data,
                                            bool write, wch_rvswd_capture_t *capture)
 {
     uint8_t symbols[WCH_RVSWD_FRAME_SLOTS];
@@ -98,6 +98,7 @@ probex_status_t rvswd_check_reply(uint8_t address, bool write, const wch_rvswd_c
         wch_cpbr_matches_dual_mode(capture->payload);
     const bool zero_ack_probe = !s_long_frame && address == 0x7fU && !write &&
         wch_chip_id_matches_zero_ack(capture->payload);
+    const bool short_ack_zero = ((capture->tail >> 4U) & 3U) == 0U;
     if (!s_long_frame) {
 #ifdef PROBEX_WCH_PACKED_RVSWD
         /* Hardware checked the parity and ACK before allowing another
@@ -110,7 +111,7 @@ probex_status_t rvswd_check_reply(uint8_t address, bool write, const wch_rvswd_c
             capture, write, s_allow_pullup_ack || short_reply_probe,
             s_allow_zero_ack || zero_ack_probe);
         if (status != PROBER_STATUS_OK) {
-            if (((capture->tail >> 4U) & 3U) == 0U)
+            if (short_ack_zero)
                 s_saw_zero_ack = true;
             return status;
         }
@@ -123,7 +124,7 @@ probex_status_t rvswd_check_reply(uint8_t address, bool write, const wch_rvswd_c
     if (read_data != NULL) {
         if (short_reply_probe)
             s_allow_pullup_ack = true;
-        if (zero_ack_probe && ((capture->tail >> 4U) & 3U) == 0U)
+        if (zero_ack_probe && short_ack_zero)
             s_allow_zero_ack = true;
         *read_data = capture->payload;
     }
@@ -218,13 +219,11 @@ bool wch_rvswd_data1_available(void)
 PROBEX_SCAN_SHARED_RAMFUNC
 probex_status_t wch_rvswd_data1_triple(uint32_t data[2], bool write, uint32_t *abstractcs)
 {
-    if (!s_allow_zero_ack) {
-        const probex_status_t fast = probex_wch_rvswd_data1_triple(data, write, s_allow_pullup_ack, abstractcs);
-        if (fast != PROBER_STATUS_UNAVAILABLE || !abstractcs)
-            return fast;
-    } else if (!abstractcs) {
-        return PROBER_STATUS_UNAVAILABLE;
-    }
+    const probex_status_t fast = s_allow_zero_ack
+        ? PROBER_STATUS_UNAVAILABLE
+        : probex_wch_rvswd_data1_triple(data, write, s_allow_pullup_ack, abstractcs);
+    if (fast != PROBER_STATUS_UNAVAILABLE || !abstractcs)
+        return fast;
     for (unsigned i = 0U; i < 2U; ++i) {
         probex_status_t status = wch_rvswd_exchange((uint8_t)(4U + i), write ? data[i] : 0U,
                                                    write ? NULL : &data[i]);
